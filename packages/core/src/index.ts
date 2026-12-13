@@ -9,3 +9,7 @@ export * from "./commands/types";
 export * from "./commands/apply";
 export * from "./commands/history";
 export * from "./commands/helpers";
+export * from "./geometry/matrix";
+export * from "./geometry/shapes";
+export * from "./geometry/svgpath";
+export * from "./geometry/bounds";
