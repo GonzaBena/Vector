@@ -73,31 +73,81 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** Commands travel as JSON, where `undefined` cannot survive: reject it anywhere in a patch. */
+function assertNoUndefined(value: unknown, path: string): void {
+  if (value === undefined) throw new CommandError("INVALID_VALUE", `undefined value at "${path}" (use null to unset)`);
+  if (Array.isArray(value)) value.forEach((v, i) => assertNoUndefined(v, `${path}[${i}]`));
+  else if (isPlainObject(value)) {
+    for (const [k, v] of Object.entries(value)) assertNoUndefined(v, path ? `${path}.${k}` : k);
+  }
+}
+
+/** First key path present in `input` but dropped by zod in `parsed`, or null. */
+function unknownKeyPath(input: unknown, parsed: unknown, path: string): string | null {
+  if (Array.isArray(input) && Array.isArray(parsed)) {
+    for (let i = 0; i < input.length; i++) {
+      const r = unknownKeyPath(input[i], parsed[i], `${path}[${i}]`);
+      if (r) return r;
+    }
+  } else if (isPlainObject(input) && isPlainObject(parsed)) {
+    for (const [k, v] of Object.entries(input)) {
+      const p = path ? `${path}.${k}` : k;
+      if (!hasOwn(parsed, k)) return p;
+      const r = unknownKeyPath(v, parsed[k], p);
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
+/** Validates and returns zod's parsed output, rejecting keys of `checked` that zod would strip. */
+function parseStrict<T>(schema: z.ZodType<T>, value: unknown, checked: unknown = value): T {
+  const parsed = validate(schema, value);
+  const extra = unknownKeyPath(checked, parsed, "");
+  if (extra) throw new CommandError("INVALID_VALUE", `unknown property "${extra}"`);
+  return parsed;
+}
+
+type Shape = Record<string, z.ZodType>;
+
+/** True for keys that are optional but not nullable: for those a `null` in a patch means "unset". */
+function isUnsettable(shape: Shape, k: string): boolean {
+  const s = shape[k];
+  return !!s && s.safeParse(undefined).success && !s.safeParse(null).success;
+}
+
 /**
- * Applies a shallow patch: `undefined` deletes the key, keys in `mergeKeys` are merged one level.
- * Returns the new object and the previous values of exactly the patched keys.
+ * Applies a shallow patch: keys in `mergeKeys` are merged one level, `null` on an unsettable key
+ * deletes it. Returns the new object and the previous values of exactly the patched keys, using
+ * `null` for keys that were absent (so the inverse stays JSON-serializable).
  */
 function patchObject(
   target: Record<string, unknown>,
   patch: Record<string, unknown>,
+  shape: Shape,
   mergeKeys: readonly string[] = [],
 ): { next: Record<string, unknown>; prev: Record<string, unknown> } {
+  assertNoUndefined(patch, "");
   const next: Record<string, unknown> = { ...target };
   const prev: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(patch)) {
-    prev[k] = target[k];
-    if (v === undefined) delete next[k];
+    prev[k] = hasOwn(target, k) ? target[k] : null;
+    if (v === null && isUnsettable(shape, k)) delete next[k];
     else if (mergeKeys.includes(k) && isPlainObject(v) && isPlainObject(target[k])) next[k] = { ...target[k], ...v };
     else next[k] = v;
   }
   return { next, prev };
 }
 
+function nodeShape(type: string): Shape {
+  const option = SceneNodeSchema.options.find((o) => o.shape.type.value === type);
+  return (option?.shape ?? {}) as unknown as Shape;
+}
+
 // ---------- scene nodes ----------
 
 function createNode(doc: VectorDocument, cmd: Of<"createNode">): ApplyResult {
-  const node = cmd.node;
-  validate(SceneNodeSchema, node);
+  const node = parseStrict(SceneNodeSchema, cmd.node) as SceneNode;
   assertFreshIds(doc, collectIds([node], []));
   // insertNodeIn clamps the index, so "no index" is simply "as far right as possible".
   const next = tree(() => insertNodeIn(doc, cmd.parentId, cmd.index ?? Number.MAX_SAFE_INTEGER, node));
@@ -112,12 +162,15 @@ function updateNode(doc: VectorDocument, cmd: Of<"updateNode">): ApplyResult {
   for (const k of IMMUTABLE_NODE_KEYS) {
     if (hasOwn(cmd.patch, k)) throw new CommandError("INVALID_VALUE", `"${k}" cannot be changed with updateNode`);
   }
-  const { next, prev } = patchObject(found.node, cmd.patch, ["transform", "style"]);
-  const parsed = validate(SceneNodeSchema, next) as Record<string, unknown>;
-  for (const [k, v] of Object.entries(cmd.patch)) {
-    if (v !== undefined && !hasOwn(parsed, k)) throw new CommandError("INVALID_VALUE", `unknown property "${k}"`);
-  }
-  const out = tree(() => updateNodeIn(doc, cmd.id, () => next as SceneNode));
+  const shape = nodeShape(found.node.type);
+  const { next, prev } = patchObject(found.node, cmd.patch, shape, ["transform", "style"]);
+  // Only the patch is checked for unknown keys (extra keys already in a loaded file must not block
+  // edits), minus the keys it unsets, which are legitimately absent from the result.
+  const checked = Object.fromEntries(
+    Object.entries(cmd.patch).filter(([k, v]) => !(v === null && isUnsettable(shape, k))),
+  );
+  const parsed = parseStrict(SceneNodeSchema, next, checked) as SceneNode;
+  const out = tree(() => updateNodeIn(doc, cmd.id, () => parsed));
   return { doc: out, inverse: { type: "updateNode", id: cmd.id, patch: prev } };
 }
 
@@ -168,8 +221,9 @@ const LayerPatchSchema = LayerSchema.pick({ name: true, visible: true, locked: t
 
 function updateLayer(doc: VectorDocument, cmd: Of<"updateLayer">): ApplyResult {
   const i = layerIndex(doc, cmd.id);
+  const { next, prev } = patchObject(doc.layers[i]!, cmd.patch, LayerSchema.shape as unknown as Shape);
   validate(LayerPatchSchema, cmd.patch);
-  const { next, prev } = patchObject(doc.layers[i]!, cmd.patch);
+  validate(LayerSchema, next);
   const layers = doc.layers.slice();
   layers[i] = next as Layer;
   return {
@@ -262,8 +316,9 @@ const DocumentPatchSchema = DocumentSchema.pick({
   .strict();
 
 function updateDocument(doc: VectorDocument, cmd: Of<"updateDocument">): ApplyResult {
+  const { next, prev } = patchObject(doc, cmd.patch, DocumentSchema.shape as unknown as Shape);
   validate(DocumentPatchSchema, cmd.patch);
-  const { next, prev } = patchObject(doc, cmd.patch);
+  validate(DocumentSchema, next);
   return {
     doc: next as VectorDocument,
     inverse: { type: "updateDocument", patch: prev as Of<"updateDocument">["patch"] },

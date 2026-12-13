@@ -402,4 +402,78 @@ describe("commands", () => {
     }
     expect(doc).toEqual(snapshot);
   });
+
+  describe("fix round 1: strict patches and serializable inverses", () => {
+    it("updateNode rejects unknown keys nested in transform/style", () => {
+      const { d, r } = setup();
+      expect(() => applyCommand(d, { type: "updateNode", id: r.id, patch: { transform: { foo: 1 } } })).toThrow(
+        expect.objectContaining({ code: "INVALID_VALUE", detail: expect.stringContaining("transform.foo") }),
+      );
+      expect(() => applyCommand(d, { type: "updateNode", id: r.id, patch: { style: { bogus: 1 } } })).toThrow(
+        expect.objectContaining({ code: "INVALID_VALUE", detail: expect.stringContaining("style.bogus") }),
+      );
+    });
+
+    it("createNode rejects unknown keys at any depth", () => {
+      const { d, layerId } = setup();
+      const junk = { ...createRect(), junk: 1 } as unknown as SceneNode;
+      expect(() => applyCommand(d, { type: "createNode", parentId: layerId, node: junk })).toThrow(code("INVALID_VALUE"));
+      const nested = createRect();
+      const deep = { ...nested, transform: { ...nested.transform, foo: 1 } } as unknown as SceneNode;
+      expect(() => applyCommand(d, { type: "createNode", parentId: layerId, node: deep })).toThrow(
+        expect.objectContaining({ code: "INVALID_VALUE", detail: expect.stringContaining("transform.foo") }),
+      );
+    });
+
+    it("undefined in patches is rejected", () => {
+      const { d, r, layerId } = setup();
+      expect(() => applyCommand(d, { type: "updateNode", id: r.id, patch: { width: undefined } })).toThrow(
+        code("INVALID_VALUE"),
+      );
+      expect(() => applyCommand(d, { type: "updateNode", id: r.id, patch: { transform: { x: undefined } } })).toThrow(
+        code("INVALID_VALUE"),
+      );
+      expect(() => applyCommand(d, { type: "updateDocument", patch: { name: undefined } })).toThrow(code("INVALID_VALUE"));
+      expect(() => applyCommand(d, { type: "updateLayer", id: layerId, patch: { name: undefined } })).toThrow(
+        code("INVALID_VALUE"),
+      );
+    });
+
+    it("setting a previously absent name undoes exactly after a JSON round-trip of the inverse", () => {
+      const { d, layerId } = setup();
+      const bare = createRect();
+      const doc = applyCommand(d, { type: "createNode", parentId: layerId, node: bare }).doc;
+      expect("name" in findNode(doc, bare.id)!.node).toBe(false);
+      const { doc: named, inverse } = applyCommand(doc, { type: "updateNode", id: bare.id, patch: { name: "x" } });
+      expect(findNode(named, bare.id)!.node.name).toBe("x");
+      const wire = JSON.parse(JSON.stringify(inverse)) as Command;
+      const back = applyCommand(named, wire).doc;
+      expect("name" in findNode(back, bare.id)!.node).toBe(false);
+      expect(back).toEqual(doc);
+    });
+
+    it("{ name: null } unsets name", () => {
+      const { d, r } = setup();
+      const { doc, inverse } = applyCommand(d, { type: "updateNode", id: r.id, patch: { name: null } });
+      expect("name" in findNode(doc, r.id)!.node).toBe(false);
+      expect(inverse).toEqual({ type: "updateNode", id: r.id, patch: { name: "r" } });
+    });
+
+    it("style: { fill: null } still sets fill to null", () => {
+      const { d, r } = setup();
+      const { doc } = applyCommand(d, { type: "updateNode", id: r.id, patch: { style: { fill: null } } });
+      expect(findNode(doc, r.id)!.node.style.fill).toBeNull();
+      expect(findNode(doc, r.id)!.node.style.stroke).toEqual(r.style.stroke);
+    });
+
+    it("updateDocument / updateLayer reject results that fail the schema", () => {
+      const { d, layerId } = setup();
+      expect(() => applyCommand(d, { type: "updateDocument", patch: { name: null } as never })).toThrow(
+        code("INVALID_VALUE"),
+      );
+      expect(() => applyCommand(d, { type: "updateLayer", id: layerId, patch: { name: null } as never })).toThrow(
+        code("INVALID_VALUE"),
+      );
+    });
+  });
 });
