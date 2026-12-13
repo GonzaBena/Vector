@@ -64,7 +64,7 @@ function pathSubpaths(node: PathNode): Subpath[] {
     const s: Subpath = [{ type: "M", x: first.x, y: first.y }];
     const link = (a: (typeof pts)[number], b: (typeof pts)[number], closing: boolean) => {
       if (!a.out && !b.in) {
-        if (!closing) s.push({ type: "L", x: b.x, y: b.y });
+        if (!closing && (a.x !== b.x || a.y !== b.y)) s.push({ type: "L", x: b.x, y: b.y });
         return;
       }
       const o = a.out ?? a;
@@ -75,7 +75,7 @@ function pathSubpaths(node: PathNode): Subpath[] {
     if (sp.closed && pts.length > 1) {
       link(pts[pts.length - 1]!, first, true);
     }
-    if (sp.closed) s.push({ type: "Z" });
+    if (sp.closed && pts.length > 1) s.push({ type: "Z" });
     out.push(s);
   }
   return out;

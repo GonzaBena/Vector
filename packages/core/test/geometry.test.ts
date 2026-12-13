@@ -73,6 +73,28 @@ describe("shapes", () => {
     expect(nodeToSubpaths(createPath())).toEqual([]);
     expect(subpathsBounds([])).toBeNull();
   });
+  it("rounded rect exact path", () =>
+    expect(toSvgPathData(nodeToSubpaths(createRect({ width: 10, height: 10, radius: [2, 0, 0, 0] })))).toBe(
+      "M2 0L10 0L10 10L0 10L0 2C0 0.8954 0.8954 0 2 0Z",
+    ));
+  it("closed path with curved closing segment emits C before Z", () => {
+    const n = createPath({
+      subpaths: [{ closed: true, points: [
+        { x: 0, y: 0, in: { x: -5, y: 5 }, out: null, kind: "corner" },
+        { x: 10, y: 0, in: null, out: null, kind: "corner" },
+      ] }],
+    });
+    expect(toSvgPathData(nodeToSubpaths(n))).toBe("M0 0L10 0C10 0 -5 5 0 0Z");
+  });
+  it("path omits zero-length straight segments", () => {
+    const pt = (x: number, y: number) => ({ x, y, in: null, out: null, kind: "corner" as const });
+    const n = createPath({ subpaths: [{ closed: true, points: [pt(1, 1), pt(1, 1), pt(5, 1), pt(1, 1)] }] });
+    expect(toSvgPathData(nodeToSubpaths(n))).toBe("M1 1L5 1L1 1Z");
+  });
+  it("one-point subpath emits only M, even if closed", () => {
+    const n = createPath({ subpaths: [{ closed: true, points: [{ x: 1, y: 1, in: null, out: null, kind: "corner" }] }] });
+    expect(toSvgPathData(nodeToSubpaths(n))).toBe("M1 1");
+  });
   it("number formatting", () => {
     const s = transformSubpaths(nodeToSubpaths(createRect({ width: 1, height: 1 })), [1, 0, 0, 1, -0.123456, 0]);
     expect(toSvgPathData(s)).toBe("M-0.1235 0L0.8765 0L0.8765 1L-0.1235 1Z");
@@ -89,6 +111,17 @@ describe("bounds", () => {
     expect(nodeBounds(doc, r.id)).toEqual({ x: 5, y: 0, width: 10, height: 10 });
     expect(nodeWorldMatrix(doc, r.id)).toEqual([1, 0, 0, 1, 5, 0]);
     expect(() => nodeWorldMatrix(doc, "nope")).toThrow("NODE_NOT_FOUND");
+  });
+  it("nested rotated parent", () => {
+    const r = createRect({ width: 10, height: 2, transform: tr({ x: 5 }) });
+    const g = createGroup([r], { transform: tr({ rotation: 90 }) });
+    const doc = createDocument();
+    doc.layers[0]!.children.push(g);
+    const b = nodeBounds(doc, r.id)!;
+    expect(b.x).toBeCloseTo(-2);
+    expect(b.y).toBeCloseTo(5);
+    expect(b.width).toBeCloseTo(2);
+    expect(b.height).toBeCloseTo(10);
   });
   it("rotated bounds", () => {
     const r = createRect({ width: 10, height: 10, transform: tr({ rotation: 45 }) });
