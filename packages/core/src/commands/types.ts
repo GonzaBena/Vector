@@ -1,0 +1,42 @@
+import type { Asset, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
+
+export type Command =
+  | { type: "createNode"; parentId: string; index?: number; node: SceneNode } // no index → append
+  | { type: "updateNode"; id: string; patch: Record<string, unknown> }
+  | { type: "deleteNode"; id: string }
+  | { type: "moveNode"; id: string; parentId: string; index: number }
+  | { type: "createLayer"; layer: Layer; index?: number }
+  | { type: "updateLayer"; id: string; patch: Partial<Pick<Layer, "name" | "visible" | "locked">> }
+  | { type: "deleteLayer"; id: string }
+  | { type: "addVariable"; variable: Variable; index?: number } // no index → append
+  | { type: "setVariable"; name: string; value: Variable["value"] }
+  | { type: "removeVariable"; name: string }
+  | { type: "addAsset"; asset: Asset }
+  | { type: "removeAsset"; id: string }
+  | {
+      type: "updateDocument";
+      patch: Partial<Pick<VectorDocument, "name" | "page" | "colorMode" | "isTemplate" | "metadata">>;
+    }
+  | { type: "batch"; label?: string; commands: Command[] };
+
+export type CommandErrorCode =
+  | "NODE_NOT_FOUND"
+  | "INVALID_PARENT"
+  | "VARIABLE_NOT_FOUND"
+  | "VARIABLE_EXISTS"
+  | "ASSET_NOT_FOUND"
+  | "ASSET_IN_USE"
+  | "INVALID_VALUE"
+  | "DUPLICATE_ID";
+
+export class CommandError extends Error {
+  readonly code: CommandErrorCode;
+  readonly detail?: string;
+
+  constructor(code: CommandErrorCode, detail?: string) {
+    super(detail ? `${code}: ${detail}` : code);
+    this.name = "CommandError";
+    this.code = code;
+    if (detail !== undefined) this.detail = detail;
+  }
+}

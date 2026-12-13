@@ -5,3 +5,7 @@ export * from "./model/id";
 export * from "./model/factory";
 export * from "./util/base64";
 export * from "./model/tree";
+export * from "./commands/types";
+export * from "./commands/apply";
+export * from "./commands/history";
+export * from "./commands/helpers";
