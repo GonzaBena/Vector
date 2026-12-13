@@ -133,8 +133,9 @@ export function layoutText(node: TextNode, content: string, fonts: FontLibrary):
   // Binary search in integer tenths of a point.
   let lo = 10; // 1.0 pt
   let hi = Math.floor(node.font.size * 10 - 1e-9); // largest tenth strictly below font.size (base did not fit)
+  if (hi < lo) return finish(node.font.size, true, base); // font.size <= 1pt: never enlarge
   const atLo = build(node, font, content, 1);
-  if (hi < lo || !atLo.fits) return finish(1, true, atLo);
+  if (!atLo.fits) return finish(1, true, atLo);
   let best = atLo;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);

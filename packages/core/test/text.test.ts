@@ -111,6 +111,11 @@ describe("layoutText", () => {
     expect(r.fontSize).toBe(1);
     expect(r.overflow).toBe(true);
   });
+  it("never enlarges when font.size is below 1pt", () => {
+    const r = layoutText(t({ mode: "box", width: 1, height: 1, size: 0.5, overflow: "shrink" }), "W".repeat(50), lib);
+    expect(r.fontSize).toBe(0.5);
+    expect(r.overflow).toBe(true);
+  });
   it("visible does not shrink", () => {
     const w = "W".repeat(200);
     const r = layoutText(t({ mode: "box", width: 5, height: 5, size: 40, overflow: "visible" }), w, lib);
@@ -119,6 +124,7 @@ describe("layoutText", () => {
   });
   it("missing glyph ok", () => {
     expect(() => layoutText(t({}), "Hola 🦄", lib)).not.toThrow();
+    expect(layoutText(t({}), "Hola 🦄", lib).lines[0]!.width).toBeGreaterThan(layoutText(t({}), "Hola", lib).lines[0]!.width);
   });
   it("outline non-empty and made of M/L/C/Z", () => {
     const r = layoutText(t({}), "07", lib);
