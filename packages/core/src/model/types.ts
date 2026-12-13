@@ -1,0 +1,27 @@
+import type { z } from "zod";
+import type * as S from "./schema";
+
+export type Point = z.infer<typeof S.PointSchema>;
+export type Transform = z.infer<typeof S.TransformSchema>;
+export type Stroke = z.infer<typeof S.StrokeSchema>;
+export type Style = z.infer<typeof S.StyleSchema>;
+export type BindingProperty = z.infer<typeof S.BindingPropertySchema>;
+export type Binding = z.infer<typeof S.BindingSchema>;
+export type GroupNode = z.infer<typeof S.GroupNodeSchema>;
+export type RectNode = z.infer<typeof S.RectNodeSchema>;
+export type EllipseNode = z.infer<typeof S.EllipseNodeSchema>;
+export type LineNode = z.infer<typeof S.LineNodeSchema>;
+export type PathPoint = z.infer<typeof S.PathPointSchema>;
+export type PathNode = z.infer<typeof S.PathNodeSchema>;
+export type TextNode = z.infer<typeof S.TextNodeSchema>;
+export type ImageNode = z.infer<typeof S.ImageNodeSchema>;
+export type ReferenceNode = z.infer<typeof S.ReferenceNodeSchema>;
+export type SceneNode = z.infer<typeof S.SceneNodeSchema>;
+export type NodeBase = Pick<
+  SceneNode,
+  "id" | "name" | "transform" | "opacity" | "visible" | "locked" | "style" | "bindings"
+>;
+export type Layer = z.infer<typeof S.LayerSchema>;
+export type Variable = z.infer<typeof S.VariableSchema>;
+export type Asset = z.infer<typeof S.AssetSchema>;
+export type VectorDocument = z.infer<typeof S.DocumentSchema>;

@@ -1,0 +1,227 @@
+import { z } from "zod";
+
+const unit = z.number().min(0).max(1);
+const nonNeg = z.number().min(0);
+const pct = z.number().min(0).max(100);
+const byte = z.number().min(0).max(255);
+
+export const RgbColorSchema = z.object({
+  space: z.literal("rgb"),
+  r: byte,
+  g: byte,
+  b: byte,
+  a: unit,
+});
+export const CmykColorSchema = z.object({
+  space: z.literal("cmyk"),
+  c: pct,
+  m: pct,
+  y: pct,
+  k: pct,
+  a: unit,
+});
+export const ColorSchema = z.discriminatedUnion("space", [RgbColorSchema, CmykColorSchema]);
+export const ColorModeSchema = z.enum(["rgb", "cmyk"]);
+
+export const PointSchema = z.object({ x: z.number(), y: z.number() });
+
+export const TransformSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  rotation: z.number(),
+  scaleX: z.number(),
+  scaleY: z.number(),
+});
+
+export const StrokeSchema = z.object({
+  color: ColorSchema,
+  width: nonNeg,
+  cap: z.enum(["butt", "round", "square"]),
+  join: z.enum(["miter", "round", "bevel"]),
+  dash: z.array(nonNeg),
+});
+
+export const StyleSchema = z.object({
+  fill: ColorSchema.nullable(),
+  stroke: StrokeSchema.nullable(),
+});
+
+export const BindingPropertySchema = z.enum([
+  "style.fill",
+  "style.stroke.color",
+  "asset",
+  "width",
+  "height",
+  "radius",
+  "opacity",
+  "transform.x",
+  "transform.y",
+  "transform.rotation",
+]);
+
+export const VARIABLE_NAME_RE = /^[a-z][a-z0-9_]*$/;
+const VariableNameSchema = z.string().regex(VARIABLE_NAME_RE);
+
+export const BindingSchema = z.object({
+  property: BindingPropertySchema,
+  variable: VariableNameSchema,
+});
+
+const nodeBase = {
+  id: z.string().min(1),
+  name: z.string().optional(),
+  transform: TransformSchema,
+  opacity: unit,
+  visible: z.boolean(),
+  locked: z.boolean(),
+  style: StyleSchema,
+  bindings: z.array(BindingSchema),
+};
+
+// Explicit annotation: TypeScript cannot infer a recursive discriminated union by itself.
+type GroupNodeShape = z.infer<z.ZodObject<typeof nodeBase>> & {
+  type: "group";
+  clip: boolean;
+  children: SceneNodeShape[];
+};
+type SceneNodeShape =
+  | GroupNodeShape
+  | z.infer<typeof RectNodeSchema>
+  | z.infer<typeof EllipseNodeSchema>
+  | z.infer<typeof LineNodeSchema>
+  | z.infer<typeof PathNodeSchema>
+  | z.infer<typeof TextNodeSchema>
+  | z.infer<typeof ImageNodeSchema>
+  | z.infer<typeof ReferenceNodeSchema>;
+
+export const GroupNodeSchema = z.object({
+  ...nodeBase,
+  type: z.literal("group"),
+  clip: z.boolean(),
+  get children(): z.ZodArray<z.ZodType<SceneNodeShape>> {
+    return z.array(SceneNodeSchema);
+  },
+});
+
+export const RectNodeSchema = z.object({
+  ...nodeBase,
+  type: z.literal("rect"),
+  width: nonNeg,
+  height: nonNeg,
+  radius: z.tuple([nonNeg, nonNeg, nonNeg, nonNeg]),
+});
+
+export const EllipseNodeSchema = z.object({
+  ...nodeBase,
+  type: z.literal("ellipse"),
+  width: nonNeg,
+  height: nonNeg,
+});
+
+export const LineNodeSchema = z.object({
+  ...nodeBase,
+  type: z.literal("line"),
+  points: z.tuple([PointSchema, PointSchema]),
+});
+
+export const PathPointSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  in: PointSchema.nullable(),
+  out: PointSchema.nullable(),
+  kind: z.enum(["corner", "smooth", "symmetric"]),
+});
+
+export const PathNodeSchema = z.object({
+  ...nodeBase,
+  type: z.literal("path"),
+  subpaths: z.array(z.object({ closed: z.boolean(), points: z.array(PathPointSchema) })),
+});
+
+export const TextNodeSchema = z.object({
+  ...nodeBase,
+  type: z.literal("text"),
+  content: z.string(),
+  mode: z.enum(["point", "box"]),
+  width: nonNeg,
+  height: nonNeg,
+  font: z.object({
+    family: z.string().min(1),
+    weight: z.number().positive(),
+    style: z.enum(["normal", "italic"]),
+    size: z.number().positive(),
+  }),
+  lineHeight: z.number().positive(),
+  align: z.enum(["left", "center", "right"]),
+  overflow: z.enum(["shrink", "visible"]),
+});
+
+export const ImageNodeSchema = z.object({
+  ...nodeBase,
+  type: z.literal("image"),
+  asset: z.string(),
+  width: nonNeg,
+  height: nonNeg,
+  fit: z.enum(["fill", "fit", "keep"]),
+});
+
+export const ReferenceNodeSchema = z.object({
+  ...nodeBase,
+  type: z.literal("reference"),
+  asset: z.string(),
+  page: z.number().int().min(1),
+  width: nonNeg,
+  height: nonNeg,
+});
+
+export const SceneNodeSchema = z.discriminatedUnion("type", [
+  GroupNodeSchema,
+  RectNodeSchema,
+  EllipseNodeSchema,
+  LineNodeSchema,
+  PathNodeSchema,
+  TextNodeSchema,
+  ImageNodeSchema,
+  ReferenceNodeSchema,
+]);
+
+export const LayerSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  visible: z.boolean(),
+  locked: z.boolean(),
+  children: z.array(SceneNodeSchema),
+});
+
+export const VariableSchema = z.discriminatedUnion("type", [
+  z.object({ name: VariableNameSchema, type: z.literal("text"), value: z.string() }),
+  z.object({ name: VariableNameSchema, type: z.literal("number"), value: z.number() }),
+  z.object({ name: VariableNameSchema, type: z.literal("color"), value: ColorSchema }),
+  z.object({ name: VariableNameSchema, type: z.literal("image"), value: z.string() }),
+]);
+
+export const AssetSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(["image", "pdf", "font"]),
+  mime: z.string(),
+  path: z.string().min(1),
+  name: z.string(),
+  width: nonNeg.optional(),
+  height: nonNeg.optional(),
+  family: z.string().optional(),
+  weight: z.number().positive().optional(),
+  style: z.enum(["normal", "italic"]).optional(),
+});
+
+export const DocumentSchema = z.object({
+  formatVersion: z.literal(1),
+  id: z.string().min(1),
+  name: z.string(),
+  page: z.object({ width: nonNeg, height: nonNeg }),
+  colorMode: ColorModeSchema,
+  isTemplate: z.boolean(),
+  layers: z.array(LayerSchema),
+  variables: z.array(VariableSchema),
+  assets: z.record(z.string(), AssetSchema),
+  metadata: z.record(z.string(), z.string()),
+});
