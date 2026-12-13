@@ -15,3 +15,5 @@ export * from "./geometry/svgpath";
 export * from "./geometry/bounds";
 export * from "./text/fonts";
 export { layoutText, type TextLayout, type TextLine } from "./text/layout";
+export { interpolate, type InterpolateResult } from "./variables/interpolate";
+export { resolveDocument, type ResolveIssue, type ResolvedDocument } from "./variables/resolve";

@@ -1,0 +1,156 @@
+import { fromTransform } from "../geometry/matrix";
+import { subpathsBounds } from "../geometry/bounds";
+import { nodeToSubpaths, transformSubpaths } from "../geometry/shapes";
+import type { Binding, GroupNode, ImageNode, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
+import { FontNotFoundError, type FontLibrary } from "../text/fonts";
+import { layoutText, type TextLayout } from "../text/layout";
+import { interpolate } from "./interpolate";
+
+export type ResolveIssue = {
+  nodeId: string;
+  kind: "missing_variable" | "type_mismatch" | "text_overflow" | "missing_font";
+  detail: string;
+};
+export type ResolvedDocument = { doc: VectorDocument; issues: ResolveIssue[]; layouts: Map<string, TextLayout> };
+
+type Ctx = {
+  variables: Variable[];
+  assets: VectorDocument["assets"];
+  fonts: FontLibrary | undefined;
+  issues: ResolveIssue[];
+  layouts: Map<string, TextLayout>;
+};
+
+// The document is plain JSON data, so a JSON round-trip is a faithful deep copy.
+const deepClone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/** Applies one binding to `node` in place, or returns the reason it could not be applied. */
+function applyBinding(node: SceneNode, b: Binding, v: Variable): string | null {
+  switch (b.property) {
+    case "style.fill":
+      if (v.type !== "color") return `expected color, got ${v.type}`;
+      node.style.fill = { ...v.value };
+      return null;
+    case "style.stroke.color":
+      if (v.type !== "color") return `expected color, got ${v.type}`;
+      if (!node.style.stroke) return "node has no stroke";
+      node.style.stroke.color = { ...v.value };
+      return null;
+    case "asset":
+      if (v.type !== "image") return `expected image, got ${v.type}`;
+      if (node.type !== "image") return `asset binding on ${node.type} node`;
+      node.asset = v.value;
+      return null;
+  }
+  if (v.type !== "number") return `expected number, got ${v.type}`;
+  const n = v.value;
+  if (!Number.isFinite(n)) return "value is not finite";
+  switch (b.property) {
+    case "transform.x":
+      node.transform.x = n;
+      return null;
+    case "transform.y":
+      node.transform.y = n;
+      return null;
+    case "transform.rotation":
+      node.transform.rotation = n;
+      return null;
+    case "opacity":
+      if (n < 0 || n > 1) return "opacity out of range [0, 1]";
+      node.opacity = n;
+      return null;
+    case "radius":
+      if (node.type !== "rect") return `radius binding on ${node.type} node`;
+      if (n < 0) return "negative radius";
+      node.radius = [n, n, n, n];
+      return null;
+    case "width":
+    case "height":
+      if (!("width" in node)) return `${b.property} binding on ${node.type} node`;
+      if (n < 0) return `negative ${b.property}`;
+      node[b.property] = n;
+      return null;
+  }
+}
+
+function applyBindings(node: SceneNode, ctx: Ctx): void {
+  for (const b of node.bindings) {
+    const v = ctx.variables.find((x) => x.name === b.variable);
+    if (!v) {
+      ctx.issues.push({ nodeId: node.id, kind: "missing_variable", detail: `${b.variable}: unknown variable (${b.property})` });
+      continue;
+    }
+    const reason = applyBinding(node, b, v);
+    if (reason) ctx.issues.push({ nodeId: node.id, kind: "type_mismatch", detail: `${b.variable}: ${reason} (${b.property})` });
+  }
+}
+
+/** Fits `img` (not the mask) of a clipping group to the local bounds of the group's mask. */
+function fitImage(img: ImageNode, mask: SceneNode, ctx: Ctx): void {
+  if (img.fit === "keep") return;
+  if (mask.type === "text" || mask.type === "group") return;
+  const asset = ctx.assets[img.asset];
+  const aw = asset?.width;
+  const ah = asset?.height;
+  if (!aw || !ah) return;
+  const box = subpathsBounds(transformSubpaths(nodeToSubpaths(mask), fromTransform(mask.transform)));
+  if (!box) return;
+  const sx = box.width / aw;
+  const sy = box.height / ah;
+  const s = img.fit === "fill" ? Math.max(sx, sy) : Math.min(sx, sy);
+  const w = aw * s;
+  const h = ah * s;
+  img.width = w;
+  img.height = h;
+  img.transform = {
+    x: box.x + (box.width - w) / 2,
+    y: box.y + (box.height - h) / 2,
+    rotation: 0,
+    scaleX: 1,
+    scaleY: 1,
+  };
+}
+
+function resolveText(node: SceneNode & { type: "text" }, ctx: Ctx): void {
+  const r = interpolate(node.content, ctx.variables);
+  node.content = r.text;
+  for (const name of r.missing)
+    ctx.issues.push({ nodeId: node.id, kind: "missing_variable", detail: `${name}: unknown variable in text` });
+  for (const name of r.mismatched)
+    ctx.issues.push({ nodeId: node.id, kind: "type_mismatch", detail: `${name}: color/image variable in text` });
+  if (!ctx.fonts) return;
+  let layout: TextLayout;
+  try {
+    layout = layoutText(node, node.content, ctx.fonts);
+  } catch (e) {
+    if (e instanceof FontNotFoundError) {
+      ctx.issues.push({ nodeId: node.id, kind: "missing_font", detail: `${e.family} ${e.weight} ${e.style}` });
+      return;
+    }
+    throw e;
+  }
+  ctx.layouts.set(node.id, layout);
+  if (node.overflow === "shrink") node.font.size = layout.fontSize;
+  if (layout.overflow)
+    ctx.issues.push({ nodeId: node.id, kind: "text_overflow", detail: `text does not fit at ${layout.fontSize}pt` });
+}
+
+function resolveChildren(parent: Layer | GroupNode, ctx: Ctx): void {
+  const kids = parent.children;
+  for (let i = 0; i < kids.length; i++) {
+    const node = kids[i]!;
+    if (node.type === "reference") continue;
+    applyBindings(node, ctx);
+    if (node.type === "image" && "clip" in parent && parent.clip && i > 0) fitImage(node, kids[0]!, ctx);
+    if (node.type === "text") resolveText(node, ctx);
+    if (node.type === "group") resolveChildren(node, ctx);
+  }
+}
+
+/** Returns a concrete copy of `doc` with variables applied; never mutates `doc` and never throws on data problems. */
+export function resolveDocument(doc: VectorDocument, fonts?: FontLibrary): ResolvedDocument {
+  const out = deepClone(doc);
+  const ctx: Ctx = { variables: out.variables, assets: out.assets, fonts, issues: [], layouts: new Map() };
+  for (const layer of out.layers) resolveChildren(layer, ctx);
+  return { doc: out, issues: ctx.issues, layouts: ctx.layouts };
+}
