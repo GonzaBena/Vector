@@ -19,3 +19,4 @@ export { interpolate, type InterpolateResult } from "./variables/interpolate";
 export { resolveDocument, type ResolveIssue, type ResolvedDocument } from "./variables/resolve";
 export * from "./vct/migrations";
 export * from "./vct/vct";
+export { exportSvg, ExportError, type ExportOptions } from "./export/svg";
