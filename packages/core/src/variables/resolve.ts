@@ -25,7 +25,7 @@ type Ctx = {
 const deepClone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 /** Applies one binding to `node` in place, or returns the reason it could not be applied. */
-function applyBinding(node: SceneNode, b: Binding, v: Variable): string | null {
+function applyBinding(node: SceneNode, b: Binding, v: Variable, assets: VectorDocument["assets"]): string | null {
   switch (b.property) {
     case "style.fill":
       if (v.type !== "color") return `expected color, got ${v.type}`;
@@ -39,6 +39,8 @@ function applyBinding(node: SceneNode, b: Binding, v: Variable): string | null {
     case "asset":
       if (v.type !== "image") return `expected image, got ${v.type}`;
       if (node.type !== "image") return `asset binding on ${node.type} node`;
+      if (!Object.hasOwn(assets, v.value)) return "asset not found";
+      if (assets[v.value]!.kind !== "image") return "asset is not an image";
       node.asset = v.value;
       return null;
   }
@@ -80,7 +82,7 @@ function applyBindings(node: SceneNode, ctx: Ctx): void {
       ctx.issues.push({ nodeId: node.id, kind: "missing_variable", detail: `${b.variable}: unknown variable (${b.property})` });
       continue;
     }
-    const reason = applyBinding(node, b, v);
+    const reason = applyBinding(node, b, v, ctx.assets);
     if (reason) ctx.issues.push({ nodeId: node.id, kind: "type_mismatch", detail: `${b.variable}: ${reason} (${b.property})` });
   }
 }

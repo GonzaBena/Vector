@@ -111,6 +111,27 @@ describe("resolveDocument bindings", () => {
     const out = resolveDocument(docWith([r]));
     expect(out.issues).toEqual([{ nodeId: "r", kind: "type_mismatch", detail: expect.stringContaining("foto") }]);
   });
+  it("asset binding to an unknown asset id → type_mismatch, unchanged", () => {
+    const i = createImage("img1", { id: "i", fit: "keep", bindings: [{ property: "asset", variable: "foto" }] });
+    const d = docWith([i]);
+    d.variables = [{ name: "foto", type: "image", value: "ghost" }];
+    const out = resolveDocument(d);
+    expect(get<ImageNode>(out.doc, "i").asset).toBe("img1");
+    expect(out.issues).toEqual([
+      { nodeId: "i", kind: "type_mismatch", detail: expect.stringMatching(/foto.*asset not found/) },
+    ]);
+  });
+  it("asset binding to a non-image asset → type_mismatch, unchanged", () => {
+    const i = createImage("img1", { id: "i", fit: "keep", bindings: [{ property: "asset", variable: "foto" }] });
+    const d = docWith([i]);
+    d.assets = { ...d.assets, doc1: { id: "doc1", kind: "pdf", mime: "application/pdf", path: "a/doc1.pdf", name: "doc1" } };
+    d.variables = [{ name: "foto", type: "image", value: "doc1" }];
+    const out = resolveDocument(d);
+    expect(get<ImageNode>(out.doc, "i").asset).toBe("img1");
+    expect(out.issues).toEqual([
+      { nodeId: "i", kind: "type_mismatch", detail: expect.stringMatching(/foto.*asset is not an image/) },
+    ]);
+  });
   it("asset binding on image swaps asset", () => {
     const i = createImage("img1", { id: "i", fit: "keep", bindings: [{ property: "asset", variable: "foto" }] });
     expect(get<ImageNode>(resolveDocument(docWith([i])).doc, "i").asset).toBe("img2");
