@@ -17,3 +17,5 @@ export * from "./text/fonts";
 export { layoutText, type TextLayout, type TextLine } from "./text/layout";
 export { interpolate, type InterpolateResult } from "./variables/interpolate";
 export { resolveDocument, type ResolveIssue, type ResolvedDocument } from "./variables/resolve";
+export * from "./vct/migrations";
+export * from "./vct/vct";
