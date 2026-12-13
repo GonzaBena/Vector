@@ -120,4 +120,25 @@ describe("vct", () => {
     expect(t.document.metadata).toEqual({});
     expect(t.document.isTemplate).toBe(true);
   });
+  it("rejects bad asset paths on write and read", () => {
+    for (const path of ["document.json", "preview.png", "../x", "assets/a/b.png", "assets/"]) {
+      const f = sample();
+      f.document.assets["a1"]!.path = path;
+      expect(codeOf(() => writeVct(f))).toBe("INVALID_DOCUMENT");
+      expect(codeOf(() => readVct(zipOf(f.document, path === "document.json" ? {} : { [path]: PNG })))).toBe("INVALID_DOCUMENT");
+    }
+    const dup = sample();
+    dup.document.assets["a2"] = { ...dup.document.assets["a1"]!, id: "a2" };
+    dup.assets.set("a2", PNG);
+    expect(codeOf(() => writeVct(dup))).toBe("INVALID_DOCUMENT");
+    expect(codeOf(() => readVct(zipOf(dup.document, { "assets/a1.png": PNG })))).toBe("INVALID_DOCUMENT");
+  });
+  it("truncated zip", () => {
+    const z = writeVct(sample());
+    expect(codeOf(() => readVct(z.slice(0, Math.floor(z.length / 2))))).toBe("NOT_A_ZIP");
+  });
+  it("migrate wraps step errors and guards non-advancing steps", () => {
+    expect(codeOf(() => migrate({ formatVersion: 0 }, { 0: () => { throw new TypeError("boom"); } }))).toBe("UNSUPPORTED_VERSION");
+    expect(codeOf(() => migrate({ formatVersion: 0 }, { 0: (r) => r }))).toBe("UNSUPPORTED_VERSION");
+  });
 });

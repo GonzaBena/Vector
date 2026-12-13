@@ -16,7 +16,12 @@ export function migrate(
     const from = cur.formatVersion;
     const step = table[from];
     if (!step) throw new VctError("UNSUPPORTED_VERSION", `no migration from version ${from}`);
-    cur = step(cur);
+    try {
+      cur = step(cur);
+    } catch (e) {
+      if (e instanceof VctError) throw e;
+      throw new VctError("UNSUPPORTED_VERSION", e instanceof Error ? e.message : String(e));
+    }
     if (typeof cur.formatVersion !== "number" || cur.formatVersion <= from) {
       throw new VctError("UNSUPPORTED_VERSION", `migration from version ${from} did not advance`);
     }

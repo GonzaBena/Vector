@@ -38,8 +38,21 @@ function parseDocument(raw: unknown): VectorDocument {
   return r.data;
 }
 
+const ASSET_PATH = /^assets\/[^/]+$/;
+
+function checkAssetPaths(doc: VectorDocument): void {
+  const seen = new Set<string>();
+  for (const asset of Object.values(doc.assets)) {
+    if (!ASSET_PATH.test(asset.path) || seen.has(asset.path)) {
+      throw new VctError("INVALID_DOCUMENT", `invalid or duplicate asset path: ${asset.path}`);
+    }
+    seen.add(asset.path);
+  }
+}
+
 export function writeVct(file: VctFile): Uint8Array {
   const doc = parseDocument(file.document);
+  checkAssetPaths(doc);
   const entries = Object.values(doc.assets).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const zip: Zippable = { "document.json": strToU8(JSON.stringify(doc, null, 2)) };
   for (const asset of entries) {
@@ -79,6 +92,7 @@ export function readVct(bytes: Uint8Array): VctFile {
     throw new VctError("UNSUPPORTED_VERSION", `file version ${v} is newer than ${CURRENT_FORMAT_VERSION}`);
   }
   const document = parseDocument(migrate(raw));
+  checkAssetPaths(document);
   const assets = new Map<string, Uint8Array>();
   for (const asset of Object.values(document.assets)) {
     const data = entries[asset.path];
@@ -90,7 +104,7 @@ export function readVct(bytes: Uint8Array): VctFile {
 }
 
 export function newFromTemplate(file: VctFile, name?: string): VctFile {
-  const document = structuredClone(file.document);
+  const document = JSON.parse(JSON.stringify(file.document)) as VectorDocument;
   document.id = newId();
   document.isTemplate = false;
   document.name = name ?? "Sin título";
