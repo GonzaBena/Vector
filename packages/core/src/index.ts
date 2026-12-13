@@ -13,3 +13,5 @@ export * from "./geometry/matrix";
 export * from "./geometry/shapes";
 export * from "./geometry/svgpath";
 export * from "./geometry/bounds";
+export * from "./text/fonts";
+export { layoutText, type TextLayout, type TextLine } from "./text/layout";
