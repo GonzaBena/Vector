@@ -132,6 +132,119 @@ describe("renderToContext", () => {
     expect(rec.valueAt("fill", "globalAlpha")).toBeCloseTo(0.25);
   });
 
+  describe("opacity as one piece (layer factory)", () => {
+    const black = rgb(0, 0, 0);
+    const framed = (opacity: number) =>
+      createRect({
+        opacity,
+        width: 10,
+        height: 10,
+        style: { fill: black, stroke: { color: rgb(0, 0, 0, 0.8), width: 4, cap: "butt", join: "miter", dash: [] } },
+      });
+
+    /** A target context scaled like a caller would, plus a factory of recording layers. */
+    function renderLayered(children: SceneNode[]) {
+      const target = new RecordingContext();
+      target.ctx.transform(2, 0, 0, 2, 5, 7);
+      const layers: { rec: RecordingContext; image: object; clears: number }[] = [];
+      const layer = () => {
+        const l = { rec: new RecordingContext(), image: { layer: layers.length }, clears: 0 };
+        layers.push(l);
+        return { ctx: l.rec.ctx, image: l.image, width: 300, height: 200, clear: () => void l.clears++ };
+      };
+      renderToContext(target.ctx, docWith(children), { fonts: lib, images: new Map([["img", IMG]]), layer });
+      expect(target.balanced()).toBe(true);
+      for (const l of layers) expect(l.rec.balanced()).toBe(true);
+      return { target, layers };
+    }
+
+    it("a filled and stroked leaf at 0.5 is drawn opaque into a layer and composited at 0.5", () => {
+      const { target, layers } = renderLayered([framed(0.5)]);
+      expect(layers).toHaveLength(1);
+      const l = layers[0]!;
+      expect(l.clears).toBe(1);
+      // The layer gets the target's transform, then the paints at their color alphas only.
+      expect(l.rec.callsOf("setTransform")[0]).toEqual([2, 0, 0, 2, 5, 7]);
+      expect(l.rec.valueAt("fill", "globalAlpha")).toBe(1);
+      expect(l.rec.valueAt("stroke", "globalAlpha")).toBeCloseTo(0.8);
+      // The target paints nothing itself: it draws the layer 1:1 at the node's opacity.
+      expect(target.calls()).not.toContain("fill");
+      expect(target.calls()).not.toContain("stroke");
+      expect(target.callsOf("drawImage")).toEqual([[l.image, 0, 0, 300, 200]]);
+      expect(target.valueAt("drawImage", "globalAlpha")).toBeCloseTo(0.5);
+      const c = target.calls();
+      expect(c.lastIndexOf("setTransform", c.indexOf("drawImage"))).toBeGreaterThan(-1);
+      expect(target.callsOf("setTransform").at(-1)).toEqual([1, 0, 0, 1, 0, 0]);
+    });
+
+    it("a fill-only leaf at 0.5 keeps the fast path: no layer is requested", () => {
+      const { target, layers } = renderLayered([createRect({ opacity: 0.5, style: red })]);
+      expect(layers).toHaveLength(0);
+      expect(target.valueAt("fill", "globalAlpha")).toBeCloseTo(0.5);
+    });
+
+    it("stroke-only leaves, images and opaque nodes need no layer", () => {
+      const strokeOnly = createRect({
+        opacity: 0.5,
+        style: { fill: null, stroke: { color: black, width: 1, cap: "butt", join: "miter", dash: [] } },
+      });
+      const img = createImage("img", { width: 8, height: 4, opacity: 0.5 });
+      expect(renderLayered([strokeOnly, img, framed(1)]).layers).toHaveLength(0);
+    });
+
+    it("a group at 0.5 with two children renders them opaque in one layer", () => {
+      const g = createGroup([createRect({ style: red }), createRect({ style: red })], { opacity: 0.5 });
+      const { target, layers } = renderLayered([g]);
+      expect(layers).toHaveLength(1);
+      expect(layers[0]!.rec.callsOf("fill")).toHaveLength(2);
+      expect(layers[0]!.rec.valueAt("fill", "globalAlpha", 1)).toBe(1);
+      expect(target.valueAt("drawImage", "globalAlpha")).toBeCloseTo(0.5);
+    });
+
+    it("a group at 0.5 with one plain child keeps multiplying opacity down", () => {
+      const g = createGroup([createRect({ opacity: 0.5, style: red })], { opacity: 0.5 });
+      const { target, layers } = renderLayered([g]);
+      expect(layers).toHaveLength(0);
+      expect(target.valueAt("fill", "globalAlpha")).toBeCloseTo(0.25);
+    });
+
+    it("a group at 0.5 whose only child is filled and stroked needs a layer", () => {
+      expect(renderLayered([createGroup([framed(1)], { opacity: 0.5 })]).layers).toHaveLength(1);
+    });
+
+    it("nested isolation uses one layer per depth, reused across siblings", () => {
+      const inner = createGroup([framed(0.5), framed(0.5)], { opacity: 0.5 });
+      const { target, layers } = renderLayered([inner, framed(0.5), framed(0.5)]);
+      expect(layers).toHaveLength(2);
+      // depth 0: the group, then the two top-level rects; depth 1: the two rects in the group.
+      expect(layers[0]!.clears).toBe(3);
+      expect(layers[1]!.clears).toBe(2);
+      expect(target.callsOf("drawImage")).toHaveLength(3);
+      expect(layers[0]!.rec.callsOf("drawImage")).toEqual([
+        [layers[1]!.image, 0, 0, 300, 200],
+        [layers[1]!.image, 0, 0, 300, 200],
+      ]);
+    });
+
+    it("a clipping group still clips inside its layer", () => {
+      const g = createGroup([createRect(), createRect({ style: red }), createRect({ style: red })], {
+        clip: true,
+        opacity: 0.5,
+      });
+      const { target, layers } = renderLayered([g]);
+      expect(layers).toHaveLength(1);
+      expect(layers[0]!.rec.calls()).toContain("clip");
+      expect(target.calls()).not.toContain("clip");
+    });
+
+    it("without a layer factory a filled and stroked leaf still renders (per-paint alpha)", () => {
+      const rec = render([framed(0.5)]);
+      expect(rec.valueAt("fill", "globalAlpha")).toBeCloseTo(0.5);
+      expect(rec.valueAt("stroke", "globalAlpha")).toBeCloseTo(0.4);
+      expect(rec.calls()).not.toContain("drawImage");
+    });
+  });
+
   it("globalAlpha does not leak to siblings", () => {
     const rec = render([createRect({ opacity: 0.3, style: red }), createRect({ style: red })]);
     expect(rec.valueAt("fill", "globalAlpha", 0)).toBeCloseTo(0.3);

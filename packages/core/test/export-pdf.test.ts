@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { PDFDict, PDFDocument, PDFName, PDFNumber } from "pdf-lib";
-import { cmyk, rgb } from "../src/color";
+import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream } from "pdf-lib";
+import { cmyk, rgb, type Color } from "../src/color";
 import {
   createDocument,
   createEllipse,
@@ -234,6 +234,75 @@ describe("exportPdf", () => {
     const bytes = await pdf([g]);
     expect(await extGStates(bytes)).toEqual([{ ca: 0.25, CA: 0.25 }]);
     expect(await pageContent(bytes)).toMatch(/\/\S+ gs/);
+  });
+
+  describe("opacity as one piece (transparency groups)", () => {
+    const framed = (opacity: number, fill: Color = rgb(0, 0, 0)) =>
+      createRect({
+        opacity,
+        width: 10,
+        height: 10,
+        style: { fill, stroke: { color: rgb(0, 0, 0), width: 4, cap: "butt", join: "miter", dash: [] } },
+      });
+
+    type Form = { name: string; dict: PDFDict; content: string };
+    async function forms(bytes: Uint8Array): Promise<Form[]> {
+      const doc = await PDFDocument.load(bytes);
+      const xobjects = doc.getPage(0).node.Resources()?.lookupMaybe(PDFName.of("XObject"), PDFDict);
+      if (!xobjects) return [];
+      return xobjects.keys().flatMap((k) => {
+        const stream = xobjects.lookup(k);
+        if (!(stream instanceof PDFRawStream)) return [];
+        if (stream.dict.get(PDFName.of("Subtype")) !== PDFName.of("Form")) return [];
+        const content = new TextDecoder("latin1").decode(decodePDFRawStream(stream).decode());
+        return [{ name: k.asString(), dict: stream.dict, content }];
+      });
+    }
+
+    it("a filled and stroked node at 0.5 is one isolated transparency group painted at 0.5", async () => {
+      const bytes = await pdf([framed(0.5)]);
+      const fs = await forms(bytes);
+      expect(fs).toHaveLength(1);
+      const group = fs[0]!.dict.lookup(PDFName.of("Group"), PDFDict);
+      expect(group.get(PDFName.of("S"))).toBe(PDFName.of("Transparency"));
+      expect(group.get(PDFName.of("I"))?.toString()).toBe("true");
+      expect(group.get(PDFName.of("K"))?.toString()).toBe("false");
+      // No blending space: it inherits (CMYK stays CMYK).
+      expect(group.get(PDFName.of("CS"))).toBeUndefined();
+      expect(fs[0]!.dict.get(PDFName.of("BBox"))).toBeDefined();
+      expect(fs[0]!.dict.get(PDFName.of("Resources"))).toBeDefined();
+      // The page paints the form at 0.5; inside, fill and stroke are opaque.
+      const page = await pageContent(bytes);
+      expect(page).toMatch(new RegExp(`/\\S+ gs\\s+${fs[0]!.name} Do`));
+      expect(await extGStates(bytes)).toEqual([{ ca: 0.5, CA: 0.5 }]);
+      expect(page).not.toMatch(/\bB\b/);
+      expect(fs[0]!.content).toMatch(/\bB\b/);
+      expect(fs[0]!.content).not.toMatch(/ gs\b/);
+    });
+
+    it("a fill-only node at 0.5 has no form XObject", async () => {
+      const bytes = await pdf([createRect({ opacity: 0.5, style: red })]);
+      expect(await forms(bytes)).toEqual([]);
+      expect(await pageContent(bytes)).not.toMatch(/ Do\b/);
+    });
+
+    it("a group at 0.5 with two children is one group; nested isolation nests forms", async () => {
+      const two = await pdf([createGroup([createRect({ style: red }), createRect({ style: red })], { opacity: 0.5 })]);
+      expect(await forms(two)).toHaveLength(1);
+      const nested = await pdf([createGroup([framed(0.5), createRect({ style: red })], { opacity: 0.5 })]);
+      const fs = await forms(nested);
+      expect(fs).toHaveLength(2);
+      const outer = fs.find((f) => / Do\b/.test(f.content))!;
+      const inner = fs.find((f) => f !== outer)!;
+      expect(outer.content).toContain(`${inner.name} Do`);
+      expect(await pageContent(nested)).toContain(`${outer.name} Do`);
+    });
+
+    it("CMYK colors stay CMYK inside the group", async () => {
+      const fs = await forms(await pdf([framed(0.5, cmyk(0, 100, 100, 0))]));
+      expect(fs[0]!.content).toMatch(/\bk\b/);
+      expect(fs[0]!.content).not.toMatch(/\brg\b/);
+    });
   });
 
   it("ExtGState reused per distinct opacity; none at opacity 1", async () => {

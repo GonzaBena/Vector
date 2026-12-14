@@ -27,14 +27,17 @@ import {
   setStrokingCmykColor,
   setStrokingRgbColor,
   stroke,
-  type PDFName,
+  type PDFDict,
+  PDFName,
   type PDFPage,
+  type PDFRef,
 } from "pdf-lib";
 import type { Color } from "../color";
-import { fromTransform, IDENTITY, type Matrix } from "../geometry/matrix";
+import { applyToPoint, fromTransform, IDENTITY, invert, multiply, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
 import type { GroupNode, ImageNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import type { TextLayout } from "../text/layout";
+import { needsIsolation } from "../render/isolation";
 import { resolveDocument } from "../variables/resolve";
 import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT, type ExportOptions } from "./svg";
 
@@ -66,7 +69,15 @@ type Ctx = {
   layouts: Map<string, TextLayout>;
   pdf: PDFDocument;
   page: PDFPage;
+  /** Where operators go: the page's content, or the transparency group being built. */
   ops: PDFOperator[];
+  /** Current transformation matrix: user space → default page space (pt, y up). */
+  ctm: Matrix;
+  /**
+   * The page's resource dict, made an indirect object once a transparency group needs it, so
+   * that the page and every group share one copy (and every font, image and ExtGState in it).
+   */
+  resources: PDFRef | null;
   /** ExtGState resource name per "ca CA" key. */
   gstates: Map<string, PDFName>;
   /** XObject resource name per asset id. */
@@ -78,8 +89,11 @@ const isIdentity = (m: Matrix): boolean => m.every((v, i) => v === IDENTITY[i]);
 /** Rounds away float noise so equal products share one ExtGState. */
 const alpha = (n: number): number => Math.round(n * 1e6) / 1e6;
 
+/** Concatenates `m` to the CTM; the caller restores `ctx.ctm` along with its Q. */
 function pushMatrix(m: Matrix, ctx: Ctx): void {
-  if (!isIdentity(m)) ctx.ops.push(concatTransformationMatrix(...m));
+  if (isIdentity(m)) return;
+  ctx.ops.push(concatTransformationMatrix(...m));
+  ctx.ctm = multiply(ctx.ctm, m);
 }
 
 function pushPath(outline: Subpath[], ctx: Ctx): void {
@@ -173,12 +187,61 @@ async function imageName(node: ImageNode, ctx: Ctx): Promise<PDFName> {
   return name;
 }
 
-/** `opacity` is the product of all ancestor group opacities. */
+/** `opacity` is the product of the ancestor opacities not already applied by an enclosing group. */
 async function renderNode(node: SceneNode, ctx: Ctx, opacity: number): Promise<void> {
   if (!node.visible) return;
-  if (node.type === "group") return renderGroup(node, ctx, opacity);
   if (node.type === "reference" && !ctx.opts.includeReferences) return;
   const own = opacity * node.opacity;
+  const ctm = ctx.ctm;
+  if (needsIsolation(node, ctx.opts.includeReferences ?? false)) await isolate(node, ctx, own);
+  else await drawNode(node, ctx, own);
+  ctx.ctm = ctm;
+}
+
+/**
+ * Paints the node as one piece: its operators, opaque but for color alphas, go into a form
+ * XObject that is an isolated, non-knockout transparency group, painted at `own` with `gs` + `Do`.
+ * The group has no /CS, so it blends in the page's color space: CMYK stays CMYK.
+ */
+async function isolate(node: SceneNode, ctx: Ctx, own: number): Promise<void> {
+  if (own <= 0) return;
+  let toUser: Matrix;
+  try {
+    toUser = invert(ctx.ctm);
+  } catch {
+    return; // a degenerate transform: nothing shows
+  }
+  const outer = ctx.ops;
+  ctx.ops = [];
+  await drawNode(node, ctx, 1);
+  const inner = ctx.ops;
+  ctx.ops = outer;
+  // BBox: the page box in the form's space (the current user space).
+  const { width: w, height: h } = ctx.page.getSize();
+  const corners = [
+    { x: 0, y: 0 },
+    { x: w, y: 0 },
+    { x: w, y: h },
+    { x: 0, y: h },
+  ].map((p) => applyToPoint(toUser, p));
+  const xs = corners.map((p) => p.x);
+  const ys = corners.map((p) => p.y);
+  const context = ctx.pdf.context;
+  ctx.resources ??= context.register(ctx.page.node.normalizedEntries().Resources);
+  const form = context.formXObject(inner, {
+    BBox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
+    Resources: ctx.resources,
+    Group: { Type: "Group", S: "Transparency", I: true, K: false },
+  });
+  const name = ctx.page.node.newXObject("Fm", context.register(form));
+  ctx.ops.push(pushGraphicsState());
+  pushOpacity(own, own, ctx);
+  ctx.ops.push(drawObject(name), popGraphicsState());
+}
+
+/** Draws a visible node with `own` as its whole opacity. */
+async function drawNode(node: SceneNode, ctx: Ctx, own: number): Promise<void> {
+  if (node.type === "group") return renderGroup(node, ctx, own);
   if (node.type === "image") {
     const name = await imageName(node, ctx);
     if (node.width === 0 || node.height === 0) return;
@@ -199,7 +262,8 @@ async function renderNode(node: SceneNode, ctx: Ctx, opacity: number): Promise<v
   ctx.ops.push(popGraphicsState());
 }
 
-async function renderGroup(g: GroupNode, ctx: Ctx, opacity: number): Promise<void> {
+/** `own`: the group's opacity times the ancestors' (see renderNode). */
+async function renderGroup(g: GroupNode, ctx: Ctx, own: number): Promise<void> {
   ctx.ops.push(pushGraphicsState());
   pushMatrix(fromTransform(g.transform), ctx);
   let kids = g.children;
@@ -215,7 +279,6 @@ async function renderGroup(g: GroupNode, ctx: Ctx, opacity: number): Promise<voi
       ctx.ops.push(clip(), endPath());
     }
   }
-  const own = opacity * g.opacity;
   for (const k of kids) await renderNode(k, ctx, own);
   ctx.ops.push(popGraphicsState());
 }
@@ -242,14 +305,19 @@ export async function exportPdf(doc: VectorDocument, opts: ExportOptions): Promi
     layouts,
     pdf,
     page,
-    ops: [concatTransformationMatrix(PT_PER_MM, 0, 0, -PT_PER_MM, 0, height * PT_PER_MM)],
+    ops: [],
+    ctm: IDENTITY,
+    resources: null,
     gstates: new Map(),
     images: new Map(),
   };
+  pushMatrix([PT_PER_MM, 0, 0, -PT_PER_MM, 0, height * PT_PER_MM], ctx);
   for (const layer of resolved.layers) {
     if (!layer.visible) continue;
     for (const n of layer.children) await renderNode(n, ctx, 1);
   }
   page.pushOperators(...ctx.ops);
+  // pdf-lib puts the resource dict back inline whenever it adds a resource: point at the shared copy.
+  if (ctx.resources) page.node.set(PDFName.of("Resources"), ctx.resources);
   return pdf.save();
 }

@@ -7,6 +7,19 @@ import type { TextLayout } from "../text/layout";
 import { resolveDocument } from "../variables/resolve";
 import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT } from "../export/svg";
 import type { Render2DContext } from "./context";
+import { needsIsolation } from "./isolation";
+
+/** An offscreen surface with the target's pixel size, for drawing a node as one piece. */
+export type RenderLayer = {
+  ctx: Render2DContext;
+  /** What the target's drawImage takes to draw this surface. */
+  image: unknown;
+  /** Pixel size (the target's). */
+  width: number;
+  height: number;
+  /** Erases every pixel to transparent, whatever the context's transform. */
+  clear(): void;
+};
 
 export type RenderOptions = {
   fonts: FontLibrary;
@@ -18,6 +31,14 @@ export type RenderOptions = {
   includeReferences?: boolean;
   /** Page background painted before everything else. */
   background?: Color | null;
+  /**
+   * Makes an offscreen layer the size of the target. With it, a node's or group's opacity applies
+   * to the node rendered as a whole, as in SVG/PDF; without it, the opacity is multiplied into each
+   * paint, so a stroke shows darker where it overlaps its fill and overlapping children of a
+   * group show through each other. Called at most once per nesting depth per render; the layers
+   * are reused for every node at that depth.
+   */
+  layer?: () => RenderLayer;
 };
 
 /** Placeholder stroke for reference nodes (same look as the SVG/PDF exporters). */
@@ -33,8 +54,12 @@ type Ctx = {
   g: Render2DContext;
   opts: RenderOptions;
   layouts: Map<string, TextLayout>;
-  /** save()s currently open, so a throw can unwind them. */
+  /** save()s currently open on `g`, so a throw can unwind them. */
   depth: number;
+  /** Layers made so far, one per nesting depth (shared by every Ctx of one render). */
+  layers: RenderLayer[];
+  /** Nesting depth of `g`: 0 for the target, n inside n isolated nodes. */
+  level: number;
 };
 
 function save(ctx: Ctx): void {
@@ -125,12 +150,43 @@ function drawHandle(
   restore(ctx);
 }
 
-/** `opacity` is the product of all ancestor group opacities. */
+/** `opacity` is the product of the ancestor opacities not already applied by an isolated ancestor. */
 function renderNode(node: SceneNode, ctx: Ctx, opacity: number): void {
   if (!node.visible) return;
-  if (node.type === "group") return renderGroup(node, ctx, opacity);
   if (node.type === "reference" && !ctx.opts.includeReferences) return;
   const own = opacity * node.opacity;
+  if (ctx.opts.layer && needsIsolation(node, ctx.opts.includeReferences ?? false)) isolate(node, ctx, own);
+  else drawNode(node, ctx, own);
+}
+
+/**
+ * Draws the node opaque (color alphas only) into the layer of the next depth, then that layer onto
+ * `ctx.g` at `own`, 1:1 in pixels. The target's clip still applies to the composite.
+ */
+function isolate(node: SceneNode, ctx: Ctx, own: number): void {
+  if (own <= 0) return;
+  const layer = (ctx.layers[ctx.level] ??= ctx.opts.layer!());
+  layer.clear();
+  const t = ctx.g.getTransform();
+  const inner: Ctx = { ...ctx, g: layer.ctx, depth: 0, level: ctx.level + 1 };
+  try {
+    save(inner);
+    layer.ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
+    drawNode(node, inner, 1);
+  } finally {
+    while (inner.depth > 0) restore(inner);
+  }
+  const g = ctx.g;
+  save(ctx);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = own;
+  g.drawImage(layer.image, 0, 0, layer.width, layer.height);
+  restore(ctx);
+}
+
+/** Draws a visible node with `own` as its whole opacity. */
+function drawNode(node: SceneNode, ctx: Ctx, own: number): void {
+  if (node.type === "group") return renderGroup(node, ctx, own);
   const g = ctx.g;
   if (node.type === "image") {
     const handle = ctx.opts.images.get(node.asset);
@@ -156,7 +212,8 @@ function renderNode(node: SceneNode, ctx: Ctx, opacity: number): void {
   restore(ctx);
 }
 
-function renderGroup(grp: GroupNode, ctx: Ctx, opacity: number): void {
+/** `own`: the group's opacity times the ancestors' (see renderNode). */
+function renderGroup(grp: GroupNode, ctx: Ctx, own: number): void {
   const g = ctx.g;
   save(ctx);
   applyMatrix(fromTransform(grp.transform), g);
@@ -178,7 +235,6 @@ function renderGroup(grp: GroupNode, ctx: Ctx, opacity: number): void {
       g.clip();
     }
   }
-  const own = opacity * grp.opacity;
   for (const k of kids) renderNode(k, ctx, own);
   restore(ctx);
 }
@@ -206,6 +262,9 @@ function checkImages(nodes: readonly SceneNode[], images: Map<string, unknown>):
  * `lineDashOffset`, `globalCompositeOperation`, shadows, `filter` and image smoothing are not
  * reset here.
  *
+ * Opacity of a node or group applies to it as a whole (a transparency group, as in SVG/PDF) only
+ * when `opts.layer` is given; see RenderOptions.layer.
+ *
  * Throws ExportError before touching the context: MISSING_ASSET when a visible image has no
  * handle in `opts.images`, MISSING_FONT for printable text whose font can't be matched.
  */
@@ -213,7 +272,7 @@ export function renderToContext(ctx: Render2DContext, doc: VectorDocument, opts:
   const { doc: resolved, layouts } = resolveDocument(doc, opts.fonts);
   assertTextLaidOut(resolved, layouts);
   for (const layer of resolved.layers) if (layer.visible) checkImages(layer.children, opts.images);
-  const c: Ctx = { g: ctx, opts, layouts, depth: 0 };
+  const c: Ctx = { g: ctx, opts, layouts, depth: 0, layers: [], level: 0 };
   try {
     const bg = opts.background;
     if (bg) {

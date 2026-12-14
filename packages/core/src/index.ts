@@ -24,7 +24,7 @@ export * from "./vct/vct";
 export { exportSvg, ExportError, type ExportErrorCode, type ExportOptions } from "./export/svg";
 export { exportPdf } from "./export/pdf";
 export type { Render2DContext } from "./render/context";
-export { renderToContext, type RenderOptions } from "./render/canvas";
+export { renderToContext, type RenderLayer, type RenderOptions } from "./render/canvas";
 export * from "./edit/hit";
 export * from "./edit/transform";
 export * from "./edit/structure";

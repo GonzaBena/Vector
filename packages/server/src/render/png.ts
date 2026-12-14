@@ -196,6 +196,17 @@ export async function renderPng(
     references,
     ...(opts.includeReferences !== undefined ? { includeReferences: opts.includeReferences } : {}),
     background: opts.background === undefined ? WHITE : opts.background,
+    layer: () => {
+      const surface = createCanvas(width, height);
+      const g = surface.getContext("2d");
+      const clear = () => {
+        g.save();
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.clearRect(0, 0, width, height);
+        g.restore();
+      };
+      return { ctx: g, image: surface, width, height, clear };
+    },
   });
 
   return { png: new Uint8Array(await canvas.encode("png")), width, height, dpi };

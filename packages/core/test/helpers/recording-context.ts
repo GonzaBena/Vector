@@ -1,3 +1,4 @@
+import { multiply, type Matrix } from "../../src/geometry/matrix";
 import type { Render2DContext } from "../../src/render/context";
 
 /** One recorded event: a method call (`args`) or a property assignment (`value`). */
@@ -9,6 +10,7 @@ const METHODS = [
   "save",
   "restore",
   "transform",
+  "setTransform",
   "beginPath",
   "moveTo",
   "lineTo",
@@ -51,13 +53,28 @@ export class RecordingContext {
     };
     const stack: Record<string, unknown>[] = [];
     const target: Record<string, unknown> = {};
+    // Current transform, tracked so getTransform() answers like a real context (not logged).
+    let m: Matrix = [1, 0, 0, 1, 0, 0];
+    const matrices: Matrix[] = [];
     for (const name of METHODS) {
       target[name] = (...args: unknown[]) => {
         this.log.push({ kind: "call", name, args });
-        if (name === "save") stack.push({ ...values });
-        if (name === "restore") Object.assign(values, stack.pop() ?? {});
+        if (name === "save") {
+          stack.push({ ...values });
+          matrices.push(m);
+        }
+        if (name === "restore") {
+          Object.assign(values, stack.pop() ?? {});
+          m = matrices.pop() ?? m;
+        }
+        if (name === "transform") m = multiply(m, args as Matrix);
+        if (name === "setTransform") m = args as Matrix;
       };
     }
+    target.getTransform = () => {
+      const [a, b, c, d, e, f] = m;
+      return { a, b, c, d, e, f };
+    };
     for (const name of PROPS) {
       Object.defineProperty(target, name, {
         get: () => values[name],

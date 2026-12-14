@@ -11,6 +11,7 @@ export function recordingContext(width = 1000, height = 800): RecordingContext {
       if (prop === "calls") return calls;
       if (prop in target) return target[prop];
       if (prop === "measureText") return (t: string) => ({ width: t.length * 6 });
+      if (prop === "getTransform") return () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
       return (...args: unknown[]) => void calls.push({ name: String(prop), args });
     },
     set(target, prop, value) {

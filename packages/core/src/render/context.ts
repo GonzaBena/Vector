@@ -12,6 +12,8 @@ export interface Render2DContext {
   save(): void;
   restore(): void;
   transform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+  setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+  getTransform(): { a: number; b: number; c: number; d: number; e: number; f: number };
 
   beginPath(): void;
   moveTo(x: number, y: number): void;

@@ -1,4 +1,4 @@
-import { renderToContext, type FontLibrary, type Point, type VectorDocument } from "@vector/core";
+import { renderToContext, type FontLibrary, type Point, type RenderLayer, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
 import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
 import type { Viewport } from "./viewport";
@@ -21,6 +21,44 @@ export type SceneAssets = {
   /** Drawn for an image whose bytes are not there (yet). */
   missingImage: unknown;
 };
+
+type Surface = { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
+
+/** Offscreen surfaces per scene context, one per nesting depth, kept across frames. */
+const layerPools = new WeakMap<CanvasRenderingContext2D, Surface[]>();
+
+/**
+ * The layer factory for renderToContext: hidden canvases the size of `ctx`'s backing store. Core
+ * asks once per nesting depth per render, so the n-th call is depth n and reuses that depth's
+ * canvas from earlier frames (resized only when the backing store changed).
+ */
+function layerFactory(ctx: CanvasRenderingContext2D): () => RenderLayer {
+  let pool = layerPools.get(ctx);
+  if (!pool) layerPools.set(ctx, (pool = []));
+  const surfaces = pool;
+  const { width, height } = ctx.canvas;
+  let depth = 0;
+  return () => {
+    let s = surfaces[depth];
+    if (!s) {
+      const canvas = document.createElement("canvas");
+      const g = canvas.getContext("2d");
+      if (!g) throw new Error("no 2D context for an offscreen layer");
+      s = surfaces[depth] = { canvas, ctx: g };
+    }
+    depth++;
+    if (s.canvas.width !== width) s.canvas.width = width;
+    if (s.canvas.height !== height) s.canvas.height = height;
+    const g = s.ctx;
+    const clear = () => {
+      g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, width, height);
+      g.restore();
+    };
+    return { ctx: g, image: s.canvas, width, height, clear };
+  };
+}
 
 /**
  * Paints the canvas: the #141518 surround, the page with its shadow, white, and the document
@@ -65,6 +103,7 @@ export function drawScene(
       references: new Map(assets.references),
       includeReferences: true,
       background: null,
+      layer: layerFactory(ctx),
     });
     return null;
   } catch (e) {

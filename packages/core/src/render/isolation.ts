@@ -1,0 +1,30 @@
+import type { SceneNode, Style } from "../model/types";
+
+/** A fill and a stroke that both show: they overlap along the inner half of the stroke. */
+const paintsTwice = (style: Style): boolean =>
+  !!style.fill && style.fill.a > 0 && !!style.stroke && style.stroke.width > 0 && style.stroke.color.a > 0;
+
+const drawn = (node: SceneNode, includeReferences: boolean): boolean =>
+  node.visible && (node.type !== "reference" || includeReferences);
+
+/**
+ * Whether drawing the node puts more than one paint on the same pixels, so that an opacity applied
+ * to each paint differs from the same opacity applied to the node as a whole. Images and
+ * references are one paint; a group is several when more than one child is drawn (the clip mask
+ * is not), or when its only drawn child is.
+ */
+function overlapsItself(node: SceneNode, includeReferences: boolean): boolean {
+  if (node.type === "group") {
+    const kids = (node.clip ? node.children.slice(1) : node.children).filter((k) => drawn(k, includeReferences));
+    return kids.length > 1 || (kids.length === 1 && overlapsItself(kids[0]!, includeReferences));
+  }
+  if (node.type === "image" || node.type === "reference") return false;
+  return paintsTwice(node.style);
+}
+
+/**
+ * True when the node's opacity must be applied to it rendered as one piece (a transparency
+ * group). Otherwise multiplying it into each paint's alpha is exact, and cheaper.
+ */
+export const needsIsolation = (node: SceneNode, includeReferences: boolean): boolean =>
+  node.opacity < 1 && overlapsItself(node, includeReferences);

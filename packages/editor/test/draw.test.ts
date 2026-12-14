@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createDocument,
   createImage,
@@ -100,6 +100,38 @@ describe("drawScene", () => {
     const ctx2 = recordingContext();
     drawScene(ctx2, doc, viewport(1, 0, 0), { ...noAssets(), references: new Map([["pdf1#1", raster]]) });
     expect(ctx2.calls.find((c) => c.name === "drawImage")!.args[0]).toBe(raster);
+  });
+
+  it("passes a layer factory: an offscreen canvas the size of the backing store, only for nodes that need one, reused across frames", () => {
+    const createElement = vi.spyOn(document, "createElement");
+    const canvases = () => createElement.mock.results.map((r) => r.value).filter((el) => el instanceof HTMLCanvasElement);
+    const black = { space: "rgb", r: 0, g: 0, b: 0, a: 1 } as const;
+    const fillOnly = createRect({ width: 20, height: 10, opacity: 0.5, style: { fill: black, stroke: null } });
+    const framed = createRect({
+      width: 20,
+      height: 10,
+      opacity: 0.5,
+      style: { fill: black, stroke: { color: black, width: 2, cap: "butt", join: "miter", dash: [] } },
+    });
+
+    const ctx = recordingContext(2000, 1600);
+    expect(drawScene(ctx, docOf([fillOnly]), viewport(1, 0, 0), noAssets(), 2)).toBeNull();
+    expect(canvases()).toHaveLength(0);
+    expect(ctx.calls.some((c) => c.name === "drawImage")).toBe(false);
+
+    expect(drawScene(ctx, docOf([framed, framed]), viewport(1, 0, 0), noAssets(), 2)).toBeNull();
+    expect(canvases()).toHaveLength(1);
+    const layer = canvases()[0] as HTMLCanvasElement;
+    expect([layer.width, layer.height]).toEqual([2000, 1600]);
+    const composites = ctx.calls.filter((c) => c.name === "drawImage");
+    expect(composites.map((c) => c.args)).toEqual([
+      [layer, 0, 0, 2000, 1600],
+      [layer, 0, 0, 2000, 1600],
+    ]);
+
+    drawScene(ctx, docOf([framed]), viewport(1, 0, 0), noAssets(), 2);
+    expect(canvases()).toHaveLength(1);
+    createElement.mockRestore();
   });
 
   it("text without its font: the page is drawn and the error is returned, nothing thrown", () => {
