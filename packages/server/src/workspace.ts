@@ -1,0 +1,286 @@
+import { createDocument, newFromTemplate, readVct, writeVct, type VctFile } from "@vector/core";
+import type { SystemFonts } from "./fonts/system";
+import { isEnoent, nodeFsFacade, removeIfExists, writeAtomic, type FsFacade } from "./fs";
+import {
+  parseOperation,
+  toVectorError,
+  VectorError,
+  type CloseResult,
+  type FileOperation,
+  type OpenResult,
+  type Operation,
+  type OperationResult,
+  type ResultOf,
+  type SaveResult,
+  type SessionOperation,
+} from "./protocol";
+import { renderPng } from "./render/png";
+import { DocumentSession } from "./session";
+
+export type WorkspaceDeps = {
+  /** Loaded once per process by the caller and shared: the font scan is slow. */
+  systemFonts: SystemFonts;
+  /** Reads imported images/PDFs. Defaults to `fs.readFile`. */
+  readFile?: (path: string) => Promise<Uint8Array>;
+  /** Defaults to node:fs/promises. */
+  fs?: FsFacade;
+  /** Where autosave failures are reported. Defaults to stderr. */
+  log?: (message: string) => void;
+};
+
+type Of<K extends FileOperation["op"]> = Extract<FileOperation, { op: K }>;
+
+/** An open document. `path` changes when a `saveAs` re-keys the session. */
+type Entry = { path: string; session: DocumentSession };
+
+const MM_PER_INCH = 25.4;
+const PREVIEW_PX = 256;
+
+const autosavePath = (path: string) => `${path}.autosave`;
+
+/**
+ * Connects in-memory DocumentSessions to `.vct` files: one session per path, one operation in
+ * flight per path, atomic saves (`.tmp` + rename) and an autosave after every change.
+ */
+export class Workspace {
+  private readonly fs: FsFacade;
+  private readonly sessions = new Map<string, Entry>();
+  /** Tail of the operation chain for each path. */
+  private readonly locks = new Map<string, Promise<void>>();
+  /** Paths whose autosave failure was already logged. */
+  private readonly warned = new Set<string>();
+
+  constructor(private readonly deps: WorkspaceDeps) {
+    this.fs = deps.fs ?? nodeFsFacade;
+  }
+
+  handle<O extends Operation>(op: O): Promise<ResultOf<O["op"]>>;
+  handle(input: unknown): Promise<OperationResult>;
+  async handle(input: unknown): Promise<OperationResult> {
+    try {
+      const op = parseOperation(input);
+      const keys = op.op === "save" && op.saveAs !== undefined ? [op.path, op.saveAs] : [op.path];
+      return await this.withLock(keys, () => this.run(op));
+    } catch (e) {
+      throw toVectorError(e);
+    }
+  }
+
+  isOpen(path: string): boolean {
+    return this.sessions.has(path);
+  }
+
+  isDirty(path: string): boolean {
+    return this.sessions.get(path)?.session.dirty ?? false;
+  }
+
+  openPaths(): string[] {
+    return [...this.sessions.keys()];
+  }
+
+  /** Closes every open document (waiting for operations in flight). Autosaves are kept. */
+  async closeAll(): Promise<void> {
+    await Promise.all(this.openPaths().map((path) => this.handle({ op: "close", path }).catch(() => undefined)));
+  }
+
+  // ---------- serialization ----------
+
+  /**
+   * Runs `fn` once every earlier operation on any of `keys` has finished. All keys are claimed
+   * synchronously, so two operations sharing keys always run in arrival order (no deadlock).
+   */
+  private async withLock<T>(keys: string[], fn: () => Promise<T>): Promise<T> {
+    const unique = [...new Set(keys)];
+    const before = unique.map((k) => this.locks.get(k));
+    let release!: () => void;
+    const done = new Promise<void>((r) => (release = r));
+    for (const k of unique) this.locks.set(k, done);
+    try {
+      await Promise.all(before);
+      return await fn();
+    } finally {
+      release();
+      for (const k of unique) if (this.locks.get(k) === done) this.locks.delete(k);
+    }
+  }
+
+  // ---------- dispatch ----------
+
+  private async run(op: Operation): Promise<OperationResult> {
+    switch (op.op) {
+      case "create":
+        return this.create(op);
+      case "open":
+        return this.open(op.path, op.recover ?? false);
+      case "newFromTemplate":
+        return this.fromTemplate(op);
+      case "save":
+        return this.save(op);
+      case "close":
+        return this.close(op);
+      default:
+        return this.sessionOp(op);
+    }
+  }
+
+  private async sessionOp(op: SessionOperation): Promise<OperationResult> {
+    const entry = this.sessions.get(op.path) ?? (await this.load(op.path, false)).entry;
+    return this.tracked(entry, () => entry.session.apply(op));
+  }
+
+  /**
+   * Runs `fn` and, if it changed the document (even when it then failed, e.g. an export that
+   * embedded fonts before failing), writes the autosave. Change = a new `history.doc` object while
+   * the session is dirty; a successful save clears `dirty`, so it does not rewrite the autosave.
+   */
+  private async tracked<T>(entry: Entry, fn: () => Promise<T>): Promise<T> {
+    const before = entry.session.document;
+    try {
+      return await fn();
+    } finally {
+      if (entry.session.document !== before && entry.session.dirty && this.sessions.get(entry.path) === entry) {
+        await this.autosave(entry);
+      }
+    }
+  }
+
+  // ---------- open ----------
+
+  private async open(path: string, recover: boolean): Promise<OpenResult> {
+    const existing = this.sessions.get(path);
+    // Already open: never reload (that would drop unsaved edits).
+    if (existing) return { summary: await this.summary(existing), recoveredAvailable: false };
+    const { entry, recoveredAvailable } = await this.load(path, recover);
+    return { summary: await this.summary(entry), recoveredAvailable };
+  }
+
+  private async load(path: string, recover: boolean): Promise<{ entry: Entry; recoveredAvailable: boolean }> {
+    let mtime: number;
+    let bytes: Uint8Array;
+    try {
+      mtime = (await this.fs.stat(path)).mtimeMs;
+      bytes = await this.fs.readFile(path);
+    } catch (e) {
+      throw new VectorError("FILE_NOT_FOUND", `${path}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    let file = readVct(bytes);
+
+    let recoveredAvailable = false;
+    try {
+      recoveredAvailable = (await this.fs.stat(autosavePath(path))).mtimeMs > mtime;
+    } catch {
+      // no (readable) autosave
+    }
+    const recovered = recover && recoveredAvailable;
+    if (recovered) file = readVct(await this.fs.readFile(autosavePath(path)));
+
+    const entry = this.register(path, file);
+    if (recovered) entry.session.markDirty();
+    return { entry, recoveredAvailable };
+  }
+
+  private register(path: string, file: VctFile): Entry {
+    const session = new DocumentSession(file, {
+      systemFonts: this.deps.systemFonts,
+      readFile: this.deps.readFile ?? ((p) => this.fs.readFile(p)),
+      fs: this.fs,
+    });
+    const entry: Entry = { path, session };
+    this.sessions.set(path, entry);
+    return entry;
+  }
+
+  private async summary(entry: Entry) {
+    return (await entry.session.apply({ op: "summary", path: entry.path })).summary;
+  }
+
+  // ---------- create ----------
+
+  private async create(op: Of<"create">): Promise<OpenResult> {
+    await this.assertFree(op.path);
+    const document = createDocument({ name: op.name, width: op.width, height: op.height, colorMode: op.colorMode });
+    return this.writeAndOpen(op.path, { document, assets: new Map() });
+  }
+
+  private async fromTemplate(op: Of<"newFromTemplate">): Promise<OpenResult> {
+    let bytes: Uint8Array;
+    try {
+      bytes = await this.fs.readFile(op.templatePath);
+    } catch (e) {
+      throw new VectorError("FILE_NOT_FOUND", `${op.templatePath}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const file = newFromTemplate(readVct(bytes), op.name);
+    await this.assertFree(op.path);
+    return this.writeAndOpen(op.path, file);
+  }
+
+  /** FILE_EXISTS if `path` is open or exists on disk. */
+  private async assertFree(path: string): Promise<void> {
+    if (this.sessions.has(path)) throw new VectorError("FILE_EXISTS", path);
+    try {
+      await this.fs.stat(path);
+    } catch (e) {
+      if (isEnoent(e)) return;
+      throw e;
+    }
+    throw new VectorError("FILE_EXISTS", path);
+  }
+
+  private async writeAndOpen(path: string, file: VctFile): Promise<OpenResult> {
+    const { bytes, preview } = await this.encode(file);
+    await writeAtomic(this.fs, path, bytes);
+    const entry = this.register(path, { ...file, preview });
+    return { summary: await this.summary(entry), recoveredAvailable: false };
+  }
+
+  // ---------- save ----------
+
+  /** Renders the 256 px preview (white background) and zips the file with it. */
+  private async encode(file: VctFile): Promise<{ bytes: Uint8Array; preview: Uint8Array }> {
+    const { width, height } = file.document.page;
+    const dpi = (PREVIEW_PX * MM_PER_INCH) / Math.max(width, height);
+    const { png } = await renderPng(file, { dpi, maxPx: PREVIEW_PX, includeReferences: false });
+    return { bytes: writeVct({ document: file.document, assets: file.assets, preview: png }), preview: png };
+  }
+
+  private async save(op: Of<"save">): Promise<SaveResult> {
+    const target = op.saveAs ?? op.path;
+    if (target !== op.path && this.sessions.has(target)) throw new VectorError("FILE_EXISTS", `${target} is open`);
+    const entry = this.sessions.get(op.path) ?? (await this.load(op.path, false)).entry;
+    return this.tracked(entry, async () => {
+      await entry.session.embedFonts();
+      const { bytes } = await this.encode(entry.session.file);
+      await writeAtomic(this.fs, target, bytes);
+      // The file is saved: a leftover autosave is older than it, so open will not offer it.
+      await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);
+      entry.session.markSaved();
+      if (target !== entry.path) {
+        this.sessions.delete(entry.path);
+        this.warned.delete(entry.path);
+        entry.path = target;
+        this.sessions.set(target, entry);
+      }
+      return { path: target, bytes: bytes.byteLength };
+    });
+  }
+
+  private async autosave(entry: Entry): Promise<void> {
+    try {
+      await writeAtomic(this.fs, autosavePath(entry.path), writeVct(entry.session.file));
+    } catch (e) {
+      if (this.warned.has(entry.path)) return;
+      this.warned.add(entry.path);
+      const message = `vector: autosave of ${entry.path} failed: ${e instanceof Error ? e.message : String(e)}`;
+      if (this.deps.log) this.deps.log(message);
+      else process.stderr.write(`${message}\n`);
+    }
+  }
+
+  // ---------- close ----------
+
+  private close(op: Of<"close">): CloseResult {
+    if (!this.sessions.delete(op.path)) throw new VectorError("NOT_OPEN", op.path);
+    this.warned.delete(op.path);
+    return { path: op.path };
+  }
+}

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import * as fsp from "node:fs/promises";
+import { mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -361,6 +362,25 @@ describe("render and export", () => {
     expect(e.detail).toContain("208");
     expect(e.detail).toContain("16384");
     await expect(stat(outPath)).rejects.toThrow();
+  });
+
+  it("export is atomic: a failed rename leaves no .tmp", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    const outPath = join(dir, "target.svg");
+    await writeFile(outPath, "old");
+    const s = new DocumentSession(newFile(), {
+      systemFonts: systemFonts(),
+      readFile: async (p) => new Uint8Array(await readFile(p)),
+      fs: {
+        ...fsp,
+        rename: async () => {
+          throw new Error("EIO: rename failed");
+        },
+      },
+    });
+    await rejects(s.apply({ op: "export", path: P, format: "svg", outPath }), "EXPORT_FAILED");
+    expect(await readdir(dir)).toEqual(["target.svg"]);
+    expect(await readFile(outPath, "utf8")).toBe("old");
   });
 
   it("export to a missing directory → EXPORT_FAILED", async () => {

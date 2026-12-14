@@ -1,4 +1,3 @@
-import { stat, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import {
   applyCommand,
@@ -29,6 +28,7 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { ensureFontAssets, fontLibraryFor } from "./fonts/embed";
+import { nodeFsFacade, writeAtomic, type FsFacade } from "./fs";
 import type { SystemFonts } from "./fonts/system";
 import { imageSize } from "./render/images";
 import { renderPng } from "./render/png";
@@ -45,6 +45,8 @@ import {
 export type SessionDeps = {
   systemFonts: SystemFonts;
   readFile(path: string): Promise<Uint8Array>;
+  /** Used by export (stat + atomic write). Defaults to node:fs/promises. */
+  fs?: FsFacade;
 };
 
 type Of<K extends SessionOperation["op"]> = Extract<SessionOperation, { op: K }>;
@@ -129,9 +131,19 @@ export class DocumentSession {
     return this.isDirty;
   }
 
+  /** The current document. A new object after every change (undo/redo included). */
+  get document(): VectorDocument {
+    return this.history.doc;
+  }
+
   /** Called by the Workspace after a successful save. */
   markSaved(): void {
     this.isDirty = false;
+  }
+
+  /** Called by the Workspace when the content differs from disk without an edit (a recovered autosave). */
+  markDirty(): void {
+    this.isDirty = true;
   }
 
   /** Runs one operation (serialized with any other in flight). Every error is a VectorError. */
@@ -463,8 +475,11 @@ export class DocumentSession {
     return { png: Buffer.from(r.png).toString("base64"), width: r.width, height: r.height, dpi: r.dpi };
   }
 
-  /** Embeds every font the document needs that is not embedded yet, as its own history entry. */
-  private async embedFonts(): Promise<void> {
+  /**
+   * Embeds every font the document needs that is not embedded yet, as its own history entry.
+   * Not serialized with apply(): the Workspace calls it while it holds the document's lock.
+   */
+  async embedFonts(): Promise<void> {
     const { commands, assets } = await ensureFontAssets(this.file, this.deps.systemFonts);
     if (commands.length === 0) return;
     this.history.execute({ type: "batch", label: "embedFonts", commands });
@@ -473,9 +488,10 @@ export class DocumentSession {
   }
 
   private async export(op: Of<"export">): Promise<ResultOf<"export">> {
+    const fs = this.deps.fs ?? nodeFsFacade;
     const dir = dirname(op.outPath);
     try {
-      if (!(await stat(dir)).isDirectory()) throw new Error("not a directory");
+      if (!(await fs.stat(dir)).isDirectory()) throw new Error("not a directory");
     } catch (e) {
       throw new VectorError("EXPORT_FAILED", `${dir}: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -489,7 +505,7 @@ export class DocumentSession {
     }
     const { out, dpi } = result;
     try {
-      await writeFile(op.outPath, out);
+      await writeAtomic(fs, op.outPath, out);
     } catch (e) {
       throw new VectorError("EXPORT_FAILED", `${op.outPath}: ${e instanceof Error ? e.message : String(e)}`);
     }
