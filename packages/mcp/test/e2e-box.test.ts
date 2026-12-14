@@ -82,6 +82,10 @@ describe.each(["local", "hub"] as const)("e2e: a box built only through MCP tool
       }),
     );
     expect(die.ids).toHaveLength(1);
+    const dieNode = json(await ok("get_node", { id: die.ids[0] })).node;
+    expect(dieNode.style.fill ?? null).toBeNull();
+    expect(dieNode.style.stroke.width).toBe(0.25);
+    expect(dieNode.style.stroke.color).toEqual(cmyk(0, 0, 0, 100));
 
     // 3. Variables. The image asset enters through import_image; `foto` then points to it.
     await ok("add_variable", { variable: { name: "numero", type: "text", value: "07" } });
@@ -96,6 +100,10 @@ describe.each(["local", "hub"] as const)("e2e: a box built only through MCP tool
     await ok("add_variable", { variable: { name: "foto", type: "image", value: imageAsset[0]!.id } });
     const vars = json(await ok("list_variables", {})).variables as Array<{ name: string }>;
     expect(vars.map((v) => v.name)).toEqual(["numero", "nombre", "fondo", "foto"]);
+    const byName = Object.fromEntries((vars as Array<{ name: string; value: unknown }>).map((v) => [v.name, v.value]));
+    expect(byName["numero"]).toBe("07");
+    expect(byName["fondo"]).toEqual(cmyk(55, 0, 90, 20));
+    expect(byName["foto"]).toBe(imageAsset[0]!.id);
 
     // 4. Background rect bound to `fondo`.
     const bg = json(await ok("create_node", { node: { type: "rect", name: "fondo", width: 160, height: 140 } }));
@@ -110,6 +118,8 @@ describe.each(["local", "hub"] as const)("e2e: a box built only through MCP tool
     expect(group.ids).toHaveLength(1);
     await ok("bind_variable", { id: imageId, property: "asset", variable: "foto" });
     const groupNode = json(await ok("get_node", { id: group.ids[0] }));
+    const imgNode = json(await ok("get_node", { id: imageId })).node;
+    expect(imgNode.bindings).toEqual([{ property: "asset", variable: "foto" }]);
     expect(groupNode.node.type).toBe("group");
     expect(groupNode.node.clip).toBe(true);
     expect(groupNode.node.children.map((c: { id: string }) => c.id).sort()).toEqual([mask.ids[0], imageId].sort());
@@ -131,6 +141,7 @@ describe.each(["local", "hub"] as const)("e2e: a box built only through MCP tool
     );
     expect(text.ids).toHaveLength(1);
     const textNode = json(await ok("get_node", { id: text.ids[0] }));
+    expect(textNode.node).toMatchObject({ mode: "box", width: 56, height: 12, content: "{{nombre}}" });
     expect(textNode.resolved.text).toBe("TETE");
 
     // 7. set_variable, then the preview is a PNG image.
@@ -149,7 +160,7 @@ describe.each(["local", "hub"] as const)("e2e: a box built only through MCP tool
     const fontAsset = Object.values(vct.document.assets).find((a) => a.kind === "font");
     expect(fontAsset).toMatchObject({ family: "Noto Sans", weight: 400 });
     expect(vct.assets.get(fontAsset!.id)!.byteLength).toBeGreaterThan(1000);
-    expect(vct.assets.get(imageAsset[0]!.id)).toBeDefined();
+    expect(vct.assets.get(imageAsset[0]!.id)!.byteLength).toBe(readFileSync(fixture("images/red-4x2.png")).byteLength);
 
     // 9. PDF export: the CMYK fill reaches the page content.
     const outPath = join(dir, "caja.pdf");
