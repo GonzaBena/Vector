@@ -1,0 +1,61 @@
+/** The server's HTTP API (`/api/…`, same origin). The editor never touches the disk itself. */
+
+export type DirEntry = {
+  name: string;
+  kind: "dir" | "vct";
+  mtimeMs: number;
+  size: number;
+  openedBy?: "mcp" | "editor";
+};
+
+export type DirListing = { dir: string; parent: string | null; entries: DirEntry[] };
+
+/** A failed `/api` request: the server's `{code, detail}`, or `NETWORK`/`HTTP_<status>` without one. */
+export class ApiError extends Error {
+  constructor(
+    readonly code: string,
+    readonly detail?: string,
+  ) {
+    super(detail === undefined ? code : `${code}: ${detail}`);
+    this.name = "ApiError";
+  }
+}
+
+async function get(path: string, params: Record<string, string | number | undefined>): Promise<Response> {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined) query.set(k, String(v));
+  const qs = query.toString();
+  let res: Response;
+  try {
+    res = await fetch(qs === "" ? path : `${path}?${qs}`);
+  } catch (e) {
+    throw new ApiError("NETWORK", e instanceof Error ? e.message : String(e));
+  }
+  if (res.ok) return res;
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    // not JSON
+  }
+  if (typeof body === "object" && body !== null && typeof (body as { code?: unknown }).code === "string") {
+    const { code, detail } = body as { code: string; detail?: unknown };
+    throw new ApiError(code, typeof detail === "string" ? detail : undefined);
+  }
+  throw new ApiError(`HTTP_${res.status}`);
+}
+
+/** Folders and `.vct` files of `dir` (absolute); without it, the home folder. */
+export async function listDir(dir?: string): Promise<DirListing> {
+  return (await (await get("/api/fs/list", { dir })).json()) as DirListing;
+}
+
+/** The bytes of asset `id` of the open document `path`. */
+export async function fetchAsset(path: string, id: string): Promise<Uint8Array> {
+  return new Uint8Array(await (await get("/api/doc/asset", { path, id })).arrayBuffer());
+}
+
+/** Page `page` (1-based) of the PDF asset `asset`, rasterized at `dpi` (36–300) as a PNG. */
+export async function fetchReference(path: string, asset: string, page: number, dpi: number): Promise<Blob> {
+  return (await get("/api/doc/reference", { path, asset, page, dpi })).blob();
+}

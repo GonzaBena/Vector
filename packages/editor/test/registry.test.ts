@@ -1,0 +1,99 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { ActionRegistry, type Action, type ActionMenu } from "../src/actions/registry";
+
+const action = (id: string, shortcut: string | undefined, menu: ActionMenu = "editar", extra: Partial<Action> = {}): Action => ({
+  id,
+  label: id,
+  menu,
+  ...(shortcut === undefined ? {} : { shortcut }),
+  enabled: () => true,
+  run: () => {},
+  ...extra,
+});
+
+/** Dispatches a keydown from `target` and returns the event as a listener saw it (target set). */
+function keydown(init: KeyboardEventInit, target: EventTarget = document.body): KeyboardEvent {
+  let seen: KeyboardEvent | undefined;
+  const grab = (e: Event) => (seen = e as KeyboardEvent);
+  document.addEventListener("keydown", grab);
+  target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+  document.removeEventListener("keydown", grab);
+  return seen!;
+}
+
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
+describe("ActionRegistry", () => {
+  it("lists the actions of a menu in registration order; registering an id again replaces it", () => {
+    const r = new ActionRegistry();
+    r.register(action("deshacer", "Ctrl+Z"));
+    r.register(action("nuevo", "Ctrl+N", "archivo"));
+    r.register(action("rehacer", "Ctrl+Shift+Z"));
+    r.register(action("deshacer", "Ctrl+Z", "editar", { label: "Deshacer" }));
+    expect(r.list("editar").map((a) => a.label)).toEqual(["Deshacer", "rehacer"]);
+    expect(r.list("archivo").map((a) => a.id)).toEqual(["nuevo"]);
+    expect(r.list("ayuda")).toEqual([]);
+  });
+
+  it("byShortcut tells Ctrl+Shift+Z from Ctrl+Z for the same key", () => {
+    const r = new ActionRegistry();
+    r.register(action("deshacer", "Ctrl+Z"));
+    r.register(action("rehacer", "Ctrl+Shift+Z"));
+    expect(r.byShortcut(keydown({ key: "Z", code: "KeyZ", ctrlKey: true, shiftKey: true }))?.id).toBe("rehacer");
+    expect(r.byShortcut(keydown({ key: "z", code: "KeyZ", ctrlKey: true }))?.id).toBe("deshacer");
+    expect(r.byShortcut(keydown({ key: "z", code: "KeyZ" }))).toBeUndefined();
+    expect(r.byShortcut(keydown({ key: "z", code: "KeyZ", ctrlKey: true, altKey: true }))).toBeUndefined();
+  });
+
+  it("a single letter does not fire while the focus is in a text field", () => {
+    const r = new ActionRegistry();
+    r.register(action("seleccionar", "V", "ver"));
+    expect(r.byShortcut(keydown({ key: "v", code: "KeyV" }))?.id).toBe("seleccionar");
+    const input = document.body.appendChild(document.createElement("input"));
+    expect(r.byShortcut(keydown({ key: "v", code: "KeyV" }, input))).toBeUndefined();
+    const area = document.body.appendChild(document.createElement("textarea"));
+    expect(r.byShortcut(keydown({ key: "v", code: "KeyV" }, area))).toBeUndefined();
+  });
+
+  it("Supr/Retroceso are alternatives; neither fires inside a text field", () => {
+    const r = new ActionRegistry();
+    r.register(action("eliminar", "Supr, Retroceso"));
+    expect(r.byShortcut(keydown({ key: "Delete" }))?.id).toBe("eliminar");
+    expect(r.byShortcut(keydown({ key: "Backspace" }))?.id).toBe("eliminar");
+    const input = document.body.appendChild(document.createElement("input"));
+    expect(r.byShortcut(keydown({ key: "Backspace" }, input))).toBeUndefined();
+  });
+
+  it("recognizes F-keys, Esc, symbols and brackets with Shift", () => {
+    const r = new ActionRegistry();
+    r.register(action("panel", "F7", "ver"));
+    r.register(action("deseleccionar", "Esc"));
+    r.register(action("acercar", "Ctrl++", "ver"));
+    r.register(action("alejar", "Ctrl+−", "ver"));
+    r.register(action("adelante", "Ctrl+]", "objeto"));
+    r.register(action("frente", "Ctrl+Shift+]", "objeto"));
+    r.register(action("linea", "\\", "ver"));
+    expect(r.byShortcut(keydown({ key: "F7" }))?.id).toBe("panel");
+    expect(r.byShortcut(keydown({ key: "Escape" }))?.id).toBe("deseleccionar");
+    expect(r.byShortcut(keydown({ key: "+", code: "Equal", ctrlKey: true, shiftKey: true }))?.id).toBe("acercar");
+    expect(r.byShortcut(keydown({ key: "=", code: "Equal", ctrlKey: true }))?.id).toBe("acercar");
+    expect(r.byShortcut(keydown({ key: "-", code: "Minus", ctrlKey: true }))?.id).toBe("alejar");
+    expect(r.byShortcut(keydown({ key: "]", code: "BracketRight", ctrlKey: true }))?.id).toBe("adelante");
+    expect(r.byShortcut(keydown({ key: "}", code: "BracketRight", ctrlKey: true, shiftKey: true }))?.id).toBe("frente");
+    expect(r.byShortcut(keydown({ key: "\\", code: "Backslash" }))?.id).toBe("linea");
+  });
+
+  it("falls back to the physical key when the layout changes the character (Ctrl+Z on a Cyrillic layout)", () => {
+    const r = new ActionRegistry();
+    r.register(action("deshacer", "Ctrl+Z"));
+    expect(r.byShortcut(keydown({ key: "я", code: "KeyZ", ctrlKey: true }))?.id).toBe("deshacer");
+  });
+
+  it("matches 3b actions too (the caller checks enabled before running)", () => {
+    const r = new ActionRegistry();
+    r.register(action("copiar", "Ctrl+C", "editar", { plan3b: true }));
+    expect(r.byShortcut(keydown({ key: "c", code: "KeyC", ctrlKey: true }))?.id).toBe("copiar");
+  });
+});

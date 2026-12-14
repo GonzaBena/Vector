@@ -1,0 +1,147 @@
+/**
+ * Editor actions: what the menus list and the keyboard shortcuts run. Later tasks register the
+ * real actions; an action registered again with the same id replaces the earlier one (in place).
+ *
+ * Shortcut format: modifiers then the key, joined by `+` (`"Ctrl+Shift+Z"`, `"Ctrl++"`, `"Ctrl+−"`,
+ * `"F7"`, `"Esc"`, `"Supr"`, `"Retroceso"`, `"V"`, `"\\"`). Several alternatives are separated by
+ * `", "` (`"Supr, Retroceso"`); menus show the first one.
+ */
+
+export type ActionMenu = "archivo" | "editar" | "ver" | "objeto" | "configuracion" | "ayuda";
+
+/** What `enabled`/`checked` look at. Later tasks add fields (document, selection, view…). */
+export interface EditorState {}
+
+/** What `run` gets. Later tasks add fields (store, dialogs, viewport…). */
+export interface ActionContext {}
+
+export type Action = {
+  id: string;
+  label: string;
+  menu: ActionMenu;
+  shortcut?: string;
+  /** Planned for 3b: listed disabled with the "3b" tag. */
+  plan3b?: boolean;
+  enabled(s: EditorState): boolean;
+  checked?(s: EditorState): boolean;
+  run(ctx: ActionContext): void | Promise<void>;
+};
+
+export const MENUS: { id: ActionMenu; label: string }[] = [
+  { id: "archivo", label: "Archivo" },
+  { id: "editar", label: "Editar" },
+  { id: "ver", label: "Ver" },
+  { id: "objeto", label: "Objeto" },
+  { id: "configuracion", label: "Configuración" },
+  { id: "ayuda", label: "Ayuda" },
+];
+
+type Combo = { ctrl: boolean; shift: boolean; alt: boolean; key: string };
+
+/** Keys whose character already needs Shift on some layouts: Shift is not part of the match. */
+const SHIFT_AGNOSTIC = new Set(["+"]);
+
+/** `KeyboardEvent.key` → the name used in shortcuts. */
+const KEY_NAMES: Record<string, string> = {
+  Delete: "Supr",
+  Backspace: "Retroceso",
+  Escape: "Esc",
+  "-": "−",
+  "=": "+",
+  "}": "]",
+  "{": "[",
+};
+
+/** `KeyboardEvent.code` → the name used in shortcuts (the US position of the key). */
+function nameFromCode(code: string): string | undefined {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  const map: Record<string, string> = {
+    BracketLeft: "[",
+    BracketRight: "]",
+    Minus: "−",
+    Equal: "+",
+    NumpadAdd: "+",
+    NumpadSubtract: "−",
+    Backslash: "\\",
+  };
+  return map[code];
+}
+
+function nameFromKey(key: string): string {
+  return KEY_NAMES[key] ?? (key.length === 1 ? key.toUpperCase() : key);
+}
+
+function parseShortcut(text: string): Combo[] {
+  return text.split(", ").map((alt) => {
+    // The key may itself be "+": "Ctrl++" → modifiers ["Ctrl"], key "+".
+    const parts = alt.endsWith("++") ? [...alt.slice(0, -2).split("+"), "+"] : alt.split("+");
+    const key = parts.pop()!;
+    return { ctrl: parts.includes("Ctrl"), shift: parts.includes("Shift"), alt: parts.includes("Alt"), key };
+  });
+}
+
+function inTextField(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  if (!(target instanceof HTMLInputElement)) return false;
+  return !["button", "checkbox", "radio", "range", "color", "file", "submit", "reset"].includes(target.type);
+}
+
+/** Shortcuts the text field keeps for itself (text undo, select all). */
+const TEXT_EDITING = new Set(["Ctrl+A", "Ctrl+Z", "Ctrl+Shift+Z"]);
+
+function comboText(c: Combo): string {
+  return [c.ctrl && "Ctrl", c.shift && "Shift", c.alt && "Alt", c.key].filter(Boolean).join("+");
+}
+
+/**
+ * Whether `c` may fire while typing in a text field: only F-keys, Esc and Ctrl/Alt combinations
+ * that are not text editing. Single letters, Supr and Retroceso never do.
+ */
+function allowedInTextField(c: Combo): boolean {
+  if (/^F\d+$/.test(c.key) || c.key === "Esc") return true;
+  return (c.ctrl || c.alt) && !TEXT_EDITING.has(comboText(c));
+}
+
+export class ActionRegistry {
+  private readonly actions: Action[] = [];
+
+  register(a: Action): void {
+    const i = this.actions.findIndex((x) => x.id === a.id);
+    if (i >= 0) this.actions[i] = a;
+    else this.actions.push(a);
+  }
+
+  list(menu: ActionMenu): Action[] {
+    return this.actions.filter((a) => a.menu === menu);
+  }
+
+  /**
+   * The action whose shortcut `e` is. The character the layout produced (`e.key`) wins; the
+   * physical key (`e.code`) is the fallback, so Ctrl+Z still works on a non-Latin layout.
+   */
+  byShortcut(e: KeyboardEvent): Action | undefined {
+    const ctrl = e.ctrlKey || e.metaKey;
+    const typing = inTextField(e.target);
+    const find = (key: string | undefined) => {
+      if (key === undefined) return undefined;
+      for (const a of this.actions) {
+        if (a.shortcut === undefined) continue;
+        for (const c of parseShortcut(a.shortcut)) {
+          if (c.key !== key || c.ctrl !== ctrl || c.alt !== e.altKey) continue;
+          if (c.shift !== e.shiftKey && !SHIFT_AGNOSTIC.has(c.key)) continue;
+          if (typing && !allowedInTextField(c)) continue;
+          return a;
+        }
+      }
+      return undefined;
+    };
+    return find(nameFromKey(e.key)) ?? find(nameFromCode(e.code));
+  }
+}
+
+/** How a shortcut is shown in a menu: the first alternative. */
+export function shortcutLabel(shortcut: string | undefined): string {
+  return shortcut === undefined ? "" : (shortcut.split(", ")[0] ?? "");
+}

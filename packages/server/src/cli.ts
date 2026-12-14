@@ -1,5 +1,6 @@
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { SystemFonts } from "./fonts/system";
 import { startServer } from "./hub";
 import { Workspace } from "./workspace";
@@ -7,6 +8,7 @@ import { Workspace } from "./workspace";
 export const DEFAULT_PORT = 7431;
 
 const USAGE = "uso: vector serve [--port N] [--editor-dir DIR]";
+// Without --editor-dir, packages/editor/dist is served when it exists (see defaultEditorDir).
 
 export type ServeArgs = { port: number; editorDir?: string };
 
@@ -34,6 +36,11 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   return args;
 }
 
+/** The built editor next to this package (`packages/editor/dist`), if `pnpm editor:build` made it. */
+export function defaultEditorDir(dir: string = fileURLToPath(new URL("../../editor/dist", import.meta.url))): string | undefined {
+  return existsSync(join(dir, "index.html")) ? dir : undefined;
+}
+
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).trim();
 
 /** One clean line on stderr, exit 1. */
@@ -58,12 +65,13 @@ export async function main(argv: string[]): Promise<void> {
     fail(`no se pudieron leer las fuentes del sistema (fc-list): ${message(e)}`);
   }
   const workspace = new Workspace({ systemFonts });
+  const editorDir = args.editorDir ?? defaultEditorDir();
   let server: Awaited<ReturnType<typeof startServer>>;
   try {
     server = await startServer({
       port: args.port,
       workspace,
-      ...(args.editorDir === undefined ? {} : { editorDir: args.editorDir }),
+      ...(editorDir === undefined ? {} : { editorDir }),
     });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EADDRINUSE") {

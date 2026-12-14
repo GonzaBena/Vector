@@ -1,0 +1,205 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { request as httpRequest } from "node:http";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { PDFDocument, rgb } from "pdf-lib";
+import { canonicalPath } from "../src/paths";
+import { SystemFonts } from "../src/fonts/system";
+import { Workspace } from "../src/workspace";
+import { startServer } from "../src/hub";
+import { defaultEditorDir } from "../src/cli";
+
+const fontFx = (n: string) => fileURLToPath(new URL(`../../core/test/fixtures/fonts/${n}`, import.meta.url));
+const imgFx = (n: string) => fileURLToPath(new URL(`../../core/test/fixtures/images/${n}`, import.meta.url));
+const fonts = new SystemFonts([
+  { family: "Noto Sans", weight: 400, style: "normal", path: fontFx("NotoSans-Regular.ttf") },
+]);
+
+const createOp = (path: string) =>
+  ({ op: "create", path, name: "Caja", width: 300, height: 200, colorMode: "cmyk" }) as const;
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()!();
+});
+
+async function tmp(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "vector-api-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  return canonicalPath(dir);
+}
+
+async function serve() {
+  const workspace = new Workspace({ systemFonts: fonts, log: () => {} });
+  const server = await startServer({ port: 0, workspace });
+  cleanups.push(() => server.close());
+  return { server, workspace };
+}
+
+type Reply = { status: number; type: string | undefined; body: Buffer; json: () => any };
+
+/** A GET with full control over the headers (fetch cannot set Host). */
+function get(port: number, path: string, headers: Record<string, string> = {}): Promise<Reply> {
+  return new Promise((res, rej) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET", headers }, (r) => {
+      const chunks: Buffer[] = [];
+      r.on("data", (c: Buffer) => chunks.push(c));
+      r.on("end", () => {
+        const body = Buffer.concat(chunks);
+        res({ status: r.statusCode ?? 0, type: r.headers["content-type"], body, json: () => JSON.parse(String(body)) });
+      });
+    });
+    req.on("error", rej);
+    req.end();
+  });
+}
+
+const q = (params: Record<string, string | number>) =>
+  new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString();
+
+describe("/api/fs/list", () => {
+  it("lists folders first, then .vct files (any case), alphabetically, without hidden files; marks who opened a document", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    await workspace.handle(createOp(join(dir, "a.vct")), { source: "mcp" });
+    await writeFile(join(dir, "B.VCT"), "x");
+    await writeFile(join(dir, "notas.txt"), "x");
+    await writeFile(join(dir, ".oculta.vct"), "x");
+    await mkdir(join(dir, "sub"));
+    await mkdir(join(dir, ".git"));
+
+    const r = await get(server.port, `/api/fs/list?${q({ dir })}`);
+    expect(r.status).toBe(200);
+    expect(r.type).toContain("application/json");
+    const body = r.json();
+    expect(body.dir).toBe(dir);
+    expect(body.parent).toBe(join(dir, ".."));
+    expect(body.entries.map((e: { name: string }) => e.name)).toEqual(["sub", "a.vct", "B.VCT"]);
+    const [sub, a, b] = body.entries;
+    expect(sub).toMatchObject({ kind: "dir" });
+    expect(sub.openedBy).toBeUndefined();
+    expect(a).toMatchObject({ kind: "vct", openedBy: "mcp" });
+    expect(a.size).toBeGreaterThan(0);
+    expect(typeof a.mtimeMs).toBe("number");
+    expect(b).toMatchObject({ kind: "vct", size: 1 });
+    expect(b.openedBy).toBeUndefined();
+  });
+
+  it("marks a document the editor opened", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    await workspace.handle(createOp(join(dir, "c.vct")), { source: "editor" });
+    const body = (await get(server.port, `/api/fs/list?${q({ dir })}`)).json();
+    expect(body.entries).toEqual([expect.objectContaining({ name: "c.vct", openedBy: "editor" })]);
+  });
+
+  it("without dir lists the home folder; the root has no parent", async () => {
+    const { server } = await serve();
+    const home = (await get(server.port, "/api/fs/list")).json();
+    expect(home.dir).toBe(await canonicalPath(homedir()));
+    const root = (await get(server.port, `/api/fs/list?${q({ dir: "/" })}`)).json();
+    expect(root.dir).toBe("/");
+    expect(root.parent).toBeNull();
+  });
+
+  it("answers 400 FILE_NOT_FOUND for a folder it cannot read, 400 INVALID_PATH for a relative one", async () => {
+    const { server } = await serve();
+    const dir = await tmp();
+    const missing = await get(server.port, `/api/fs/list?${q({ dir: join(dir, "nope") })}`);
+    expect(missing.status).toBe(400);
+    expect(missing.json()).toMatchObject({ code: "FILE_NOT_FOUND" });
+    expect(missing.json().detail).toContain("nope");
+    const rel = await get(server.port, `/api/fs/list?${q({ dir: "relativa" })}`);
+    expect(rel.status).toBe(400);
+    expect(rel.json()).toMatchObject({ code: "INVALID_PATH" });
+  });
+});
+
+describe("/api/doc/asset", () => {
+  it("returns the bytes of an imported image with its mime; 404 NOT_OPEN once the document is closed", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    const path = join(dir, "doc.vct");
+    await workspace.handle(createOp(path), { source: "mcp" });
+    const imp = await workspace.handle({ op: "importImage", path, imagePath: imgFx("red-4x2.png") });
+    const id = imp.summary.assets.find((a) => a.kind === "image")!.id;
+
+    const r = await get(server.port, `/api/doc/asset?${q({ path, id })}`);
+    expect(r.status).toBe(200);
+    expect(r.type).toBe("image/png");
+    expect(r.body.equals(await readFile(imgFx("red-4x2.png")))).toBe(true);
+
+    const unknown = await get(server.port, `/api/doc/asset?${q({ path, id: "nope" })}`);
+    expect(unknown.status).toBe(404);
+
+    await workspace.handle({ op: "close", path, discard: true });
+    const closed = await get(server.port, `/api/doc/asset?${q({ path, id })}`);
+    expect(closed.status).toBe(404);
+    expect(closed.json()).toMatchObject({ code: "NOT_OPEN" });
+  });
+
+  it("refuses a foreign Host (403) and a foreign Origin (403)", async () => {
+    const { server } = await serve();
+    const url = `/api/doc/asset?${q({ path: "/x/doc.vct", id: "a" })}`;
+    expect((await get(server.port, url, { Host: "evil.com" })).status).toBe(403);
+    expect((await get(server.port, `/api/fs/list`, { Host: "evil.com" })).status).toBe(403);
+    expect((await get(server.port, `/api/fs/list`, { Origin: "https://evil.com" })).status).toBe(403);
+    expect((await get(server.port, `/api/fs/list`, { Origin: `http://localhost:${server.port}` })).status).toBe(200);
+  });
+
+  it("answers 404 for an unknown /api route", async () => {
+    const { server } = await serve();
+    expect((await get(server.port, "/api/nope")).status).toBe(404);
+  });
+});
+
+describe("/api/doc/reference", () => {
+  it("rasterizes a page of an imported PDF to PNG and validates dpi", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    const pdf = await PDFDocument.create();
+    pdf.addPage([200, 100]).drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(0, 0, 0) });
+    const pdfPath = join(dir, "plantilla.pdf");
+    await writeFile(pdfPath, await pdf.save());
+    const path = join(dir, "doc.vct");
+    await workspace.handle(createOp(path));
+    const imp = await workspace.handle({ op: "importPdf", path, pdfPath });
+    const asset = imp.summary.assets.find((a) => a.kind === "pdf")!.id;
+
+    const r = await get(server.port, `/api/doc/reference?${q({ path, asset, page: 1, dpi: 72 })}`);
+    expect(r.status).toBe(200);
+    expect(r.type).toBe("image/png");
+    expect(r.body.subarray(1, 4).toString()).toBe("PNG");
+    expect(r.body.readUInt32BE(16)).toBe(200); // IHDR width at 72 dpi = points
+
+    const def = await get(server.port, `/api/doc/reference?${q({ path, asset, page: 1 })}`);
+    expect(def.body.readUInt32BE(16)).toBe(Math.round((200 * 150) / 72));
+
+    for (const dpi of [35, 301, "abc"]) {
+      const bad = await get(server.port, `/api/doc/reference?${q({ path, asset, page: 1, dpi })}`);
+      expect(bad.status).toBe(400);
+      expect(bad.json()).toMatchObject({ code: "INVALID_DPI" });
+    }
+    const page = await get(server.port, `/api/doc/reference?${q({ path, asset, page: 2 })}`);
+    expect(page.status).toBe(400);
+    expect(page.json()).toMatchObject({ code: "PAGE_OUT_OF_RANGE" });
+  });
+});
+
+describe("defaultEditorDir", () => {
+  it("is the folder when it has an index.html, else undefined", async () => {
+    const dir = await tmp();
+    expect(defaultEditorDir(dir)).toBeUndefined();
+    await writeFile(join(dir, "index.html"), "<!DOCTYPE html>");
+    expect(defaultEditorDir(dir)).toBe(dir);
+  });
+
+  it("defaults to packages/editor/dist", () => {
+    const expected = fileURLToPath(new URL("../../editor/dist", import.meta.url));
+    const found = defaultEditorDir();
+    if (found !== undefined) expect(found).toBe(expected);
+    expect(defaultEditorDir(expected)).toBe(found);
+  });
+});

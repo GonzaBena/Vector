@@ -3,6 +3,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import type { Duplex } from "node:stream";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
+import { handleApi } from "./api";
 import { canonicalPath } from "./paths";
 import { parseOperation, toVectorError, type Operation } from "./protocol";
 import type { Workspace } from "./workspace";
@@ -28,6 +29,8 @@ import type { Workspace } from "./workspace";
  *   event the hub moves the subscriptions from `from` to `to` before forwarding it.
  * - Any other message type gets an `error` (`INVALID_OPERATION`), or an error response if it has an id.
  * - HTTP and the upgrade require `Host: 127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding).
+ *   The upgrade and `/api/…` also refuse an `Origin` other than ours (another site's page).
+ * - `GET /api/…`: files, asset bytes and PDF reference rasters for the editor (see api.ts).
  */
 
 export type StartServerOptions = {
@@ -301,10 +304,31 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     return actualPort === 80 && (host === "127.0.0.1" || host === "localhost");
   };
 
+  /** No Origin (same-origin GET, non-browser clients) or our own. */
+  const originAllowed = (req: IncomingMessage) => {
+    const origin = req.headers.origin;
+    return origin === undefined || origin === `http://127.0.0.1:${actualPort}` || origin === `http://localhost:${actualPort}`;
+  };
+
   const server = createServer((req, res) => {
     if (!hostAllowed(req)) {
       res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
       res.end("forbidden");
+      return;
+    }
+    const pathname = (req.url ?? "/").split("?")[0]!;
+    if (pathname === "/api" || pathname.startsWith("/api/")) {
+      if (!originAllowed(req)) {
+        res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+        res.end("forbidden");
+        return;
+      }
+      if (req.method !== "GET") {
+        res.writeHead(405, { allow: "GET" });
+        res.end();
+        return;
+      }
+      void handleApi(res, new URL(req.url ?? "/", "http://127.0.0.1"), workspace);
       return;
     }
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -312,7 +336,6 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       res.end();
       return;
     }
-    const pathname = (req.url ?? "/").split("?")[0]!;
     if (pathname === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, name: "vector", version: VERSION }));
@@ -331,15 +354,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     };
     socket.on("error", () => {});
     if ((req.url ?? "").split("?")[0] !== "/hub") return reject("404 Not Found");
-    const origin = req.headers.origin;
-    if (!hostAllowed(req)) return reject("403 Forbidden");
-    if (
-      origin !== undefined &&
-      origin !== `http://127.0.0.1:${actualPort}` &&
-      origin !== `http://localhost:${actualPort}`
-    ) {
-      return reject("403 Forbidden");
-    }
+    if (!hostAllowed(req) || !originAllowed(req)) return reject("403 Forbidden");
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   });
 

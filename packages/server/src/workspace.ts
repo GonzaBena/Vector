@@ -180,6 +180,20 @@ export class Workspace {
     return this.sessions.has(path);
   }
 
+  /**
+   * The bytes and mime of asset `id` of the open document at `path` (canonical), read under the
+   * path's lock so it never sees half an operation. `undefined` if the document is not open or has
+   * no such asset.
+   */
+  assetBytes(path: string, id: string): Promise<{ bytes: Uint8Array; mime: string } | undefined> {
+    return this.withLock([path], async () => {
+      const file = this.sessions.get(path)?.session.file;
+      const asset = file === undefined || !Object.hasOwn(file.document.assets, id) ? undefined : file.document.assets[id];
+      const bytes = file?.assets.get(id);
+      return asset === undefined || bytes === undefined ? undefined : { bytes, mime: asset.mime };
+    });
+  }
+
   /** Takes a canonical path (see `isOpen`). */
   isDirty(path: string): boolean {
     return this.sessions.get(path)?.session.dirty ?? false;
