@@ -86,6 +86,19 @@ export class SystemFonts {
     return best;
   }
 
+  /** The distinct (weight, style) faces of an exact family, lightest first (normal before italic). */
+  faces(family: string): { weight: number; style: "normal" | "italic" }[] {
+    const seen = new Set<string>();
+    const out: { weight: number; style: "normal" | "italic" }[] = [];
+    for (const e of this.entries) {
+      const key = `${e.weight}/${e.style}`;
+      if (e.family !== family || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ weight: e.weight, style: e.style });
+    }
+    return out.sort((a, b) => a.weight - b.weight || (a.style === b.style ? 0 : a.style === "normal" ? -1 : 1));
+  }
+
   families(): string[] {
     return [...new Set(this.entries.map((e) => e.family))].sort((a, b) => a.localeCompare(b));
   }

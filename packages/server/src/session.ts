@@ -31,6 +31,7 @@ import {
 import { ensureFontAssets, fontLibraryFor } from "./fonts/embed";
 import { nodeFsFacade, uniqueTmp, writeAtomic, type FsFacade } from "./fs";
 import type { SystemFonts } from "./fonts/system";
+import { planPaste } from "./paste";
 import { imageSize } from "./render/images";
 import { renderPng } from "./render/png";
 import { pdfInfo } from "./pdf/pdf";
@@ -70,6 +71,7 @@ const SESSION_OPS = new Set<string>([
   "redo",
   "importImage",
   "importPdf",
+  "pasteNodes",
   "renderPreview",
   "export",
 ]);
@@ -220,6 +222,8 @@ export class DocumentSession {
         return this.importImage(op);
       case "importPdf":
         return this.importPdf(op);
+      case "pasteNodes":
+        return this.pasteNodes(op);
       case "renderPreview":
         return this.renderPreview(op);
       case "export":
@@ -458,22 +462,46 @@ export class DocumentSession {
     };
     const width = op.width ?? (px.width * MM_PER_INCH) / IMPORT_DPI;
     const height = px.width > 0 ? (width * px.height) / px.width : 0;
+    const x = op.center ? op.center.x - width / 2 : (op.x ?? 0);
+    const y = op.center ? op.center.y - height / 2 : (op.y ?? 0);
     const node = createImage(
       id,
       {
         name: asset.name,
         width,
         height,
-        transform: { x: op.x ?? 0, y: op.y ?? 0, rotation: 0, scaleX: 1, scaleY: 1 },
+        transform: { x, y, rotation: 0, scaleX: 1, scaleY: 1 },
       },
       this.doc.colorMode,
     );
+    if (op.node === false) {
+      const r = await this.edit(op.op, [{ type: "addAsset", asset }], { bytes: new Map([[id, bytes]]) });
+      return { ...r, assetId: id };
+    }
     const { parentId, pre } = this.target(op.parentId);
-    return this.edit(
+    const r = await this.edit(
       op.op,
       [...pre, { type: "addAsset", asset }, { type: "createNode", parentId, node }],
       { bytes: new Map([[id, bytes]]), ids: [node.id] },
     );
+    return { ...r, assetId: id };
+  }
+
+  private async pasteNodes(op: Of<"pasteNodes">): Promise<ResultOf<"pasteNodes">> {
+    if (op.nodes.length === 0) throw new VectorError("INVALID_OPERATION", "pasteNodes needs at least one node");
+    const plan = planPaste(this.doc, this.bytes, op.nodes, op.assets);
+    const { parentId, pre } = this.target(op.parentId);
+    const creates = plan.nodes.map((node, i): Command => {
+      const at = op.index === undefined ? {} : { index: op.index + i };
+      return { type: "createNode", parentId, ...at, node };
+    });
+    const ids = plan.nodes.map((n) => n.id);
+    const r = await this.edit(op.op, [...pre, ...plan.commands, ...creates], {
+      bytes: plan.bytes,
+      ids,
+      fontNodeIds: ids,
+    });
+    return { ...r, assetMap: plan.assetMap };
   }
 
   private async importPdf(op: Of<"importPdf">): Promise<EditResult> {

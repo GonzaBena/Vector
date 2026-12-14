@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import {
   BindingPropertySchema,
+  PointSchema,
   ColorModeSchema,
   CommandError,
   ExportError,
@@ -113,6 +114,17 @@ const id = z.string().min(1);
 const int = z.number().int();
 const nodeTypes = ["group", "rect", "ellipse", "line", "path", "text", "image", "reference"] as const;
 
+export const PastedAssetSchema = z.strictObject({
+  id,
+  kind: z.enum(["image", "pdf"]),
+  mime: z.string(),
+  name: z.string(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  /** base64 */
+  data: z.string(),
+});
+
 const op = <K extends string, S extends z.ZodRawShape>(name: K, shape: S) =>
   z.strictObject({ op: z.literal(name), path: vctPath, ...shape });
 
@@ -174,7 +186,23 @@ export const EditOperationSchema = [
     parentId: id.optional(),
     x: z.number().optional(),
     y: z.number().optional(),
+    /** The node's center lands here (mm); wins over `x`/`y`. */
+    center: PointSchema.optional(),
     width: z.number().positive().optional(),
+    /** `false` only adds the asset (no node); the result carries `assetId`. */
+    node: z.boolean().optional(),
+  }),
+  /**
+   * Pastes nodes (e.g. from another document) as one history entry. Nodes whose ids exist here come
+   * in with new ids; `assets` carry the bytes (base64) of the images/PDFs they use: same id and same
+   * bytes is reused, otherwise the asset is added (new id if taken) and the nodes are rewritten.
+   */
+  op("pasteNodes", {
+    parentId: id.optional(),
+    index: int.optional(),
+    nodes: z.array(z.unknown()),
+    assets: z.array(PastedAssetSchema).default([]),
+    label: z.string().min(1).max(80),
   }),
   op("importPdf", { pdfPath: absolutePath, page: int.optional(), parentId: id.optional() }),
 ] as const;
@@ -262,12 +290,13 @@ function throwError(code: VectorErrorCode, detail: string): never {
  * (the change is in memory only until the next successful save or autosave).
  */
 export type Warned = { warning?: string };
-export type EditResult = { ids?: string[]; summary: DocumentSummary } & Warned;
+export type EditResult = { ids?: string[]; assetId?: string; summary: DocumentSummary } & Warned;
 export type SummaryResult = { summary: DocumentSummary };
 export type GetNodeResult = { node: SceneNode; bounds: Box | null; resolved?: { text?: string } };
 export type RenderPreviewResult = { png: string; width: number; height: number; dpi: number };
 /** `dpi` is reported for png exports. */
 export type ExportResult = { outPath: string; bytes: number; dpi?: number } & Warned;
+export type PasteResult = EditResult & { assetMap: Record<string, string> };
 export type CommandsResult = EditResult & { version: number };
 export type StateResult = {
   path: string;
@@ -303,6 +332,7 @@ export type OperationResultMap = {
   redo: EditResult;
   importImage: EditResult;
   importPdf: EditResult;
+  pasteNodes: PasteResult;
   renderPreview: RenderPreviewResult;
   export: ExportResult;
 };

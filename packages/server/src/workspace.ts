@@ -84,6 +84,11 @@ export class Workspace {
     this.fs = deps.fs ?? nodeFsFacade;
   }
 
+  /** The font index this workspace embeds from (the HTTP API lists and serves it). */
+  get systemFonts(): SystemFonts {
+    return this.deps.systemFonts;
+  }
+
   handle<O extends Operation>(op: O, ctx?: { source?: OperationSource }): Promise<ResultOf<O["op"]>>;
   handle(input: unknown, ctx?: { source?: OperationSource }): Promise<OperationResult>;
   async handle(input: unknown, ctx: { source?: OperationSource } = {}): Promise<OperationResult> {

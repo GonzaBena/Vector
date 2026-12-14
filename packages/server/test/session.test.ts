@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PDFDocument } from "pdf-lib";
-import { createDocument, createImage, createText, type SceneNode, type SummaryNode, type VctFile } from "@vector/core";
+import { createDocument, createGroup, createImage, createRect, createText, type SceneNode, type SummaryNode, type VctFile } from "@vector/core";
 import { SystemFonts } from "../src/fonts/system";
 import { DocumentSession } from "../src/session";
 import { parseOperation, toVectorError, VectorError } from "../src/protocol";
@@ -537,5 +537,113 @@ describe("protocol", () => {
     const v = new VectorError("NOT_OPEN");
     expect(toVectorError(v)).toBe(v);
     expect(toVectorError(new Error("boom"))).toMatchObject({ code: "INVALID_OPERATION", detail: "boom" });
+  });
+});
+
+describe("importImage center / node:false", () => {
+  it("center puts the node's bounds center there, and wins over x/y", async () => {
+    const s = session();
+    const r = await s.apply({
+      op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), width: 40, x: 7, y: 7, center: { x: 50, y: 50 },
+    });
+    const n = nodeIn(s, r.ids![0]!);
+    if (n?.type !== "image") throw new Error();
+    expect(n.transform.x + n.width / 2).toBeCloseTo(50, 6);
+    expect(n.transform.y + n.height / 2).toBeCloseTo(50, 6);
+  });
+
+  it("node:false only adds the asset and returns assetId", async () => {
+    const s = session();
+    const r = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), node: false });
+    expect(r.assetId).toBeDefined();
+    expect(r.ids ?? []).toEqual([]);
+    expect(s.document.assets[r.assetId!]).toBeDefined();
+    expect(s.file.assets.has(r.assetId!)).toBe(true);
+    expect(s.document.layers.flatMap((l) => l.children)).toHaveLength(0);
+  });
+});
+
+describe("pasteNodes", () => {
+  const rect = (id: string) => ({ ...createRect({ width: 10, height: 10 }, "cmyk"), id });
+  const png = async () => new Uint8Array(await readFile(imgFx("red-4x2.png")));
+  const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
+  const imgNode = (id: string, asset: string) => ({ ...createImage(asset, { width: 4, height: 2 }, "cmyk"), id });
+  const pa = (id: string, bytes: Uint8Array) => ({ id, kind: "image" as const, mime: "image/png", name: "x.png", data: b64(bytes) });
+  const run = (s: DocumentSession, nodes: unknown[], assets: unknown[] = []) =>
+    s.apply(parseOperation({ op: "pasteNodes", path: P, nodes, assets, label: "Pegar" }) as never) as Promise<any>;
+
+  it("pasting the same rect twice gives distinct ids", async () => {
+    const s = session();
+    const a = await run(s, [rect("r1")]);
+    const b = await run(s, [rect("r1")]);
+    expect(a.ids).toEqual(["r1"]);
+    expect(b.ids[0]).not.toBe("r1");
+    expect(flat(b.summary.layers).filter((n) => n.type === "rect")).toHaveLength(2);
+  });
+
+  it("adds the asset from another document once; repeating reuses it", async () => {
+    const s = session();
+    const bytes = await png();
+    const a = await run(s, [imgNode("i1", "A1")], [pa("A1", bytes)]);
+    expect(a.assetMap).toEqual({ A1: "A1" });
+    expect(Object.keys(s.document.assets)).toEqual(["A1"]);
+    expect(s.file.assets.get("A1")).toEqual(bytes);
+    const b = await run(s, [imgNode("i1", "A1")], [pa("A1", bytes)]);
+    expect(Object.keys(s.document.assets)).toEqual(["A1"]);
+    expect(b.assetMap).toEqual({ A1: "A1" });
+    const n = nodeIn(s, b.ids[0]);
+    expect(n?.type === "image" && n.asset).toBe("A1");
+  });
+
+  it("same id with other bytes gets a new id and the pasted node points at it", async () => {
+    const s = session();
+    const bytes = await png();
+    await run(s, [imgNode("i1", "A1")], [pa("A1", bytes)]);
+    const other = new Uint8Array([...bytes, 0]);
+    const r = await run(s, [imgNode("i2", "A1")], [pa("A1", other)]);
+    const fresh = r.assetMap.A1;
+    expect(fresh).not.toBe("A1");
+    expect(Object.keys(s.document.assets)).toHaveLength(2);
+    const n = nodeIn(s, r.ids[0]);
+    expect(n?.type === "image" && n.asset).toBe(fresh);
+    expect(s.file.assets.get(fresh)).toEqual(other);
+  });
+
+  it("remaps assets inside groups", async () => {
+    const s = session();
+    const bytes = await png();
+    await run(s, [imgNode("i1", "A1")], [pa("A1", bytes)]);
+    const group = { ...createGroup([imgNode("i9", "A1") as never]), id: "g1" };
+    const other = new Uint8Array([...bytes, 1]);
+    const r = await run(s, [group], [pa("A1", other)]);
+    const g = nodeIn(s, r.ids[0]);
+    if (g?.type !== "group") throw new Error(JSON.stringify(g));
+    const child = g.children[0]!;
+    expect(child.type === "image" && child.asset).toBe(r.assetMap.A1);
+  });
+
+  it("an unknown asset without bytes → ASSET_NOT_FOUND and nothing changes", async () => {
+    const s = session();
+    const before = s.version;
+    const e = await rejects(run(s, [rect("r1"), imgNode("i1", "NOPE")]), "INVALID_COMMAND");
+    expect(e.detail).toContain("ASSET_NOT_FOUND");
+    expect(s.version).toBe(before);
+    expect(s.document.layers.flatMap((l) => l.children)).toHaveLength(0);
+  });
+
+  it("one undo removes everything pasted", async () => {
+    const s = session();
+    const bytes = await png();
+    await run(s, [rect("r1"), imgNode("i1", "A1")], [pa("A1", bytes)]);
+    await s.apply({ op: "undo", path: P });
+    expect(s.document.layers.flatMap((l) => l.children)).toHaveLength(0);
+    expect(Object.keys(s.document.assets)).toHaveLength(0);
+  });
+
+  it("embeds the font of pasted text", async () => {
+    const s = session();
+    const t = { ...createText({}, "cmyk"), id: "t1", content: "hola", font: { ...createText({}, "cmyk").font, family: "Noto Sans" } };
+    await run(s, [t]);
+    expect(Object.values(s.document.assets).some((a) => a.kind === "font")).toBe(true);
   });
 });

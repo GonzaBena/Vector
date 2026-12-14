@@ -328,7 +328,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
         res.end();
         return;
       }
-      void handleApi(res, new URL(req.url ?? "/", "http://127.0.0.1"), workspace);
+      void handleApi(res, new URL(req.url ?? "/", "http://127.0.0.1"), workspace, workspace.systemFonts);
       return;
     }
     if (req.method !== "GET" && req.method !== "HEAD") {

@@ -203,3 +203,70 @@ describe("defaultEditorDir", () => {
     expect(defaultEditorDir(expected)).toBe(found);
   });
 });
+
+describe("fonts, listings and pdf info", () => {
+  it("/api/fonts groups faces by family; /api/fonts/file serves bytes or 404", async () => {
+    const two = new SystemFonts([
+      { family: "Noto Sans", weight: 700, style: "normal", path: fontFx("NotoSans-Bold.ttf") },
+      { family: "Noto Sans", weight: 400, style: "normal", path: fontFx("NotoSans-Regular.ttf") },
+    ]);
+    const workspace = new Workspace({ systemFonts: two, log: () => {} });
+    const server = await startServer({ port: 0, workspace });
+    cleanups.push(() => server.close());
+    const r = await get(server.port, "/api/fonts");
+    expect(r.json()).toEqual({
+      families: [
+        {
+          family: "Noto Sans",
+          faces: [
+            { weight: 400, style: "normal" },
+            { weight: 700, style: "normal" },
+          ],
+        },
+      ],
+    });
+    const f = await get(server.port, `/api/fonts/file?${q({ family: "Noto Sans", weight: 700, style: "normal" })}`);
+    expect(f.status).toBe(200);
+    expect(f.type).toBe("font/ttf");
+    expect(f.body.equals(await readFile(fontFx("NotoSans-Bold.ttf")))).toBe(true);
+    const miss = await get(server.port, `/api/fonts/file?${q({ family: "Nope", weight: 400, style: "normal" })}`);
+    expect(miss.status).toBe(404);
+    expect(miss.json().code).toBe("FONT_NOT_FOUND");
+  });
+
+  it("/api/fs/list?kinds= filters by kind", async () => {
+    const { server } = await serve();
+    const dir = await tmp();
+    for (const n of ["a.PNG", "b.jpg", "c.pdf", "d.vct", "e.txt", "f.svg"]) await writeFile(join(dir, n), "x");
+    const r = await get(server.port, `/api/fs/list?${q({ dir, kinds: "image,pdf" })}`);
+    expect(r.json().entries.map((e: { name: string; kind: string }) => [e.name, e.kind])).toEqual([
+      ["a.PNG", "image"],
+      ["b.jpg", "image"],
+      ["c.pdf", "pdf"],
+    ]);
+    const svg = await get(server.port, `/api/fs/list?${q({ dir, kinds: "svg" })}`);
+    expect(svg.json().entries.map((e: { name: string }) => e.name)).toEqual(["f.svg"]);
+    const def = await get(server.port, `/api/fs/list?${q({ dir })}`);
+    expect(def.json().entries.map((e: { name: string }) => e.name)).toEqual(["d.vct"]);
+  });
+
+  it("/api/pdf/info gives page sizes in mm; bad files fail", async () => {
+    const { server } = await serve();
+    const dir = await tmp();
+    const pdf = await PDFDocument.create();
+    pdf.addPage([595.28, 841.89]);
+    pdf.addPage([200, 100]);
+    await writeFile(join(dir, "p.pdf"), await pdf.save());
+    await writeFile(join(dir, "bad.pdf"), "nope");
+    const r = await get(server.port, `/api/pdf/info?${q({ path: join(dir, "p.pdf") })}`);
+    expect(r.status).toBe(200);
+    const body = r.json();
+    expect(body.pageCount).toBe(2);
+    expect(body.pages[0].width).toBeCloseTo(210, 1);
+    expect(body.pages[0].height).toBeCloseTo(297, 1);
+    const bad = await get(server.port, `/api/pdf/info?${q({ path: join(dir, "bad.pdf") })}`);
+    expect([bad.status, bad.json().code]).toEqual([400, "INVALID_PDF"]);
+    const gone = await get(server.port, `/api/pdf/info?${q({ path: join(dir, "zz.pdf") })}`);
+    expect([gone.status, gone.json().code]).toEqual([400, "FILE_NOT_FOUND"]);
+  });
+});
