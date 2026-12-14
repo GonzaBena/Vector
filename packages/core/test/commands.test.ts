@@ -296,6 +296,26 @@ describe("commands", () => {
     expect(f.node.opacity).toBe(0.25);
   });
 
+  it("ungroup of a hidden group keeps its children hidden; of a locked group keeps them locked", () => {
+    const { d, layerId } = setup();
+    const shown = createRect();
+    const already = createRect({ visible: false });
+    const hidden = createGroup([shown, already], { visible: false });
+    const free = createRect();
+    const locked = createGroup([free], { locked: true });
+    let doc = applyCommand(d, { type: "createNode", parentId: layerId, node: hidden }).doc;
+    doc = applyCommand(doc, { type: "createNode", parentId: layerId, node: locked }).doc;
+    const cmd = ungroupCommands(doc, hidden.id);
+    // a child already hidden gets no visibility patch
+    const patched = (cmd.type === "batch" ? cmd.commands : []).filter((c) => c.type === "updateNode").map((c) => c.type === "updateNode" && c.id);
+    expect(patched).toEqual([shown.id]);
+    doc = applyCommand(doc, cmd).doc;
+    expect(findNode(doc, shown.id)!.node.visible).toBe(false);
+    expect(findNode(doc, already.id)!.node.visible).toBe(false);
+    doc = applyCommand(doc, ungroupCommands(doc, locked.id)).doc;
+    expect(findNode(doc, free.id)!.node.locked).toBe(true);
+  });
+
   it("ungroup of a rotated group gives the rotation to its children (test/ungroup.test.ts covers the rest)", () => {
     const { d, layerId } = setup();
     const child = createRect();

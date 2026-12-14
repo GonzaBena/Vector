@@ -163,6 +163,25 @@ describe("Objeto menu", () => {
     expect(selection.ids).toEqual([shown.id, hidden.id]);
   });
 
+  it("Desagrupar a selected hidden group: its children stay hidden and selected", async () => {
+    const doc = createDocument();
+    const r1 = createRect({ name: "r1" });
+    const r2 = createRect({ name: "r2", transform: at(20, 0) });
+    const g = createGroup([r1, r2], { visible: false });
+    doc.layers[0]!.children = [g];
+    const fake = new FakeDocStore(doc);
+    const selection = new Selection();
+    const registry = new ActionRegistry();
+    registerObjectActions(registry);
+    selection.set([g.id]);
+    await registry.get("object.ungroup")!.run({ store: fake as unknown as DocStore, view: new ViewState(), selection });
+    expect(fake.doc.layers[0]!.children.map((n) => [n.id, n.visible])).toEqual([
+      [r1.id, false],
+      [r2.id, false],
+    ]);
+    expect(selection.ids).toEqual([r1.id, r2.id]);
+  });
+
   it("Desagrupar two sibling groups in one exec keeps every child", async () => {
     const doc = createDocument();
     const r = [0, 1, 2, 3].map((i) => createRect({ name: `r${i}`, transform: at(i * 20, 0) }));

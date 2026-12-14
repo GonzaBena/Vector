@@ -170,7 +170,11 @@ export function canUngroup(doc: VectorDocument, id: string): boolean {
  * Moves a group's children to its place in the parent and deletes it. The group's transform goes
  * into each child (rotations add, scales multiply; a stretched group's shear goes into the points
  * of paths and lines, and a nested group that cannot carry it passes it to its own children) and
- * its opacity multiplies theirs.
+ * its opacity multiplies theirs. A hidden group's children come out hidden and a locked group's come
+ * out locked, as they were shown and editable before (visibility and lock apply down the tree).
+ *
+ * Known limitation: a group with opacity < 1 renders as a transparency group (its overlaps do not
+ * show through); its children, each with the multiplied opacity, do show their overlaps.
  */
 export function ungroupCommands(doc: VectorDocument, groupId: string): Command {
   const f = findNode(doc, groupId);
@@ -183,7 +187,11 @@ export function ungroupCommands(doc: VectorDocument, groupId: string): Command {
   }
   const commands: Command[] = [];
   g.children.forEach((child, i) => {
-    diffCommands(child, placed[i]!, g.opacity !== 1 ? { opacity: child.opacity * g.opacity } : {}, commands);
+    const extra: Record<string, unknown> = {};
+    if (g.opacity !== 1) extra.opacity = child.opacity * g.opacity;
+    if (!g.visible && child.visible) extra.visible = false;
+    if (g.locked && !child.locked) extra.locked = true;
+    diffCommands(child, placed[i]!, extra, commands);
     commands.push({ type: "moveNode", id: child.id, parentId: f.parent.id, index: f.index + i });
   });
   commands.push({ type: "deleteNode", id: groupId });
