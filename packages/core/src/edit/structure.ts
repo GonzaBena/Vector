@@ -128,7 +128,7 @@ export function nodeInPage(doc: VectorDocument, id: string): SceneNode | null {
   let f = findNode(doc, id);
   if (!f) return null;
   let node: SceneNode | null = JSON.parse(JSON.stringify(f.node)) as SceneNode;
-  while (f && "transform" in f.parent) {
+  while (f && "type" in f.parent && f.parent.type === "group") {
     const g: GroupNode = f.parent;
     node = placedOutside(node, fromTransform(g.transform), g.transform);
     if (node === null) return null;

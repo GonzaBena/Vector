@@ -120,6 +120,13 @@ function maskHit(doc: VectorDocument, mask: SceneNode, p: Point, measureText?: M
   return insideNonzero(polys.map((l) => l.pts), p);
 }
 
+/** Within tolerance (plus half the stroke width) of the mask's contour, inside or outside. */
+function maskOutlineHit(doc: VectorDocument, mask: SceneNode, p: Point, tol: number): boolean {
+  if (mask.type === "text" || mask.type === "group") return false;
+  const lines = flatten(transformSubpaths(nodeToSubpaths(mask), nodeWorldMatrix(doc, mask.id)));
+  return distToOutline(lines, p) <= tol + (mask.style.stroke ? mask.style.stroke.width / 2 : 0);
+}
+
 /**
  * Whether the node may be selected and edited: it exists and neither it nor any ancestor (group or
  * layer) is locked. Hidden nodes are editable; only picking on the canvas skips them (isSelectable).
@@ -175,10 +182,18 @@ export function hitTest(
     const g = scopeGroup(doc, opts.scope);
     if (!g) return null;
     const [first] = g.children;
+    if (g.clip && first && !first.locked) {
+      if (maskOutlineHit(doc, first, p, tolerance)) return first.id;
+      const inside = maskHit(doc, first, p, measureText);
+      for (let i = g.children.length - 1; i > 0 && inside; i--) {
+        const node = g.children[i]!;
+        if (!node.locked && nodeHit(doc, node, p, tolerance, measureText)) return node.id;
+      }
+      return inside ? first.id : null;
+    }
     for (let i = g.children.length - 1; i >= 0; i--) {
       const node = g.children[i]!;
       if (node.locked) continue;
-      if (g.clip && i > 0 && !(first && maskHit(doc, first, p, measureText))) continue;
       if (nodeHit(doc, node, p, tolerance, measureText)) return node.id;
     }
     return null;

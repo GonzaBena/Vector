@@ -152,7 +152,7 @@ describe("clipping masks and nodeInPage", () => {
     const released = applyCommand(clipped, releaseClipCommands(clipped, groupId)).doc;
     expect(ids(released).sort()).toEqual([a.id, b.id].sort());
     const plain = docWith(createGroup([createRect()]));
-    expect(() => releaseClipCommands(plain, plain.layers[0]!.children[0]!.id)).toThrow();
+    expect(() => releaseClipCommands(plain, plain.layers[0]!.children[0]!.id)).toThrow(expect.objectContaining({ code: "INVALID_VALUE" }));
   });
   it("nodeInPage keeps the node's bounds through rotated, translated groups", async () => {
     const { nodeInPage } = await import("../src/edit/structure");

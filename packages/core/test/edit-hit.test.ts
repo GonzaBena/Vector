@@ -160,3 +160,30 @@ describe("hitTest and nodesInBox with scope", () => {
     expect(nodesInBox(doc, all, undefined, { scope: g.id })).toEqual([]);
   });
 });
+
+describe("hitTest with scope on a clipping group", () => {
+  const setup = () => {
+    const mask = filled({ width: 20, height: 10 });
+    const img = { ...createRect({ width: 100, height: 100, style: { fill: { mode: "rgb", r: 9, g: 9, b: 9 } as never, stroke: null } }), id: "img" };
+    const g = createGroup([mask, img], { clip: true });
+    return { mask, img, g, doc: docWith(g) };
+  };
+  it("returns the topmost child in the middle of the mask", () => {
+    const { img, g, doc } = setup();
+    expect(hitTest(doc, { x: 10, y: 5 }, 1, undefined, { scope: g.id })).toBe(img.id);
+  });
+  it("returns the mask on its outline, inside or outside", () => {
+    const { mask, g, doc } = setup();
+    expect(hitTest(doc, { x: 19.5, y: 5 }, 1, undefined, { scope: g.id })).toBe(mask.id);
+    expect(hitTest(doc, { x: 20.5, y: 5 }, 1, undefined, { scope: g.id })).toBe(mask.id);
+  });
+  it("returns null outside the mask where the image is clipped", () => {
+    const { g, doc } = setup();
+    expect(hitTest(doc, { x: 50, y: 50 }, 1, undefined, { scope: g.id })).toBeNull();
+  });
+  it("returns the mask when no child covers the point", () => {
+    const { mask, img, g, doc } = setup();
+    img.transform = tr({ x: 500 });
+    expect(hitTest(doc, { x: 10, y: 5 }, 1, undefined, { scope: g.id })).toBe(mask.id);
+  });
+});
