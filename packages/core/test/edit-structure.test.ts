@@ -114,3 +114,57 @@ describe("orderCommands", () => {
     expect(ids(run(doc, orderCommands(doc, [b.id, c.id], "back")))).toEqual([b.id, c.id, a.id]);
   });
 });
+
+describe("clipping masks and nodeInPage", () => {
+  it("clipCommands makes the topmost sibling the mask and fits the image", async () => {
+    const { createImage } = await import("../src/model/factory");
+    const { resolveDocument } = await import("../src/variables/resolve");
+    const { clipCommands } = await import("../src/edit/structure");
+    const img = createImage("a1");
+    const mask = createRect({ width: 20, height: 10 });
+    const doc = docWith(img, mask);
+    doc.assets = { a1: { width: 100, height: 100 } } as never;
+    const { command, groupId } = clipCommands(doc, [img.id, mask.id]);
+    const next = applyCommand(doc, command).doc;
+    const g = findNode(next, groupId)!.node as GroupNode;
+    expect(g.clip).toBe(true);
+    expect(g.children.map((c) => c.id)).toEqual([mask.id, img.id]);
+    const r = resolveDocument(next).doc;
+    const ri = (findNode(r, groupId)!.node as GroupNode).children[1] as { width: number; height: number };
+    expect(ri.width).toBeCloseTo(20);
+    expect(ri.height).toBeCloseTo(20);
+  });
+  it("clipCommands rejects non-siblings and single ids", async () => {
+    const { clipCommands } = await import("../src/edit/structure");
+    const a = createRect();
+    const b = createRect();
+    const doc = docWith(a, createGroup([b]));
+    expect(() => clipCommands(doc, [a.id, b.id])).toThrow(/share a parent/);
+    expect(() => clipCommands(doc, [a.id])).toThrow();
+  });
+  it("releaseClipCommands ungroups a clip group only", async () => {
+    const { clipCommands, releaseClipCommands } = await import("../src/edit/structure");
+    const a = createRect();
+    const b = createRect();
+    const doc = docWith(a, b);
+    const { command, groupId } = clipCommands(doc, [a.id, b.id]);
+    const clipped = applyCommand(doc, command).doc;
+    const released = applyCommand(clipped, releaseClipCommands(clipped, groupId)).doc;
+    expect(ids(released).sort()).toEqual([a.id, b.id].sort());
+    const plain = docWith(createGroup([createRect()]));
+    expect(() => releaseClipCommands(plain, plain.layers[0]!.children[0]!.id)).toThrow();
+  });
+  it("nodeInPage keeps the node's bounds through rotated, translated groups", async () => {
+    const { nodeInPage } = await import("../src/edit/structure");
+    const r = createRect({ width: 10, height: 4, transform: tr({ x: 3, y: 2 }) });
+    const inner = createGroup([r], { transform: tr({ x: 7, rotation: 30 }) });
+    const g = createGroup([inner], { transform: tr({ x: 40, y: 10, rotation: 90 }) });
+    const doc = docWith(g);
+    const before = nodeBounds(doc, r.id)!;
+    const placed = nodeInPage(doc, r.id)!;
+    const after = nodeBounds(docWith(placed), placed.id)!;
+    for (const k of ["x", "y", "width", "height"] as const) expect(after[k]).toBeCloseTo(before[k]);
+    expect(nodeInPage(doc, "nope")).toBeNull();
+    expect(nodeInPage(docWith(r), r.id)).toEqual(r);
+  });
+});

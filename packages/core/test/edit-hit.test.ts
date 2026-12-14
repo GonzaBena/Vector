@@ -126,3 +126,37 @@ describe("nodesInBox", () => {
     expect(nodesInBox(doc, { x: -1, y: -1, width: 42, height: 12 })).toEqual([a.id, b.id, c.id]);
   });
 });
+
+describe("hitTest and nodesInBox with scope", () => {
+  const setup = () => {
+    const a = filled({ width: 10, height: 10 });
+    const b = filled({ width: 10, height: 10, transform: tr({ x: 20 }) });
+    const g = createGroup([a, b], { transform: tr({ x: 100, y: 50 }) });
+    const other = filled({ width: 10, height: 10, transform: tr({ x: 0, y: 0 }) });
+    return { a, b, g, other, doc: docWith(other, g) };
+  };
+  it("returns the direct child of the scope group", () => {
+    const { b, g, doc } = setup();
+    expect(hitTest(doc, { x: 125, y: 55 }, 0)).toBe(g.id);
+    expect(hitTest(doc, { x: 125, y: 55 }, 0, undefined, { scope: g.id })).toBe(b.id);
+  });
+  it("ignores what lies outside the group", () => {
+    const { g, doc } = setup();
+    expect(hitTest(doc, { x: 5, y: 5 }, 0, undefined, { scope: g.id })).toBeNull();
+  });
+  it("yields nothing for a locked or hidden scope group", () => {
+    const { g, doc } = setup();
+    g.locked = true;
+    expect(hitTest(doc, { x: 125, y: 55 }, 0, undefined, { scope: g.id })).toBeNull();
+    g.locked = false;
+    g.visible = false;
+    expect(hitTest(doc, { x: 125, y: 55 }, 0, undefined, { scope: g.id })).toBeNull();
+  });
+  it("nodesInBox lists the group's children only", () => {
+    const { a, b, g, doc } = setup();
+    const all = { x: -1000, y: -1000, width: 3000, height: 3000 };
+    expect(nodesInBox(doc, all, undefined, { scope: g.id })).toEqual([a.id, b.id]);
+    g.visible = false;
+    expect(nodesInBox(doc, all, undefined, { scope: g.id })).toEqual([]);
+  });
+});

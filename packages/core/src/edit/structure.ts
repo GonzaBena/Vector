@@ -1,7 +1,10 @@
-import type { Command } from "../commands/types";
+import { groupCommands, placedOutside, ungroupCommands } from "../commands/helpers";
+import { CommandError, type Command } from "../commands/types";
+import { fromTransform } from "../geometry/matrix";
 import { newId } from "../model/id";
+import { findNode } from "../model/tree";
 import type { Found } from "../model/tree";
-import type { SceneNode, VectorDocument } from "../model/types";
+import type { GroupNode, SceneNode, VectorDocument } from "../model/types";
 import { isEditable } from "./hit";
 import { pageDeltaIn, parentMatrix, topmost } from "./common";
 
@@ -85,4 +88,51 @@ export function orderCommands(doc: VectorDocument, ids: string[], where: Order):
     }
   }
   return out;
+}
+
+/**
+ * Groups sibling `ids` (at least 2) into a clipping group. The one highest in drawing order becomes
+ * the mask (index 0 of the group, `clip: true`).
+ */
+export function clipCommands(doc: VectorDocument, ids: string[]): { command: Command; groupId: string } {
+  const unique = [...new Set(ids)];
+  if (unique.length < 2) throw new CommandError("INVALID_VALUE", "a clipping mask needs at least 2 objects");
+  const grouped = groupCommands(doc, unique, { clip: true });
+  if (grouped.type !== "batch") throw new CommandError("INVALID_VALUE", "unexpected group command");
+  const create = grouped.commands[0];
+  if (create?.type !== "createNode") throw new CommandError("INVALID_VALUE", "unexpected group command");
+  const groupId = create.node.id;
+  const top = unique
+    .map((id) => findNode(doc, id)!)
+    .reduce((a, b) => (b.index > a.index ? b : a));
+  return {
+    command: { ...grouped, label: "clip", commands: [...grouped.commands, { type: "moveNode", id: top.node.id, parentId: groupId, index: 0 }] },
+    groupId,
+  };
+}
+
+/** Releases a clipping group: its children go to the parent and the group is deleted. */
+export function releaseClipCommands(doc: VectorDocument, groupId: string): Command {
+  const n = findNode(doc, groupId)?.node;
+  if (!n) throw new CommandError("NODE_NOT_FOUND", groupId);
+  if (n.type !== "group" || !n.clip) throw new CommandError("INVALID_VALUE", `${groupId} is not a clipping group`);
+  return ungroupCommands(doc, groupId);
+}
+
+/**
+ * A copy of the node as it must be to look the same as a direct child of a layer: the transforms of
+ * all the groups above it are passed down, as when ungrouping (opacity is not baked in). Null when
+ * a transform cannot express it, or the node does not exist.
+ */
+export function nodeInPage(doc: VectorDocument, id: string): SceneNode | null {
+  let f = findNode(doc, id);
+  if (!f) return null;
+  let node: SceneNode | null = JSON.parse(JSON.stringify(f.node)) as SceneNode;
+  while (f && "transform" in f.parent) {
+    const g: GroupNode = f.parent;
+    node = placedOutside(node, fromTransform(g.transform), g.transform);
+    if (node === null) return null;
+    f = findNode(doc, g.id);
+  }
+  return node;
 }

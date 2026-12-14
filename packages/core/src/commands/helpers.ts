@@ -114,7 +114,7 @@ function bakeShear(node: PathNode | LineNode, m: Matrix): SceneNode {
  * `node` as it must be to stay where it is once taken out of a group whose matrix is `parent`
  * (`parentT`: that group's own transform, for exact arithmetic). Null when it cannot.
  */
-function placedOutside(node: SceneNode, parent: Matrix, parentT: Transform | null): SceneNode | null {
+export function placedOutside(node: SceneNode, parent: Matrix, parentT: Transform | null): SceneNode | null {
   const t = composed(parentT, parent, node.transform);
   if (t !== null) return { ...node, transform: t };
   const m = multiply(parent, fromTransform(node.transform));

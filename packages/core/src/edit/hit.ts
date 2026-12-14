@@ -1,7 +1,7 @@
 import { nodeBounds, nodeWorldMatrix, type Box } from "../geometry/bounds";
 import { applyToPoint } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
-import type { Point, SceneNode, TextNode, VectorDocument } from "../model/types";
+import type { GroupNode, Point, SceneNode, TextNode, VectorDocument } from "../model/types";
 import { findNode } from "../model/tree";
 
 type Measure = (n: TextNode) => Box;
@@ -149,8 +149,40 @@ export function isSelectable(doc: VectorDocument, id: string): boolean {
   }
 }
 
-/** Top-level (layer child) id of the topmost selectable object under p. */
-export function hitTest(doc: VectorDocument, p: Point, tolerance: number, measureText?: Measure): string | null {
+export interface ScopeOptions {
+  /** Id of a group: pick its direct children instead of layer children. */
+  scope?: string;
+}
+
+/** The scope group when it exists, is a group and is itself pickable (not hidden or locked, nor inside such). */
+function scopeGroup(doc: VectorDocument, scope: string): GroupNode | null {
+  const n = findNode(doc, scope)?.node;
+  return n?.type === "group" && isSelectable(doc, scope) ? n : null;
+}
+
+/**
+ * Id of the topmost selectable object under p: the layer child, or with `opts.scope` (a group id)
+ * the direct child of that group (nothing outside the group is considered).
+ */
+export function hitTest(
+  doc: VectorDocument,
+  p: Point,
+  tolerance: number,
+  measureText?: Measure,
+  opts: ScopeOptions = {},
+): string | null {
+  if (opts.scope !== undefined) {
+    const g = scopeGroup(doc, opts.scope);
+    if (!g) return null;
+    const [first] = g.children;
+    for (let i = g.children.length - 1; i >= 0; i--) {
+      const node = g.children[i]!;
+      if (node.locked) continue;
+      if (g.clip && i > 0 && !(first && maskHit(doc, first, p, measureText))) continue;
+      if (nodeHit(doc, node, p, tolerance, measureText)) return node.id;
+    }
+    return null;
+  }
   for (let l = doc.layers.length - 1; l >= 0; l--) {
     const layer = doc.layers[l]!;
     if (!layer.visible || layer.locked) continue;
@@ -163,16 +195,17 @@ export function hitTest(doc: VectorDocument, p: Point, tolerance: number, measur
   return null;
 }
 
-/** Top-level selectable ids whose bounds lie entirely inside box, in document order. */
-export function nodesInBox(doc: VectorDocument, box: Box, measureText?: Measure): string[] {
+/** Selectable ids whose bounds lie entirely inside box, in document order (children of `opts.scope` when given). */
+export function nodesInBox(doc: VectorDocument, box: Box, measureText?: Measure, opts: ScopeOptions = {}): string[] {
+  let candidates: SceneNode[];
+  if (opts.scope !== undefined) candidates = scopeGroup(doc, opts.scope)?.children ?? [];
+  else candidates = doc.layers.flatMap((l) => l.children);
   const out: string[] = [];
-  for (const layer of doc.layers) {
-    for (const node of layer.children) {
-      if (!isSelectable(doc, node.id)) continue;
-      const b = nodeBounds(doc, node.id, measureText);
-      if (!b) continue;
-      if (b.x >= box.x && b.y >= box.y && b.x + b.width <= box.x + box.width && b.y + b.height <= box.y + box.height) out.push(node.id);
-    }
+  for (const node of candidates) {
+    if (!isSelectable(doc, node.id)) continue;
+    const b = nodeBounds(doc, node.id, measureText);
+    if (!b) continue;
+    if (b.x >= box.x && b.y >= box.y && b.x + b.width <= box.x + box.width && b.y + b.height <= box.y + box.height) out.push(node.id);
   }
   return out;
 }
