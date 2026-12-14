@@ -22,17 +22,30 @@ function collectFonts(nodes: SceneNode[], out: TextFont[]): void {
   }
 }
 
+type Face = TextFont;
+
 /**
- * A text node is covered exactly when `FontLibrary.match` (built from the file's font assets) returns a
- * font of the requested family: same family is enough; weight/style fall back to the nearest embedded one.
- * Coverage is judged against the file as it is now, so a Bold and a Regular request for one family
- * each get their own file.
+ * A text node is covered only when an embedded font has exactly the same family, weight and style
+ * (as parsed from the font bytes, the way renderPng/FontLibrary sees them; family compared with
+ * strict ===, as FontLibrary.match does). Otherwise the system index is asked:
+ * - a system file whose parsed face is not embedded yet and not added in this run is embedded;
+ * - no system match but the family is embedded: covered (the renderer falls back to the nearest face);
+ * - family neither embedded nor on the system: FONT_NOT_FOUND.
  */
 export async function ensureFontAssets(
   file: VctFile,
   fonts: SystemFonts,
 ): Promise<{ commands: Command[]; assets: Map<string, Uint8Array> }> {
-  const lib = fontLibraryFor(file);
+  const faces: Face[] = [];
+  const probe = new FontLibrary();
+  for (const asset of Object.values(file.document.assets)) {
+    const bytes = file.assets.get(asset.id);
+    if (asset.kind !== "font" || !bytes) continue;
+    const { family, weight, style } = probe.add(asset.id, bytes);
+    faces.push({ family, weight, style });
+  }
+  const has = (f: Face) => faces.some((x) => x.family === f.family && x.weight === f.weight && x.style === f.style);
+
   const wanted: TextFont[] = [];
   for (const layer of file.document.layers) collectFonts(layer.children, wanted);
 
@@ -45,16 +58,15 @@ export async function ensureFontAssets(
     const req = JSON.stringify([f.family, f.weight, f.style]);
     if (seenReq.has(req)) continue;
     seenReq.add(req);
-
-    const covered = lib.families().includes(f.family);
-    if (covered) continue;
+    if (has(f)) continue;
 
     const notFound = () => new VectorError("FONT_NOT_FOUND", `${f.family} ${f.weight} ${f.style}`);
     const entry = fonts.match(f.family, f.weight, f.style);
-    if (!entry || byPath.has(entry.path)) {
-      if (!entry) throw notFound();
-      continue;
+    if (!entry) {
+      if (faces.some((x) => x.family === f.family)) continue;
+      throw notFound();
     }
+    if (byPath.has(entry.path)) continue;
 
     let bytes: Uint8Array;
     try {
@@ -63,7 +75,7 @@ export async function ensureFontAssets(
       throw notFound();
     }
     const id = newId();
-    let parsed: { family: string; weight: number; style: "normal" | "italic" };
+    let parsed: Face;
     try {
       parsed = new FontLibrary().add(id, bytes);
     } catch {
@@ -71,6 +83,8 @@ export async function ensureFontAssets(
     }
     // The file's own family is what FontLibrary.match sees; it must still be the requested one.
     if (parsed.family !== f.family) throw notFound();
+    byPath.add(entry.path);
+    if (has(parsed)) continue;
 
     const ext = extname(entry.path).toLowerCase() === ".otf" ? "otf" : "ttf";
     const asset: Asset = {
@@ -83,7 +97,7 @@ export async function ensureFontAssets(
       weight: parsed.weight,
       style: parsed.style,
     };
-    byPath.add(entry.path);
+    faces.push(parsed);
     commands.push({ type: "addAsset", asset });
     assets.set(id, bytes);
   }

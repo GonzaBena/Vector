@@ -91,6 +91,36 @@ describe("ensureFontAssets", () => {
     expect(r.commands).toHaveLength(2);
   });
 
+  it("embeds Bold when only Regular is embedded", async () => {
+    const f = fileWith(txt("Noto Sans", 400), txt("Noto Sans", 700));
+    const first = await ensureFontAssets(fileWith(txt("Noto Sans", 400)), system());
+    const c = first.commands[0]!;
+    if (c.type !== "addAsset") throw new Error();
+    f.document.assets[c.asset.id] = c.asset;
+    f.assets = first.assets;
+    const r = await ensureFontAssets(f, system());
+    expect(r.commands).toHaveLength(1);
+    const b = r.commands[0]!;
+    if (b.type !== "addAsset") throw new Error();
+    expect(b.asset).toMatchObject({ family: "Noto Sans", weight: 700 });
+  });
+
+  it("is covered by the family when the system lacks it", async () => {
+    const f = fileWith(txt("Noto Sans", 700));
+    const first = await ensureFontAssets(fileWith(txt("Noto Sans", 400)), system());
+    const c = first.commands[0]!;
+    if (c.type !== "addAsset") throw new Error();
+    f.document.assets[c.asset.id] = c.asset;
+    f.assets = first.assets;
+    const r = await ensureFontAssets(f, new SystemFonts([]));
+    expect(r.commands).toHaveLength(0);
+  });
+
+  it("embeds once when Bold is requested by two nodes", async () => {
+    const r = await ensureFontAssets(fileWith(txt("Noto Sans", 700), txt("Noto Sans", 700)), system());
+    expect(r.commands).toHaveLength(1);
+  });
+
   it("throws FONT_NOT_FOUND for an unknown family", async () => {
     await expect(ensureFontAssets(fileWith(txt("Nope Sans", 400)), system())).rejects.toMatchObject({
       name: "VectorError",
