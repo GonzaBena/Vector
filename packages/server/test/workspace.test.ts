@@ -345,6 +345,18 @@ describe("save", () => {
     expect(w.isDirty(p)).toBe(true);
   });
 
+  it("saveAs onto a new path with an orphaned autosave moves it to .discarded (regression)", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const q = join(dir, "b.vct");
+    await writeFile(`${q}.autosave`, "ORPHAN RECOVERY DATA");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "save", path: p, saveAs: q });
+    await w.handle({ op: "createNode", path: q, node: { type: "rect" } });
+    expect(await readFile(`${q}.autosave.discarded`, "utf8")).toBe("ORPHAN RECOVERY DATA");
+  });
+
   it("saveAs that loses the exclusive-create race → FILE_EXISTS (no overwrite)", async () => {
     const dir = await tmp();
     const p = join(dir, "a.vct");

@@ -1,6 +1,6 @@
 import { createDocument, newFromTemplate, readVct, writeVct, type VctFile } from "@vector/core";
 import type { SystemFonts } from "./fonts/system";
-import { isEexist, isEnoent, nodeFsFacade, removeIfExists, uniqueTmp, writeAtomic, writeExclusive, type FsFacade } from "./fs";
+import { isEexist, isEnoent, nodeFsFacade, type DiskStamp, removeIfExists, uniqueTmp, writeAtomic, writeExclusive, type FsFacade } from "./fs";
 import {
   parseOperation,
   toVectorError,
@@ -30,8 +30,6 @@ export type WorkspaceDeps = {
 
 type Of<K extends FileOperation["op"]> = Extract<FileOperation, { op: K }>;
 
-/** What the file on disk looked like when this process last read or wrote it. */
-type DiskStamp = { mtimeMs: number; size: number };
 
 /**
  * An open document. `path` changes when a `saveAs` re-keys the session. `disk` is the file's
@@ -312,13 +310,14 @@ export class Workspace {
     const { bytes, preview } = await this.encode(file);
     // An orphaned autosave would otherwise be offered as this new document's unsaved changes.
     await this.discardAutosave(path);
+    let disk: DiskStamp | undefined;
     try {
-      await writeExclusive(this.fs, path, bytes);
+      disk = await writeExclusive(this.fs, path, bytes);
     } catch (e) {
       if (isEexist(e)) throw new VectorError("FILE_EXISTS", path);
       throw writeFailed(path, e);
     }
-    const entry = this.register(path, { ...file, preview }, await this.stamp(path));
+    const entry = this.register(path, { ...file, preview }, disk);
     return { summary: await this.summary(entry), recoveredAvailable: false };
   }
 
@@ -344,20 +343,21 @@ export class Workspace {
     return this.tracked(entry, async () => {
       await entry.session.embedFontsUnlocked();
       const { bytes } = await this.encode(entry.session.file);
+      // Another file's recovery data (an orphan, or the overwritten file's) is never deleted: it
+      // moves to .discarded, or it would be overwritten by this session's next autosave.
+      if (!sameFile) await this.discardAutosave(target);
+      let disk: DiskStamp | undefined;
       try {
-        if (sameFile || op.overwrite === true) {
-          // Overwriting another file is the caller's choice, but its recovery data is kept by hand.
-          if (!sameFile) await this.discardAutosave(target);
-          await writeAtomic(this.fs, target, bytes, uniqueTmp(target));
-        } else {
-          await writeExclusive(this.fs, target, bytes);
-        }
+        disk =
+          sameFile || op.overwrite === true
+            ? await writeAtomic(this.fs, target, bytes, uniqueTmp(target))
+            : await writeExclusive(this.fs, target, bytes);
       } catch (e) {
         if (e instanceof VectorError) throw e;
         if (!sameFile && op.overwrite !== true && isEexist(e)) throw new VectorError("FILE_EXISTS", target);
         throw writeFailed(target, e);
       }
-      entry.disk = await this.stamp(target);
+      entry.disk = disk;
       // The file is saved: a leftover autosave is older than it, so open will not offer it.
       await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);
       entry.session.markSaved();

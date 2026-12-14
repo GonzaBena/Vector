@@ -27,6 +27,19 @@ function hasCode(e: unknown, code: string): boolean {
 export const isEnoent = (e: unknown): boolean => hasCode(e, "ENOENT");
 export const isEexist = (e: unknown): boolean => hasCode(e, "EEXIST");
 
+/** What a written file looked like: rename and link keep both, so the tmp's stat is the file's. */
+export type DiskStamp = { mtimeMs: number; size: number };
+
+/** Stat of a tmp just written, or undefined if it cannot be read (never fails the write). */
+async function stampOf(fs: FsFacade, path: string): Promise<DiskStamp | undefined> {
+  try {
+    const st = await fs.stat(path);
+    return { mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return undefined;
+  }
+}
+
 /** A tmp name no other writer (another process, a concurrent export) will pick. */
 export function uniqueTmp(path: string): string {
   return `${path}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`;
@@ -44,12 +57,20 @@ export async function removeIfExists(fs: FsFacade, path: string): Promise<void> 
 /**
  * Writes `tmp` (default: a unique tmp next to `path`) then renames it over `path`, so `path` is
  * either the old file or the complete new one. On failure the tmp is removed (best effort) and the
- * error rethrown.
+ * error rethrown. Returns the file's stamp, taken from the tmp before the rename (no window in
+ * which another writer's change could be mistaken for ours).
  */
-export async function writeAtomic(fs: FsFacade, path: string, data: Uint8Array, tmp = uniqueTmp(path)): Promise<void> {
+export async function writeAtomic(
+  fs: FsFacade,
+  path: string,
+  data: Uint8Array,
+  tmp = uniqueTmp(path),
+): Promise<DiskStamp | undefined> {
   try {
     await fs.writeFile(tmp, data);
+    const stamp = await stampOf(fs, tmp);
     await fs.rename(tmp, path);
+    return stamp;
   } catch (e) {
     await removeIfExists(fs, tmp).catch(() => undefined);
     throw e;
@@ -62,12 +83,13 @@ const LINK_UNSUPPORTED = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "EN
 /**
  * Creates `path` with `data`, never overwriting: writes a unique tmp and hard-links it to `path`
  * (EEXIST if `path` exists). The tmp is unique so no other writer can write through the link,
- * and it is always removed.
+ * and it is always removed. Returns the file's stamp, taken from the tmp before linking.
  */
-export async function writeExclusive(fs: FsFacade, path: string, data: Uint8Array): Promise<void> {
+export async function writeExclusive(fs: FsFacade, path: string, data: Uint8Array): Promise<DiskStamp | undefined> {
   const tmp = uniqueTmp(path);
   try {
     await fs.writeFile(tmp, data);
+    const stamp = await stampOf(fs, tmp);
     try {
       await fs.link(tmp, path);
     } catch (e) {
@@ -85,6 +107,7 @@ export async function writeExclusive(fs: FsFacade, path: string, data: Uint8Arra
       if (found) throw Object.assign(new Error(`EEXIST: ${path} already exists`), { code: "EEXIST" });
       await fs.rename(tmp, path);
     }
+    return stamp;
   } finally {
     await removeIfExists(fs, tmp).catch(() => undefined);
   }

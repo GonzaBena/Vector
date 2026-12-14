@@ -34,6 +34,8 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
     a `@vector/core` o a un módulo compartido, antes de que el editor del navegador las necesite;
   - el editor debe seguir las notas del protocolo del hub, en el docblock de
     `packages/server/src/hub.ts` (`hello`, `opened`/`registered`/`conflict`, `closed`, timeouts);
+  - el editor debe respetar `force` y `overwrite` en `save` (el hub se los reenvía tal cual) y
+    mostrarle al usuario `FILE_CHANGED`/`FILE_EXISTS` en vez de tragárselos;
   - normalizar rutas con `realpath`: hoy un symlink o una ruta escrita con otras mayúsculas
     (en sistemas de archivos que no las distinguen) esquiva el registro del hub;
   - un lock del documento entre procesos o un archivo de descubrimiento del hub (hoy dos procesos
