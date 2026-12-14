@@ -171,15 +171,14 @@ export class Workspace {
     path: string,
     mode: "implicit" | "recover" | "discard",
   ): Promise<{ entry: Entry; recoveredAvailable: boolean }> {
+    const notFound = (e: unknown) =>
+      new VectorError("FILE_NOT_FOUND", `${path}: ${e instanceof Error ? e.message : String(e)}`);
     let mtime: number;
-    let bytes: Uint8Array;
     try {
       mtime = (await this.fs.stat(path)).mtimeMs;
-      bytes = await this.fs.readFile(path);
     } catch (e) {
-      throw new VectorError("FILE_NOT_FOUND", `${path}: ${e instanceof Error ? e.message : String(e)}`);
+      throw notFound(e);
     }
-    let file = readVct(bytes);
 
     const auto = autosavePath(path);
     let autoMtime: number | undefined;
@@ -197,20 +196,41 @@ export class Workspace {
       );
     }
     const recovered = recoveredAvailable && mode === "recover";
+    let file: VctFile;
     if (recovered) {
+      // The main file only has to exist: a corrupt .vct with a good autosave is still recoverable.
       try {
         file = readVct(await this.fs.readFile(auto));
       } catch (e) {
         const detail = toVectorError(e).detail ?? "unreadable";
         throw new VectorError("INVALID_VCT", `${auto}: ${detail}; open with recover: false to discard it`);
       }
-    } else if (recoveredAvailable) {
-      await this.fs.rename(auto, `${auto}.discarded`);
+    } else {
+      let bytes: Uint8Array;
+      try {
+        bytes = await this.fs.readFile(path);
+      } catch (e) {
+        throw notFound(e);
+      }
+      file = readVct(bytes);
+      // Discard only once the file on disk is known to be readable.
+      if (recoveredAvailable) await this.discardAutosave(path);
     }
 
     const entry = this.register(path, file);
     if (recovered) entry.session.markDirty();
     return { entry, recoveredAvailable };
+  }
+
+  /** Moves `<path>.autosave` (if any) to `<path>.autosave.discarded`, replacing an older one. */
+  private async discardAutosave(path: string): Promise<void> {
+    const auto = autosavePath(path);
+    try {
+      await this.fs.rename(auto, `${auto}.discarded`);
+    } catch (e) {
+      if (isEnoent(e)) return;
+      throw writeFailed(`${auto} (moving it to .discarded)`, e);
+    }
   }
 
   private register(path: string, file: VctFile): Entry {
@@ -262,6 +282,8 @@ export class Workspace {
 
   private async writeAndOpen(path: string, file: VctFile): Promise<OpenResult> {
     const { bytes, preview } = await this.encode(file);
+    // An orphaned autosave would otherwise be offered as this new document's unsaved changes.
+    await this.discardAutosave(path);
     try {
       await writeExclusive(this.fs, path, bytes);
     } catch (e) {
@@ -289,6 +311,8 @@ export class Workspace {
     return this.tracked(entry, async () => {
       await entry.session.embedFontsUnlocked();
       const { bytes } = await this.encode(entry.session.file);
+      // Overwriting another file is the caller's choice, but its recovery data is kept by hand.
+      if (target !== entry.path) await this.discardAutosave(target);
       try {
         await writeAtomic(this.fs, target, bytes);
       } catch (e) {

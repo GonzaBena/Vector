@@ -55,15 +55,35 @@ export async function writeAtomic(fs: FsFacade, path: string, data: Uint8Array, 
   }
 }
 
+/** link() errors meaning "this filesystem cannot hard-link" (exFAT, FAT, some SMB/FUSE mounts). */
+const LINK_UNSUPPORTED = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS"]);
+
 /**
- * Writes `<path>.tmp` and hard-links it to `path`, which fails with EEXIST if `path` appeared in
- * the meantime (never overwrites). The tmp is always removed.
+ * Creates `path` with `data`, never overwriting: writes a unique tmp and hard-links it to `path`
+ * (EEXIST if `path` exists). The tmp is unique so no other writer can write through the link,
+ * and it is always removed.
  */
 export async function writeExclusive(fs: FsFacade, path: string, data: Uint8Array): Promise<void> {
-  const tmp = `${path}.tmp`;
+  const tmp = uniqueTmp(path);
   try {
     await fs.writeFile(tmp, data);
-    await fs.link(tmp, path);
+    try {
+      await fs.link(tmp, path);
+    } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      if (typeof code !== "string" || !LINK_UNSUPPORTED.has(code)) throw e;
+      // No hard links here: check, then rename. A file created between the check and the rename
+      // would be overwritten; we accept that tiny race on these filesystems.
+      let found = true;
+      try {
+        await fs.stat(path);
+      } catch (se) {
+        if (!isEnoent(se)) throw se;
+        found = false;
+      }
+      if (found) throw Object.assign(new Error(`EEXIST: ${path} already exists`), { code: "EEXIST" });
+      await fs.rename(tmp, path);
+    }
   } finally {
     await removeIfExists(fs, tmp).catch(() => undefined);
   }

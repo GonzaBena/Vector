@@ -102,6 +102,48 @@ describe("create", () => {
     expect(w.isOpen(p)).toBe(false);
   });
 
+  it("writes through a unique tmp that is removed afterwards", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const tmps: string[] = [];
+    const w = workspace({
+      writeFile: async (path, data) => {
+        if (String(path).endsWith(".tmp")) tmps.push(String(path));
+        return nodeFs.writeFile(path, data);
+      },
+    });
+    await w.handle(createOp(p));
+    expect(tmps).toHaveLength(1);
+    expect(tmps[0]).not.toBe(`${p}.tmp`);
+    expect(tmps[0]!.startsWith(`${p}.${process.pid}.`)).toBe(true);
+    expect(await readdir(dir)).toEqual(["a.vct"]);
+  });
+
+  it("falls back to check + rename where link is unsupported (EPERM)", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const eperm = async () => {
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    };
+    const w = workspace({ link: eperm });
+    await w.handle(createOp(p));
+    expect(readVct(new Uint8Array(await readFile(p))).document.layers).toHaveLength(1);
+    expect(await readdir(dir)).toEqual(["a.vct"]);
+    await rejects(workspace({ link: eperm }).handle(createOp(p)), "FILE_EXISTS");
+    expect(await readdir(dir)).toEqual(["a.vct"]);
+  });
+
+  it("moves an orphaned autosave to .discarded before writing", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    await writeFile(`${p}.autosave`, "orphan");
+    const w = workspace();
+    await w.handle(createOp(p));
+    expect(await readFile(`${p}.autosave.discarded`, "utf8")).toBe("orphan");
+    expect(await exists(`${p}.autosave`)).toBe(false);
+    expect(w.isDirty(p)).toBe(false);
+  });
+
   it("twice → FILE_EXISTS", async () => {
     const p = join(await tmp(), "a.vct");
     await workspace().handle(createOp(p));
@@ -256,6 +298,18 @@ describe("save", () => {
     expect(qs.summary.layers[0]!.children!.map((n) => n.type)).toEqual(["rect"]);
   });
 
+  it("saveAs onto a file with its own autosave moves that autosave to .discarded", async () => {
+    const { p: q } = await crash();
+    const qAuto = await readFile(`${q}.autosave`);
+    const p = join(dirname(q), "other.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "save", path: p, saveAs: q });
+    expect(Buffer.compare(await readFile(`${q}.autosave.discarded`), qAuto)).toBe(0);
+    expect(await exists(`${q}.autosave`)).toBe(false);
+    expect(w.isOpen(q)).toBe(true);
+  });
+
   it("saveAs may overwrite a file that is not open", async () => {
     const dir = await tmp();
     const p = join(dir, "a.vct");
@@ -342,6 +396,37 @@ describe("open and recovery", () => {
     expect(await exists(`${p}.autosave`)).toBe(false);
     await w.handle({ op: "createNode", path: p, node: { type: "ellipse" } });
     expect(await exists(`${p}.autosave`)).toBe(true);
+  });
+
+  it("a failed discard → WRITE_FAILED naming the autosave, nothing opened", async () => {
+    const { p } = await crash();
+    const w = workspace({
+      rename: async (from, to) => {
+        if (String(to).endsWith(".discarded")) throw new Error("EACCES: permission denied");
+        return nodeFs.rename(from, to);
+      },
+    });
+    const e = await rejects(w.handle({ op: "open", path: p, recover: false }), "WRITE_FAILED");
+    expect(e.detail).toContain(`${p}.autosave`);
+    expect(w.isOpen(p)).toBe(false);
+    expect(await exists(`${p}.autosave`)).toBe(true);
+  });
+
+  it("recover:true works when the main file is corrupt but the autosave is good", async () => {
+    const { p, id } = await crash();
+    await writeFile(p, "corrupt");
+    await ageFile(p);
+    const w = workspace();
+    const r = await w.handle({ op: "open", path: p, recover: true });
+    expect(r.recoveredAvailable).toBe(true);
+    expect(w.isDirty(p)).toBe(true);
+    expect((await w.handle({ op: "getNode", path: p, id })).node.id).toBe(id);
+    // recover:false still parses the main file and keeps the autosave when it is corrupt.
+    const { p: p2 } = await crash();
+    await writeFile(p2, "corrupt");
+    await ageFile(p2);
+    await rejects(workspace().handle({ op: "open", path: p2, recover: false }), "INVALID_VCT");
+    expect(await exists(`${p2}.autosave`)).toBe(true);
   });
 
   it("an autosave with the same mtime as the file is offered", async () => {
