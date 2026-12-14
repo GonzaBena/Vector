@@ -243,14 +243,14 @@ describe("canvas", () => {
     expect(bar().querySelector(".what")).toBeNull();
     key({ key: "a", code: "KeyA", ctrlKey: true });
     expect(bar().querySelector(".what")!.textContent).toBe("2 objetos");
-    expect(values()).toEqual(["0,00 mm", "0,00 mm", "140,00 mm", "160,00 mm", "0°"]);
+    expect(values()).toEqual(["0", "0", "140", "160", "0"]);
     for (const i of bar().querySelectorAll("input")) expect(i.readOnly).toBe(false);
 
     // The other rect goes away (an MCP edit, say): the selection keeps only the panel.
     hub.document = { ...hub.document, layers: [{ ...hub.document.layers[0]!, children: [rect] }] };
     await act(async () => hub.emit({ type: "changed", path: hub.path, version: 1, dirty: true, op: "commands", source: "mcp" }));
     expect(bar().querySelector(".what")!.textContent).toBe("Rectángulo «fondo-frente»");
-    expect(values()).toEqual(["70,00 mm", "50,00 mm", "70,00 mm", "110,00 mm", "0°"]);
+    expect(values()).toEqual(["70", "50", "70", "110", "0"]);
 
     key({ key: "Escape", code: "Escape" });
     expect(bar().querySelector(".what")).toBeNull();

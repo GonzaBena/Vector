@@ -54,6 +54,10 @@ const input = (name: string, scope: HTMLElement = document.body) =>
   within(scope).getByRole("textbox", { name }) as HTMLInputElement;
 const group = (name: string) => screen.getByRole("group", { name });
 
+/** A key typed in `field` (its `beforeinput`): false when the field refused the character. */
+const typeIn = (field: HTMLElement, data: string) =>
+  fireEvent(field, new InputEvent("beforeinput", { data, inputType: "insertText", bubbles: true, cancelable: true }));
+
 describe("properties panel", () => {
   it("radius: 8 in the linked corners of a 20×10 rect sends radius [5,5,5,5] (half the short side)", async () => {
     const rect = createRect({ width: 20, height: 10 });
@@ -86,13 +90,13 @@ describe("properties panel", () => {
     expect(group("Relleno")).toBeTruthy();
   });
 
-  it("abc in the width and leaving the field sends nothing, shows 20,00 mm again and marks the field", async () => {
+  it("an invalid width (a unit-letter alone) sends nothing on blur, shows 20 again and marks the field", async () => {
     const rect = createRect({ width: 20, height: 10 });
     const { store } = setup(docWith([rect]), [rect.id]);
     const width = input("An");
-    await type(width, "abc", "blur");
+    await type(width, "c", "blur");
     expect(store.execs).toEqual([]);
-    expect(width.value).toBe("20,00 mm");
+    expect(width.value).toBe("20");
     expect(width.getAttribute("aria-invalid")).toBe("true");
     // Typing again clears the mark.
     fireEvent.focus(width);
@@ -100,14 +104,14 @@ describe("properties panel", () => {
     expect(width.getAttribute("aria-invalid")).toBe("false");
   });
 
-  it("a negative width becomes 0 (Escalar, from the nw corner)", async () => {
+  it("a width takes no sign: -3 types as 3 (Escalar, from the nw corner)", async () => {
     const rect = createRect({ width: 20, height: 10, transform: at(5, 5) });
     const { store } = setup(docWith([rect]), [rect.id]);
     await type(input("An"), "-3");
     expect(store.execs).toHaveLength(1);
     expect(store.execs[0]!.label).toBe("Escalar");
     const node = store.doc.layers[0]!.children[0] as typeof rect;
-    expect(node.width).toBe(0);
+    expect(node.width).toBe(3);
     expect(node.height).toBe(10);
     expect(node.transform).toMatchObject({ x: 5, y: 5 });
   });
@@ -120,7 +124,7 @@ describe("properties panel", () => {
       label: "Mover",
       commands: [{ type: "updateNode", id: rect.id, patch: { transform: { x: 12.5, y: 5 } } }],
     });
-    expect(input("X").value).toBe("12,50 mm");
+    expect(input("X").value).toBe("12,5");
     await type(input("Al"), "30 mm");
     expect(store.execs.at(-1)!.label).toBe("Escalar");
     let node = store.doc.layers[0]!.children[0] as typeof rect;
@@ -129,10 +133,10 @@ describe("properties panel", () => {
     expect(store.execs.at(-1)!.label).toBe("Rotar");
     node = store.doc.layers[0]!.children[0] as typeof rect;
     expect(node.transform.rotation).toBe(90);
-    expect(input("Rot").value).toBe("90°");
+    expect(input("Rot").value).toBe("90");
     // The center (22.5, 20) stays put: X/Y now show the rotated frame's origin.
-    expect(input("X").value).toBe("37,50 mm");
-    expect(input("Y").value).toBe("10,00 mm");
+    expect(input("X").value).toBe("37,5");
+    expect(input("Y").value).toBe("10");
   });
 
   it("an unchanged value, Esc or a value that rounds to the same sends nothing", async () => {
@@ -140,12 +144,13 @@ describe("properties panel", () => {
     const { store, selection } = setup(docWith([rect]), [rect.id]);
     const width = input("An");
     await type(width, "20,00 mm");
+    await type(width, "2 cm");
     await type(width, "20");
     fireEvent.focus(width);
     fireEvent.change(width, { target: { value: "33" } });
     const esc = fireEvent.keyDown(width, { key: "Escape" });
     expect(esc).toBe(false); // prevented: the shortcut (Deseleccionar) does not run
-    expect(width.value).toBe("20,00 mm");
+    expect(width.value).toBe("20");
     fireEvent.blur(width);
     await settle();
     expect(store.execs).toEqual([]);
@@ -157,7 +162,7 @@ describe("properties panel", () => {
     const { store } = setup(docWith([rect]), [rect.id]);
     const width = input("An");
     act(() => store.setDocument(docWith([{ ...rect, width: 40 }])));
-    expect(width.value).toBe("40,00 mm");
+    expect(width.value).toBe("40");
     fireEvent.focus(width);
     fireEvent.change(width, { target: { value: "55" } });
     act(() => store.setDocument(docWith([{ ...rect, width: 41 }])));
@@ -171,14 +176,14 @@ describe("properties panel", () => {
     const rect = createRect({ width: 20, height: 10 }, "cmyk");
     const { store } = setup(docWith([rect], "cmyk"), [rect.id]);
     const fill = group("Relleno");
-    expect(input("M", fill).value).toBe("M 0");
+    expect(input("M", fill).value).toBe("0");
     await type(input("M", fill), "80");
     expect(store.execs).toHaveLength(1);
     expect(store.execs[0]!.label).toBe("Relleno");
     expect(store.execs[0]!.commands).toEqual([
       { type: "updateNode", id: rect.id, patch: { style: { fill: { space: "cmyk", c: 0, m: 80, y: 0, k: 0, a: 1 } } } },
     ]);
-    expect(input("M", fill).value).toBe("M 80");
+    expect(input("M", fill).value).toBe("80");
   });
 
   it("RGB document: hex field and native color picker; Sin relleno clears the fill", async () => {
@@ -190,7 +195,7 @@ describe("properties panel", () => {
     expect(store.execs.at(-1)!.commands).toEqual([
       { type: "updateNode", id: rect.id, patch: { style: { fill: { space: "rgb", r: 255, g: 128, b: 0, a: 1 } } } },
     ]);
-    await type(input("Hexadecimal", fill), "naranja", "blur");
+    await type(input("Hexadecimal", fill), "#ff80", "blur");
     expect(store.execs).toHaveLength(1);
     expect(input("Hexadecimal", fill).getAttribute("aria-invalid")).toBe("true");
 
@@ -216,7 +221,7 @@ describe("properties panel", () => {
     const rect = createRect({ width: 20, height: 10 });
     const { store } = setup(docWith([rect]), [rect.id]);
     const stroke = group("Trazo");
-    expect(input("Grosor", stroke).value).toBe(`${rect.style.stroke!.width.toFixed(2).replace(".", ",")} mm`);
+    expect(input("Grosor", stroke).value).toBe("0,25");
     await type(input("Grosor", stroke), "0,5");
     expect(store.execs.at(-1)).toEqual({
       label: "Trazo",
@@ -256,7 +261,7 @@ describe("properties panel", () => {
         ],
       },
     ]);
-    expect(field.value).toBe("50%");
+    expect(field.value).toBe("50");
   });
 
   it("mixed fill channels show mixto; editing one applies it to all in one exec", async () => {
@@ -264,13 +269,13 @@ describe("properties panel", () => {
     const b = createRect({ style: { fill: cmyk(10, 50, 30, 40), stroke: null } }, "cmyk");
     const { store } = setup(docWith([a, b], "cmyk"), [a.id, b.id]);
     const fill = group("Relleno");
-    expect(input("C", fill).value).toBe("C 10");
+    expect(input("C", fill).value).toBe("10");
     expect(input("M", fill).value).toBe("");
     expect(input("M", fill).placeholder).toBe("mixto");
     await type(input("M", fill), "0");
     expect(store.execs).toHaveLength(1);
     expect(store.execs[0]!.commands.map((c) => c.type === "updateNode" && c.id)).toEqual([a.id, b.id]);
-    expect(input("M", group("Relleno")).value).toBe("M 0");
+    expect(input("M", group("Relleno")).value).toBe("0");
   });
 
   it("the opacity slider previews while dragging and sends one exec on release", async () => {
@@ -281,7 +286,7 @@ describe("properties panel", () => {
     fireEvent.input(slider, { target: { value: "40" } });
     expect(store.execs).toEqual([]);
     expect(store.preview).toEqual([{ type: "updateNode", id: rect.id, patch: { opacity: 0.4 } }]);
-    expect(input("Opacidad").value).toBe("40%");
+    expect(input("Opacidad").value).toBe("40");
     fireEvent.change(slider);
     await settle();
     expect(store.execs).toEqual([
@@ -303,7 +308,7 @@ describe("properties panel", () => {
     fireEvent.blur(input("X"));
     await settle();
     expect(store.execs).toEqual([]);
-    expect(input("X").value).toBe("40,00 mm");
+    expect(input("X").value).toBe("40");
     fireEvent.keyDown(input("X"), { key: "Enter" });
     await settle();
     expect(store.execs).toEqual([]);
@@ -325,7 +330,7 @@ describe("properties panel", () => {
     fireEvent.blur(input("X"));
     await settle();
     expect(store.execs).toEqual([]);
-    expect(input("X").value).toBe("5,00 mm");
+    expect(input("X").value).toBe("5");
   });
 
   it("cancelling the native color picker (blur without change) drops its preview", async () => {
@@ -340,6 +345,98 @@ describe("properties panel", () => {
     expect(store.preview).toBeNull();
     expect(store.execs).toEqual([]);
     expect(picker.value).toBe("#ffffff");
+  });
+
+  it("context bar: 20 cm in An resizes to 200 mm and then shows 200; the unit is a label outside", async () => {
+    const rect = createRect({ width: 20, height: 10, transform: at(5, 5) });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    const width = input("An");
+    expect(width.value).toBe("20");
+    expect(width.parentElement!.querySelector(".unit")!.textContent).toBe("mm");
+    await type(width, "20 cm");
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.label).toBe("Escalar");
+    expect((store.doc.layers[0]!.children[0] as typeof rect).width).toBe(200);
+    expect(input("An").value).toBe("200");
+    await type(input("X"), "1 in");
+    expect(store.execs.at(-1)).toEqual({
+      label: "Mover",
+      commands: [{ type: "updateNode", id: rect.id, patch: { transform: { x: 25.4, y: 5 } } }],
+    });
+    expect(input("X").value).toBe("25,4");
+    expect(input("Rot").parentElement!.querySelector(".unit")!.textContent).toBe("°");
+    expect(input("Opacidad").parentElement!.querySelector(".unit")!.textContent).toBe("%");
+  });
+
+  it("a letter that is no unit can't be typed in a measure field; pasting keeps only what fits", () => {
+    const rect = createRect({ width: 20, height: 10 });
+    setup(docWith([rect]), [rect.id]);
+    const width = input("An");
+    fireEvent.focus(width);
+    expect(typeIn(width, "a")).toBe(false);
+    expect(typeIn(width, "c")).toBe(true);
+    fireEvent.change(width, { target: { value: "20a" } });
+    expect(width.value).toBe("20");
+    fireEvent.change(width, { target: { value: "abc 3 kg" } });
+    expect(width.value).toBe("c 3 g");
+  });
+
+  it("arrow keys step the field by 1 mm (Shift: 10), one exec per press", async () => {
+    const rect = createRect({ width: 20, height: 10, transform: at(5, 5) });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    fireEvent.focus(input("X"));
+    fireEvent.keyDown(input("X"), { key: "ArrowUp" });
+    await settle();
+    fireEvent.keyDown(input("X"), { key: "ArrowDown", shiftKey: true });
+    await settle();
+    expect(store.execs.map((e) => e.commands)).toEqual([
+      [{ type: "updateNode", id: rect.id, patch: { transform: { x: 6, y: 5 } } }],
+      [{ type: "updateNode", id: rect.id, patch: { transform: { x: -4, y: 5 } } }],
+    ]);
+    expect(input("X").value).toBe("-4");
+    // A size never steps below 0.
+    fireEvent.keyDown(input("Al"), { key: "ArrowDown", shiftKey: true });
+    await settle();
+    fireEvent.keyDown(input("Al"), { key: "ArrowDown" });
+    await settle();
+    expect(store.execs).toHaveLength(3);
+    expect((store.doc.layers[0]!.children[0] as typeof rect).height).toBe(0);
+  });
+
+  it("CMYK fields: only digits and a separator can be typed; 120 reverts and sends nothing", async () => {
+    const rect = createRect({ width: 20, height: 10 }, "cmyk");
+    const { store } = setup(docWith([rect], "cmyk"), [rect.id]);
+    const fill = group("Relleno");
+    const m = input("M", fill);
+    expect(m.parentElement!.querySelector(".prefix")!.textContent).toBe("M");
+    fireEvent.focus(m);
+    for (const ch of ["a", "b", "c", "-", "%", " "]) expect(typeIn(m, ch)).toBe(false);
+    expect(typeIn(m, "8")).toBe(true);
+    expect(m.value).toBe("0");
+    fireEvent.change(m, { target: { value: "M 8,5%" } });
+    expect(m.value).toBe("8,5");
+    fireEvent.change(m, { target: { value: "120" } });
+    fireEvent.keyDown(m, { key: "Enter" });
+    await settle();
+    expect(store.execs).toEqual([]);
+    expect(m.value).toBe("0");
+    expect(m.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("hex field: #f00 becomes #ff0000; letters beyond f can't be typed", async () => {
+    const rect = createRect({ width: 20, height: 10 });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    const hex = input("Hexadecimal", group("Relleno"));
+    fireEvent.focus(hex);
+    expect(typeIn(hex, "z")).toBe(false);
+    expect(typeIn(hex, "F")).toBe(true);
+    fireEvent.change(hex, { target: { value: "#zzf00" } });
+    expect(hex.value).toBe("#f00");
+    await type(hex, "#f00");
+    expect(store.execs.at(-1)!.commands).toEqual([
+      { type: "updateNode", id: rect.id, patch: { style: { fill: { space: "rgb", r: 255, g: 0, b: 0, a: 1 } } } },
+    ]);
+    expect(input("Hexadecimal", group("Relleno")).value).toBe("#ff0000");
   });
 
   it("a commit skips objects that became locked meanwhile", async () => {

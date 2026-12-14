@@ -17,7 +17,7 @@ import type { Selection } from "../edit/selection";
 import type { MeasureText } from "../tools/types";
 import { frameSize } from "../view/handles";
 import { Field } from "./Field";
-import { formatDeg, formatMm, parseDeg, parseMm } from "./fields";
+import { angle, length, size, type NumberKind } from "./fields";
 
 type Props = { selection: Selection; measure: { current: MeasureText } };
 
@@ -38,7 +38,7 @@ function what(node: SceneNode): string {
 }
 
 type Sel = NonNullable<ReturnType<typeof selectionBox>>;
-type Geometry = { label: string; width: number; parse(text: string): number | null; show(n: number): string;
+type Geometry = { label: string; width: number; kind: NumberKind;
   get(sel: Sel): number; edit(doc: VectorDocument, ids: string[], sel: Sel, n: number, measure: MeasureText): Command[];
   exec: string };
 
@@ -66,13 +66,13 @@ function resize(axis: "x" | "y") {
 }
 
 const GEOMETRY: Geometry[] = [
-  { label: "X", width: 70, parse: parseMm, show: formatMm, exec: "Mover", get: (s) => origin(s).x,
+  { label: "X", width: 70, kind: length, exec: "Mover", get: (s) => origin(s).x,
     edit: (doc, ids, sel, n) => (Math.abs(n - origin(sel).x) < EPS ? [] : moveCommands(doc, ids, n - origin(sel).x, 0)) },
-  { label: "Y", width: 70, parse: parseMm, show: formatMm, exec: "Mover", get: (s) => origin(s).y,
+  { label: "Y", width: 70, kind: length, exec: "Mover", get: (s) => origin(s).y,
     edit: (doc, ids, sel, n) => (Math.abs(n - origin(sel).y) < EPS ? [] : moveCommands(doc, ids, 0, n - origin(sel).y)) },
-  { label: "An", width: 70, parse: parseMm, show: formatMm, exec: "Escalar", get: (s) => frameSize(s).width, edit: resize("x") },
-  { label: "Al", width: 70, parse: parseMm, show: formatMm, exec: "Escalar", get: (s) => frameSize(s).height, edit: resize("y") },
-  { label: "Rot", width: 54, parse: parseDeg, show: formatDeg, exec: "Rotar", get: (s) => s.rotation,
+  { label: "An", width: 70, kind: size, exec: "Escalar", get: (s) => frameSize(s).width, edit: resize("x") },
+  { label: "Al", width: 70, kind: size, exec: "Escalar", get: (s) => frameSize(s).height, edit: resize("y") },
+  { label: "Rot", width: 54, kind: angle, exec: "Rotar", get: (s) => s.rotation,
     edit: (doc, ids, sel, n) => (Math.abs(n - sel.rotation) < EPS ? [] : rotateCommands(doc, ids, at(sel, 0.5, 0.5), n - sel.rotation)) },
 ];
 
@@ -89,7 +89,7 @@ export function ContextBar({ selection, measure }: Props) {
   const only = doc !== null && ids.length === 1 ? findNode(doc, ids[0]!)?.node : undefined;
 
   const commit = (g: Geometry, text: string): boolean => {
-    const n = g.parse(text);
+    const n = g.kind.parse(text);
     if (n === null) return false;
     const chosen = [...ids];
     void execEdit(
@@ -112,7 +112,7 @@ export function ContextBar({ selection, measure }: Props) {
           // Keyed by the selection too: a draft typed for one selection never commits to another.
           <label key={`${g.label}:${ids.join(" ")}`}>
             {g.label}{" "}
-            <Field label={g.label} style={{ width: g.width }} value={g.show(g.get(sel))} onCommit={(t) => commit(g, t)} />
+            <Field label={g.label} number={g.kind} style={{ width: g.width }} value={g.kind.format(g.get(sel))} onCommit={(t) => commit(g, t)} />
           </label>
         ))}
       <span style={{ flex: 1 }} />

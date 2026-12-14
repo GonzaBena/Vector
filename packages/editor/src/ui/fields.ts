@@ -1,10 +1,10 @@
 /**
- * Parsing and formatting of the panels' fields. Pure: no DOM. Parsers return null for anything
- * that is not a plain decimal (comma or point) in range; the field then keeps its old value.
+ * Parsing and formatting of the panels' fields. Pure: no DOM. A field shows only the number (es-AR,
+ * decimal comma); its unit is a label outside. Parsers return null for anything that is not one
+ * plain decimal (comma or point) in range, with an optional unit; the field then keeps its old value.
  */
-import { degrees, mm2 } from "../view/format";
 
-/** Largest magnitude a length or angle field takes. */
+/** Largest magnitude a length (mm) or angle field takes. */
 const LIMIT = 10000;
 
 const DECIMAL = /^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/;
@@ -18,17 +18,45 @@ function number(text: string, suffix: RegExp | null): number | null {
   return Number.isFinite(n) && Math.abs(n) <= LIMIT ? n + 0 : null;
 }
 
-/** `12,5`, `12.5`, `  7 mm` → mm. Null for empty, text, or |n| > 10000. */
-export const parseMm = (text: string): number | null => number(text, /\s*mm$/i);
+/** `n` with at most `decimals` decimals, no trailing zeros, decimal comma: `12,5`, `200`. */
+const plain = (n: number, decimals: number): string => {
+  const f = 10 ** decimals;
+  return String(Math.round(n * f) / f + 0).replace(".", ",");
+};
 
-/** `70,00 mm` */
-export const formatMm = (n: number): string => `${mm2(Math.round(n * 100) / 100 + 0)} mm`;
+/** mm per unit; the keys are lowercase. */
+const UNITS: Record<string, number> = {
+  mm: 1,
+  cm: 10,
+  m: 1000,
+  in: 25.4,
+  '"': 25.4,
+  pulg: 25.4,
+  pt: 25.4 / 72,
+  px: 25.4 / 96,
+};
+
+const LENGTH = /^\s*([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(mm|cm|m|in|"|pulg|pt|px)?\s*$/i;
+
+/**
+ * `200`, `12,5`, `20 cm`, `1in`, `1"`, `10 pt`, `96px` → mm. A bare number is mm. Null for empty,
+ * text, an unknown unit, two numbers, below `min` or beyond 10000 mm.
+ */
+export function parseLength(text: string, min = -LIMIT): number | null {
+  const m = LENGTH.exec(text);
+  if (!m) return null;
+  const n = Number(m[1]!.replace(",", ".")) * UNITS[(m[2] ?? "mm").toLowerCase()]!;
+  return Number.isFinite(n) && Math.abs(n) <= LIMIT && n >= min ? n + 0 : null;
+}
+
+/** `200`, `12,5`, `3,53` (mm, at most two decimals). */
+export const formatLength = (n: number): string => plain(n, 2);
 
 /** `12,5`, `-30 °` → degrees. */
 export const parseDeg = (text: string): number | null => number(text, /\s*°$/);
 
-/** `12,5°`, `90°` (at most one decimal, as the canvas labels). */
-export const formatDeg = (n: number): string => degrees(n);
+/** `12,5`, `90` (at most one decimal, as the canvas labels). */
+export const formatDeg = (n: number): string => plain(n, 1);
 
 /** `50`, `12,5 %` → a percent between 0 and 100. */
 export function parsePercent(text: string): number | null {
@@ -36,18 +64,17 @@ export function parsePercent(text: string): number | null {
   return n !== null && n >= 0 && n <= 100 ? n : null;
 }
 
-/** `100%` (whole percent) */
-export const formatPercent = (n: number): string => `${Math.round(n) + 0}%`;
+/** `100` (whole percent) */
+export const formatPercent = (n: number): string => plain(n, 0);
 
-/** A color channel field (`M 80` or just `80`): a percent, its letter optional. */
-export function parseChannel(text: string, letter: string): number | null {
+/** A color channel field: a plain number from 0 to 100, no sign, no letter. */
+export function parseChannel(text: string): number | null {
   const t = text.trim();
-  return parsePercent(t.slice(0, 1).toUpperCase() === letter ? t.slice(1) : t);
+  return /[+\-%]/.test(t) ? null : parsePercent(t);
 }
 
-/** `M 80`, `C 12,5` */
-export const formatChannel = (letter: string, n: number): string =>
-  `${letter} ${String(Math.round(n * 10) / 10 + 0).replace(".", ",")}`;
+/** `80`, `12,5` */
+export const formatChannel = (n: number): string => plain(n, 1);
 
 /** `#ff8000`, `FF8000` or `#f80` → its channels; null otherwise. */
 export function parseHex(text: string): { r: number; g: number; b: number } | null {
@@ -63,3 +90,74 @@ export function formatHex(c: { r: number; g: number; b: number }): string {
   const h = (v: number) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, "0");
   return `#${h(c.r)}${h(c.g)}${h(c.b)}`;
 }
+
+/** What may be typed in the hex field. */
+export const HEX_CHARS = /[0-9a-f#]/i;
+
+/** `text` with only the characters `allowed` accepts (one character at a time). */
+export const keepAllowed = (text: string, allowed: RegExp): string =>
+  [...text].filter((c) => allowed.test(c)).join("");
+
+/**
+ * A numeric field: what may be typed, how it parses and shows, its unit (a label outside the
+ * field) and its range, which the arrow keys' steps stay within.
+ */
+export type NumberKind = {
+  /** One character that may be typed. */
+  allowed: RegExp;
+  parse(text: string): number | null;
+  format(n: number): string;
+  unit?: string;
+  min: number;
+  max: number;
+};
+
+/** Digits, separators, space, and the letters and quote of the units. */
+const LENGTH_CHARS = /[0-9., "mcinpulgtx]/i;
+
+/** A position (X, Y): may be negative. */
+export const length: NumberKind = {
+  allowed: /[-0-9., "mcinpulgtx]/i,
+  parse: (t) => parseLength(t),
+  format: formatLength,
+  unit: "mm",
+  min: -LIMIT,
+  max: LIMIT,
+};
+
+/** A size (width, height, radius, stroke width): no sign. */
+export const size: NumberKind = {
+  allowed: LENGTH_CHARS,
+  parse: (t) => parseLength(t, 0),
+  format: formatLength,
+  unit: "mm",
+  min: 0,
+  max: LIMIT,
+};
+
+export const angle: NumberKind = {
+  allowed: /[-0-9., °]/,
+  parse: parseDeg,
+  format: formatDeg,
+  unit: "°",
+  min: -LIMIT,
+  max: LIMIT,
+};
+
+export const percent: NumberKind = {
+  allowed: /[0-9., %]/,
+  parse: parsePercent,
+  format: formatPercent,
+  unit: "%",
+  min: 0,
+  max: 100,
+};
+
+/** A C, M, Y or K channel (its letter is a label outside the field). */
+export const channel: NumberKind = {
+  allowed: /[0-9.,]/,
+  parse: parseChannel,
+  format: formatChannel,
+  min: 0,
+  max: 100,
+};

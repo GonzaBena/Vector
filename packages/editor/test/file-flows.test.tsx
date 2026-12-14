@@ -226,8 +226,10 @@ describe("new dialog", () => {
     key({ key: "n", code: "KeyN", ctrlKey: true });
     const d = await dialog("Nuevo documento");
     await within(d).findByText("cajas");
-    expect((within(d).getByLabelText("Ancho") as HTMLInputElement).value).toBe("297 mm");
-    expect((within(d).getByLabelText("Alto") as HTMLInputElement).value).toBe("210 mm");
+    const ancho = within(d).getByLabelText("Ancho") as HTMLInputElement;
+    expect(ancho.value).toBe("297");
+    expect(ancho.parentElement!.querySelector(".unit")!.textContent).toBe("mm");
+    expect((within(d).getByLabelText("Alto") as HTMLInputElement).value).toBe("210");
     expect(within(d).getByRole("button", { name: "CMYK" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "caja-08" } });
     fireEvent.change(within(d).getByLabelText("Alto"), { target: { value: "100,5" } });
@@ -236,6 +238,24 @@ describe("new dialog", () => {
     await waitFor(() =>
       expect(create).toHaveBeenCalledWith({ path: `${HOME}/caja-08.vct`, name: "caja-08", width: 297, height: 100.5, colorMode: "rgb" }),
     );
+  });
+
+  it("sizes take units and show the number in mm on leaving the field; other letters can't be typed", async () => {
+    const { store } = await setup();
+    const create = vi.spyOn(store, "create").mockResolvedValue();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    await within(d).findByText("cajas");
+    const ancho = within(d).getByLabelText("Ancho") as HTMLInputElement;
+    fireEvent.change(ancho, { target: { value: "-20 cm" } });
+    expect(ancho.value).toBe("20 cm");
+    fireEvent.blur(ancho);
+    expect(ancho.value).toBe("200");
+    fireEvent.change(ancho, { target: { value: "20a" } });
+    expect(ancho.value).toBe("20");
+    fireEvent.change(ancho, { target: { value: "1 in" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Crear" }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ width: 25.4, height: 210 })));
   });
 
   it("a name that exists in the folder disables Crear", async () => {

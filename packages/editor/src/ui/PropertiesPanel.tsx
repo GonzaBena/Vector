@@ -19,7 +19,7 @@ import type { Selection } from "../edit/selection";
 import { mmShort } from "../view/format";
 import { ColorField, common, type ColorUpdate } from "./ColorField";
 import { Field } from "./Field";
-import { formatMm, formatPercent, parseMm, parsePercent } from "./fields";
+import { percent as percentField, size } from "./fields";
 
 type Props = { selection: Selection };
 
@@ -130,7 +130,7 @@ function strokePatch(change: (s: Stroke) => Stroke | null): PatchFor {
 function RadiusGroup({ rects, edit }: { rects: RectNode[]; edit: Edits }) {
   const [linked, setLinked] = useState(() => rects.every((r) => r.radius.every((v) => v === r.radius[0])));
   const commit = (corner: number, text: string): boolean => {
-    const n = parseMm(text);
+    const n = size.parse(text);
     if (n === null) return false;
     void edit.apply("Radio", (node) => {
       if (node.type !== "rect") return null;
@@ -147,7 +147,7 @@ function RadiusGroup({ rects, edit }: { rects: RectNode[]; edit: Edits }) {
       <div className="radii">
         {RADIUS_LABELS.map((label, i) => {
           const v = common(rects.map((r) => r.radius[i]!));
-          return <Field key={label} label={label} value={v === undefined ? null : mmShort(v)} onCommit={(t) => commit(i, t)} />;
+          return <Field key={label} label={label} number={size} value={v === undefined ? null : size.format(v)} onCommit={(t) => commit(i, t)} />;
         })}
         <button type="button" className="btn" aria-label="Vincular las cuatro" title="Vincular las cuatro"
           aria-pressed={linked} onClick={() => setLinked(!linked)}>
@@ -203,9 +203,10 @@ function StrokeGroup({ mode, nodes, edit }: { mode: ColorMode; nodes: SceneNode[
       <div className="stroke-row">
         <Field
           label="Grosor"
-          value={width === "" || width === null ? width : formatMm(width)}
+          number={size}
+          value={width === "" || width === null ? width : size.format(width)}
           onCommit={(text) => {
-            const n = parseMm(text);
+            const n = size.parse(text);
             if (n === null) return false;
             void edit.apply("Trazo", strokePatch((s) => ({ ...s, width: Math.max(0, n) })));
             return true;
@@ -268,10 +269,11 @@ function OpacityRow({ nodes, edit }: { nodes: SceneNode[]; edit: Edits }) {
       />
       <Field
         label="Opacidad"
-        style={{ width: 56 }}
-        value={drag !== null ? formatPercent(drag) : shared === undefined ? null : formatPercent(shared * 100)}
+        number={percentField}
+        style={{ width: 56, flex: "none" }}
+        value={drag !== null ? percentField.format(drag) : shared === undefined ? null : percentField.format(shared * 100)}
         onCommit={(text) => {
-          const n = parsePercent(text);
+          const n = percentField.parse(text);
           if (n === null) return false;
           void edit.apply("Opacidad", set(n));
           return true;

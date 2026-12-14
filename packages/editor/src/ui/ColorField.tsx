@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { convertColor, toCssColor, type Color, type ColorMode } from "@vector/core";
 import { Field } from "./Field";
-import { formatChannel, formatHex, parseChannel, parseHex } from "./fields";
+import { channel, formatHex, HEX_CHARS, parseHex } from "./fields";
 
 /** Turns an object's current color (null: none) into its new one. */
 export type ColorUpdate = (current: Color | null) => Color | null;
@@ -47,6 +47,8 @@ export function ColorField({ mode, colors, noneLabel, onChange, onPreview }: Pro
   const swatch = shared((c) => toCssColor(c));
   const background = allNone ? NONE_BG : swatch === null ? MIXED_BG : swatch;
 
+  const picked = set[0] ? hex(set[0]) : "#000000";
+
   return (
     <div className="color-row">
       <span className="chip" style={{ background }} />
@@ -62,9 +64,11 @@ export function ColorField({ mode, colors, noneLabel, onChange, onPreview }: Pro
               <Field
                 key={ch}
                 label={letter}
-                value={shared((c) => formatChannel(letter, (convertColor(c, "cmyk") as Record<typeof ch, number>)[ch]))}
+                prefix={letter}
+                number={channel}
+                value={shared((c) => channel.format((convertColor(c, "cmyk") as Record<typeof ch, number>)[ch]))}
                 onCommit={(text) => {
-                  const v = parseChannel(text, letter);
+                  const v = channel.parse(text);
                   if (v === null) return false;
                   onChange((c) => {
                     const base = c === null ? { space: "cmyk" as const, c: 0, m: 0, y: 0, k: 0, a: 1 } : convertColor(c, "cmyk");
@@ -80,6 +84,7 @@ export function ColorField({ mode, colors, noneLabel, onChange, onPreview }: Pro
         <>
           <Field
             label="Hexadecimal"
+            allowed={HEX_CHARS}
             value={shared(hex)}
             style={{ flex: 1 }}
             onCommit={(text) => {
@@ -89,7 +94,7 @@ export function ColorField({ mode, colors, noneLabel, onChange, onPreview }: Pro
               return true;
             }}
           />
-          <Picker value={set[0] ? hex(set[0]) : "#000000"} onChange={onChange} onPreview={onPreview} />
+          <Picker value={picked} onChange={onChange} onPreview={onPreview} />
         </>
       )}
     </div>
@@ -100,7 +105,7 @@ export function ColorField({ mode, colors, noneLabel, onChange, onPreview }: Pro
 function Picker({ value, onChange, onPreview }: { value: string } & Pick<Props, "onChange" | "onPreview">) {
   const ref = useRef<HTMLInputElement>(null);
   const [picking, setPicking] = useState<string | null>(null);
-  const toRgb = (text: string): ColorUpdate | null => {
+  const toColor = (text: string): ColorUpdate | null => {
     const rgb = parseHex(text);
     return rgb && ((c) => ({ space: "rgb", ...rgb, a: c?.a ?? 1 }));
   };
@@ -108,7 +113,7 @@ function Picker({ value, onChange, onPreview }: { value: string } & Pick<Props, 
   const commit = useRef<(text: string) => void>(() => {});
   commit.current = (text) => {
     setPicking(null);
-    const update = toRgb(text);
+    const update = toColor(text);
     if (update) onChange(update);
   };
   useEffect(() => {
@@ -126,7 +131,7 @@ function Picker({ value, onChange, onPreview }: { value: string } & Pick<Props, 
       value={picking ?? value}
       onChange={(e) => {
         setPicking(e.target.value);
-        onPreview(toRgb(e.target.value));
+        onPreview(toColor(e.target.value));
       }}
       onBlur={() => {
         // Cancelled (no `change` came): drop the preview and show the document's color again.

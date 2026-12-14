@@ -123,6 +123,37 @@ a:hover {
   outline-offset: -1px;
 }
 
+/* A field's unit (mm, °, %) after its number and a CMYK channel's letter before it: small, grey,
+   inside the field's box but not part of its text. */
+.affix {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.affix > .unit,
+.affix > .prefix {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  font-size: 10px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+.affix > .unit {
+  right: 6px;
+}
+.affix > .prefix {
+  left: 6px;
+}
+.affix[data-unit] > .vin {
+  padding-right: calc(var(--unit-w) + 9px);
+}
+.affix[data-prefix] > .vin {
+  padding-left: calc(var(--prefix-w) + 9px);
+}
+
 .btn {
   height: 28px;
   padding: 0 10px;

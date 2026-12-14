@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ColorMode } from "@vector/core";
 import { baseName, joinPath, stem, tildePath, vctName, type FileFlows } from "../../actions/file";
 import type { DirEntry } from "../../net/api";
-import { parseMm } from "../fields";
+import { Affix, filtered, useRefuse } from "../Field";
+import { size } from "../fields";
 import { Dialog } from "./Dialog";
 import { FolderBrowser, useFolder } from "./FolderBrowser";
 
@@ -15,8 +16,8 @@ const BAD_NAME = /[/\0]/;
 export function NewDialog({ flows }: { flows: FileFlows }) {
   const folder = useFolder(flows);
   const [name, setName] = useState("sin-titulo");
-  const [width, setWidth] = useState("297 mm");
-  const [height, setHeight] = useState("210 mm");
+  const [width, setWidth] = useState("297");
+  const [height, setHeight] = useState("210");
   const [mode, setMode] = useState<ColorMode>("cmyk");
   const [useTemplate, setUseTemplate] = useState(false);
   const [template, setTemplate] = useState<string | null>(null);
@@ -29,8 +30,8 @@ export function NewDialog({ flows }: { flows: FileFlows }) {
   const nameText = stem(name.trim());
   const exists = folder.listing?.entries.some((e) => e.name === fileName) ?? false;
   const nameOk = nameText !== "" && !BAD_NAME.test(nameText) && nameText !== "." && nameText !== ".." && !exists;
-  const w = parseMm(width);
-  const h = parseMm(height);
+  const w = size.parse(width);
+  const h = size.parse(height);
   const sizeOk = (n: number | null) => n !== null && n > 0;
   const templateOk = !useTemplate || template !== null;
   const ok = dir !== undefined && nameOk && templateOk && (useTemplate || (sizeOk(w) && sizeOk(h)));
@@ -86,14 +87,8 @@ export function NewDialog({ flows }: { flows: FileFlows }) {
       </label>
       {exists && <div className="field-error">Ya existe un archivo con ese nombre en esta carpeta</div>}
       <div className="row2">
-        <label className="lbl">
-          Ancho
-          <input className="vin" value={width} disabled={useTemplate} aria-invalid={!useTemplate && !sizeOk(w)} onChange={(e) => setWidth(e.target.value)} />
-        </label>
-        <label className="lbl">
-          Alto
-          <input className="vin" value={height} disabled={useTemplate} aria-invalid={!useTemplate && !sizeOk(h)} onChange={(e) => setHeight(e.target.value)} />
-        </label>
+        <SizeInput label="Ancho" text={width} setText={setWidth} disabled={useTemplate} ok={useTemplate || sizeOk(w)} />
+        <SizeInput label="Alto" text={height} setText={setHeight} disabled={useTemplate} ok={useTemplate || sizeOk(h)} />
       </div>
       <div className="lbl" role="group" aria-label="Modo de color">
         Modo de color
@@ -136,6 +131,41 @@ export function NewDialog({ flows }: { flows: FileFlows }) {
         )}
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * A page size in mm: only what can form a size can be typed (a unit too: `20 cm`); leaving the
+ * field shows the number in mm.
+ */
+function SizeInput({ label, text, setText, disabled, ok }: {
+  label: string;
+  text: string;
+  setText(text: string): void;
+  disabled: boolean;
+  ok: boolean;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useRefuse(ref, size.allowed);
+  return (
+    <label className="lbl">
+      {label}
+      <Affix unit={size.unit}>
+        <input
+          ref={ref}
+          className="vin"
+          aria-label={label}
+          value={text}
+          disabled={disabled}
+          aria-invalid={!ok}
+          onChange={(e) => setText(filtered(e.currentTarget, size.allowed))}
+          onBlur={() => {
+            const n = size.parse(text);
+            if (n !== null) setText(size.format(n));
+          }}
+        />
+      </Affix>
+    </label>
   );
 }
 
