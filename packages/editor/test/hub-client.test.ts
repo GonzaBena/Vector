@@ -143,7 +143,7 @@ describe("HubClient", () => {
       subscribes = () => this.sent.filter((m) => m.type === "subscribe").map((m) => m.path);
     }
     vi.stubGlobal("WebSocket", FakeSocket);
-    onCleanup(() => vi.unstubAllGlobals());
+    onCleanup(() => void vi.unstubAllGlobals());
     const hub = client("ws://fake", { minDelayMs: 1, maxDelayMs: 1 });
     const a = "/docs/a.vct";
     const b = "/docs/b.vct";
