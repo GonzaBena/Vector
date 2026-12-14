@@ -147,13 +147,19 @@ export class Workspace {
    */
   private async tracked<T>(entry: Entry, fn: () => Promise<T>): Promise<T> {
     const before = entry.session.document;
+    const changed = () =>
+      entry.session.document !== before && entry.session.dirty && this.sessions.get(entry.path) === entry;
+    let result: T;
     try {
-      return await fn();
-    } finally {
-      if (entry.session.document !== before && entry.session.dirty && this.sessions.get(entry.path) === entry) {
-        await this.autosave(entry);
-      }
+      result = await fn();
+    } catch (e) {
+      if (changed()) await this.autosave(entry);
+      throw e;
     }
+    const warning = changed() ? await this.autosave(entry) : undefined;
+    // A failed autosave does not fail the edit, but the caller must know the edit is not on disk.
+    if (warning !== undefined && typeof result === "object" && result !== null) return { ...result, warning };
+    return result;
   }
 
   // ---------- open ----------
@@ -378,16 +384,21 @@ export class Workspace {
     }
   }
 
-  private async autosave(entry: Entry): Promise<void> {
+  /** Writes `<path>.autosave`. Returns the warning for the operation's result if it failed. */
+  private async autosave(entry: Entry): Promise<string | undefined> {
+    const auto = autosavePath(entry.path);
     try {
-      const auto = autosavePath(entry.path);
       await writeAtomic(this.fs, auto, writeVct(entry.session.file), uniqueTmp(auto));
+      return undefined;
     } catch (e) {
-      if (this.warned.has(entry.path)) return;
-      this.warned.add(entry.path);
-      const message = `vector: autosave of ${entry.path} failed: ${e instanceof Error ? e.message : String(e)}`;
-      if (this.deps.log) this.deps.log(message);
-      else process.stderr.write(`${message}\n`);
+      const detail = `${auto}: ${e instanceof Error ? e.message : String(e)}`;
+      if (!this.warned.has(entry.path)) {
+        this.warned.add(entry.path);
+        const message = `vector: autosave of ${entry.path} failed: ${detail}`;
+        if (this.deps.log) this.deps.log(message);
+        else process.stderr.write(`${message}\n`);
+      }
+      return `No se pudo escribir el autosave: ${detail}`;
     }
   }
 

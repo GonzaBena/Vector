@@ -176,6 +176,13 @@ describe("autosave", () => {
     expect(auto.document.layers[0]!.children).toHaveLength(0);
   });
 
+  it("a successful autosave adds no warning", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    expect(await w.handle({ op: "createNode", path: p, node: { type: "rect" } })).not.toHaveProperty("warning");
+  });
+
   it("read operations do not write an autosave", async () => {
     const p = join(await tmp(), "a.vct");
     const w = workspace();
@@ -199,7 +206,11 @@ describe("autosave", () => {
     await w.handle(createOp(p));
     const r = await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
     expect(r.ids).toHaveLength(1);
-    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    expect(r.warning).toMatch(/^No se pudo escribir el autosave: .*disk full/);
+    const r2 = await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    expect(r2.warning).toMatch(/^No se pudo escribir el autosave: /);
+    const read = await w.handle({ op: "summary", path: p });
+    expect(read).not.toHaveProperty("warning");
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain("disk full");
     expect((await readdir(dirname(p))).filter((n) => n.endsWith(".tmp"))).toEqual([]);

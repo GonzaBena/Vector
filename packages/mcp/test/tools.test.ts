@@ -147,6 +147,24 @@ describe("tools (local backend)", () => {
     expect((await call(client, "save_document", { path, saveAs: other, overwrite: true })).isError).toBe(false);
   });
 
+  it("an autosave that cannot be written shows up as a warning in the tool's text", async () => {
+    const dir = await tmp();
+    const path = join(dir, "w.vct");
+    const nodeFs = await import("node:fs/promises");
+    const fs = {
+      ...nodeFs,
+      writeFile: async (p: string, d: Uint8Array) => {
+        if (p.includes(".autosave")) throw new Error("disco lleno");
+        return nodeFs.writeFile(p, d);
+      },
+    };
+    const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts(), fs, log: () => undefined })));
+    await call(client, "create_document", { path, name: "W", width: 10, height: 10, colorMode: "rgb" });
+    const r = await call(client, "create_node", { path, node: rect });
+    expect(r.isError).toBe(false);
+    expect(json(r).warning).toBe(`No se pudo escribir el autosave: ${path}.autosave: disco lleno`);
+  });
+
   it("export pdf writes the file", async () => {
     const { dir, path, client } = await setup();
     const outPath = join(dir, "out.pdf");

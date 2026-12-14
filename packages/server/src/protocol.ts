@@ -253,12 +253,17 @@ function throwError(code: VectorErrorCode, detail: string): never {
 
 // ---------- results ----------
 
-export type EditResult = { ids?: string[]; summary: DocumentSummary };
+/**
+ * `warning` is set when the operation changed the document but its autosave could not be written
+ * (the change is in memory only until the next successful save or autosave).
+ */
+export type Warned = { warning?: string };
+export type EditResult = { ids?: string[]; summary: DocumentSummary } & Warned;
 export type SummaryResult = { summary: DocumentSummary };
 export type GetNodeResult = { node: SceneNode; bounds: Box | null; resolved?: { text?: string } };
 export type RenderPreviewResult = { png: string; width: number; height: number; dpi: number };
 /** `dpi` is reported for png exports. */
-export type ExportResult = { outPath: string; bytes: number; dpi?: number };
+export type ExportResult = { outPath: string; bytes: number; dpi?: number } & Warned;
 export type OpenResult = { summary: DocumentSummary; recoveredAvailable: boolean };
 export type SaveResult = { path: string; bytes: number };
 export type CloseResult = { path: string };
