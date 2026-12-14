@@ -3,7 +3,7 @@ import type { Segment, Subpath } from "../geometry/shapes";
 import type { TextNode } from "../model/types";
 import type { FontLibrary } from "./fonts";
 
-export type TextLine = { text: string; x: number; baseline: number; width: number };
+export type TextLine = { text: string; start: number; x: number; baseline: number; width: number };
 export type TextLayout = { lines: TextLine[]; fontSize: number; overflow: boolean; bounds: Box; outline: Subpath[] };
 
 const MM_PER_PT = 25.4 / 72;
@@ -16,29 +16,39 @@ function measure(font: Font, text: string, sizeMm: number): number {
   return t === "" ? 0 : font.getAdvanceWidth(t, sizeMm);
 }
 
-function breakLines(font: Font, content: string, sizeMm: number, wrapWidth: number | null): string[] {
-  const out: string[] = [];
+type RawLine = { text: string; start: number };
+
+function breakLines(font: Font, content: string, sizeMm: number, wrapWidth: number | null): RawLine[] {
+  const out: RawLine[] = [];
+  let paraStart = 0;
   for (const para of content.split("\n")) {
     if (wrapWidth === null || para === "") {
-      out.push(para);
-      continue;
-    }
-    let cur = "";
-    let have = false;
-    for (const word of para.split(" ")) {
-      if (!have) {
-        cur = word;
-        have = true;
-        continue;
+      out.push({ text: para, start: paraStart });
+    } else {
+      let cur = "";
+      let curStart = paraStart;
+      let have = false;
+      let pos = paraStart;
+      for (const word of para.split(" ")) {
+        const wordStart = pos;
+        pos += word.length + 1;
+        if (!have) {
+          cur = word;
+          curStart = wordStart;
+          have = true;
+          continue;
+        }
+        const cand = cur + " " + word;
+        if (measure(font, cand, sizeMm) <= wrapWidth + EPS) cur = cand;
+        else {
+          out.push({ text: cur, start: curStart });
+          cur = word;
+          curStart = wordStart;
+        }
       }
-      const cand = cur + " " + word;
-      if (measure(font, cand, sizeMm) <= wrapWidth + EPS) cur = cand;
-      else {
-        out.push(cur);
-        cur = word;
-      }
+      out.push({ text: cur, start: curStart });
     }
-    out.push(cur);
+    paraStart += para.length + 1;
   }
   return out;
 }
@@ -49,12 +59,12 @@ function build(node: TextNode, font: Font, content: string, sizePt: number) {
   const box = node.mode === "box";
   const texts = breakLines(font, content, sizeMm, box ? node.width : null);
   const lines: TextLine[] = texts.map((raw, i) => {
-    const text = raw.replace(/ +$/, "");
+    const text = raw.text.replace(/ +$/, "");
     const width = measure(font, text, sizeMm);
     let x = 0;
     if (node.align === "center") x = box ? (node.width - width) / 2 : -width / 2;
     else if (node.align === "right") x = box ? node.width - width : -width;
-    return { text, x, baseline: font.ascender * scale + i * node.lineHeight * sizeMm, width };
+    return { text, start: raw.start, x, baseline: font.ascender * scale + i * node.lineHeight * sizeMm, width };
   });
   const height = (lines.length - 1) * node.lineHeight * sizeMm + (font.ascender - font.descender) * scale;
   const minX = Math.min(...lines.map((l) => l.x));
