@@ -1,0 +1,111 @@
+import { describe, it, expect } from "vitest";
+import { createDocument, createGroup, createRect } from "../src/model/factory";
+import type { GroupNode, SceneNode, VectorDocument } from "../src/model/types";
+import { applyCommand } from "../src/commands/apply";
+import type { Command } from "../src/commands/types";
+import { findNode } from "../src/model/tree";
+import { nodeBounds } from "../src/geometry/bounds";
+import { cloneWithNewIds, deleteCommands, duplicateCommands, orderCommands } from "../src/edit/structure";
+
+const tr = (o: Partial<{ x: number; y: number; rotation: number }>) => ({ x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, ...o });
+
+function docWith(...nodes: SceneNode[]): VectorDocument {
+  const doc = createDocument();
+  doc.layers[0]!.children = nodes;
+  return doc;
+}
+const run = (doc: VectorDocument, commands: Command[]) => applyCommand(doc, { type: "batch", commands }).doc;
+const ids = (doc: VectorDocument) => doc.layers[0]!.children.map((n) => n.id);
+
+function allIds(n: SceneNode): string[] {
+  return n.type === "group" ? [n.id, ...n.children.flatMap(allIds)] : [n.id];
+}
+
+describe("cloneWithNewIds", () => {
+  it("gives new ids at every depth and keeps the rest", () => {
+    const g = createGroup([createRect(), createGroup([createRect()])]);
+    const c = cloneWithNewIds(g);
+    const before = allIds(g);
+    const after = allIds(c);
+    expect(after).toHaveLength(before.length);
+    for (const id of after) expect(before).not.toContain(id);
+    expect(new Set(after).size).toBe(after.length);
+    expect({ ...c, id: g.id, children: [] }).toEqual({ ...g, children: [] });
+  });
+});
+
+describe("duplicateCommands", () => {
+  it("duplicates a group above the original, +5/+5 mm, with fresh ids", () => {
+    const g = createGroup([createRect(), createRect({ transform: tr({ x: 20 }) })], { transform: tr({ x: 10, y: 10 }) });
+    const other = createRect();
+    const doc = docWith(g, other);
+    const { commands, newIds } = duplicateCommands(doc, [g.id]);
+    const out = run(doc, commands); // would throw DUPLICATE_ID / INVALID_VALUE
+    expect(newIds).toHaveLength(1);
+    expect(ids(out)).toEqual([g.id, newIds[0], other.id]);
+    const copy = findNode(out, newIds[0]!)!.node as GroupNode;
+    for (const id of allIds(copy)) expect(allIds(g)).not.toContain(id);
+    const a = nodeBounds(doc, g.id)!;
+    const b = nodeBounds(out, copy.id)!;
+    expect(b.x).toBeCloseTo(a.x + 5, 9);
+    expect(b.y).toBeCloseTo(a.y + 5, 9);
+  });
+  it("offset is in page space inside a rotated group", () => {
+    const r = createRect();
+    const g = createGroup([r], { transform: tr({ rotation: 90 }) });
+    const doc = docWith(g);
+    const { commands, newIds } = duplicateCommands(doc, [r.id]);
+    const out = run(doc, commands);
+    const a = nodeBounds(doc, r.id)!;
+    const b = nodeBounds(out, newIds[0]!)!;
+    expect(b.x).toBeCloseTo(a.x + 5, 9);
+    expect(b.y).toBeCloseTo(a.y + 5, 9);
+    expect((findNode(out, g.id)!.node as GroupNode).children.map((c) => c.id)).toEqual([r.id, newIds[0]]);
+  });
+  it("several siblings each land above their original", () => {
+    const a = createRect();
+    const b = createRect();
+    const c = createRect();
+    const doc = docWith(a, b, c);
+    const { commands, newIds } = duplicateCommands(doc, [a.id, c.id]);
+    expect(ids(run(doc, commands))).toEqual([a.id, newIds[0], b.id, c.id, newIds[1]]);
+  });
+});
+
+describe("deleteCommands", () => {
+  it("skips locked nodes", () => {
+    const locked = createRect({ locked: true });
+    const free = createRect();
+    const doc = docWith(locked, free);
+    const cmds = deleteCommands(doc, [locked.id, free.id]);
+    expect(cmds).toEqual([{ type: "deleteNode", id: free.id }]);
+    expect(ids(run(doc, cmds))).toEqual([locked.id]);
+  });
+});
+
+describe("orderCommands", () => {
+  const three = () => {
+    const [a, b, c] = [createRect(), createRect(), createRect()];
+    return { a, b, c, doc: docWith(a, b, c) };
+  };
+  it("front moves to the end", () => {
+    const { a, b, c, doc } = three();
+    expect(ids(run(doc, orderCommands(doc, [a.id], "front")))).toEqual([b.id, c.id, a.id]);
+  });
+  it("forward of the last does nothing", () => {
+    const { c, doc } = three();
+    expect(orderCommands(doc, [c.id], "forward")).toEqual([]);
+  });
+  it("forward / backward / back", () => {
+    const { a, b, c, doc } = three();
+    expect(ids(run(doc, orderCommands(doc, [a.id], "forward")))).toEqual([b.id, a.id, c.id]);
+    expect(ids(run(doc, orderCommands(doc, [c.id], "backward")))).toEqual([a.id, c.id, b.id]);
+    expect(ids(run(doc, orderCommands(doc, [c.id], "back")))).toEqual([c.id, a.id, b.id]);
+    expect(orderCommands(doc, [a.id], "back")).toEqual([]);
+  });
+  it("a selected block moves together", () => {
+    const { a, b, c, doc } = three();
+    expect(ids(run(doc, orderCommands(doc, [a.id, b.id], "forward")))).toEqual([c.id, a.id, b.id]);
+    expect(ids(run(doc, orderCommands(doc, [b.id, c.id], "back")))).toEqual([b.id, c.id, a.id]);
+  });
+});

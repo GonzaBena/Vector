@@ -1,0 +1,201 @@
+import { describe, it, expect } from "vitest";
+import { createDocument, createGroup, createLine, createPath, createRect } from "../src/model/factory";
+import type { LineNode, RectNode, SceneNode, VectorDocument } from "../src/model/types";
+import { applyCommand } from "../src/commands/apply";
+import type { Command } from "../src/commands/types";
+import { findNode } from "../src/model/tree";
+import { nodeBounds, nodeWorldMatrix, type Box } from "../src/geometry/bounds";
+import { applyToPoint, IDENTITY } from "../src/geometry/matrix";
+import { moveCommands, resizeCommands, rotateCommands, selectionBox } from "../src/edit/transform";
+
+const tr = (o: Partial<{ x: number; y: number; rotation: number; scaleX: number; scaleY: number }>) => ({
+  x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, ...o,
+});
+
+function docWith(...nodes: SceneNode[]): VectorDocument {
+  const doc = createDocument();
+  doc.layers[0]!.children = nodes;
+  return doc;
+}
+const run = (doc: VectorDocument, commands: Command[]) => applyCommand(doc, { type: "batch", commands }).doc;
+const node = <T extends SceneNode>(doc: VectorDocument, id: string) => findNode(doc, id)!.node as T;
+const bounds = (doc: VectorDocument, id: string) => nodeBounds(doc, id)!;
+
+function expectBox(b: Box, x: number, y: number, w: number, h: number) {
+  expect(b.x).toBeCloseTo(x, 9);
+  expect(b.y).toBeCloseTo(y, 9);
+  expect(b.width).toBeCloseTo(w, 9);
+  expect(b.height).toBeCloseTo(h, 9);
+}
+
+describe("selectionBox", () => {
+  it("one node: local box, rotation and world matrix", () => {
+    const r = createRect({ width: 20, height: 10, transform: tr({ x: 5, y: 7, rotation: 30 }) });
+    const doc = docWith(r);
+    const s = selectionBox(doc, [r.id])!;
+    expect(s.box).toEqual({ x: 0, y: 0, width: 20, height: 10 });
+    expect(s.rotation).toBeCloseTo(30, 9);
+    expect(s.matrix).toEqual(nodeWorldMatrix(doc, r.id));
+  });
+  it("several nodes: union of page bounds", () => {
+    const a = createRect();
+    const b = createRect({ transform: tr({ x: 20, y: 5 }) });
+    const s = selectionBox(docWith(a, b), [a.id, b.id])!;
+    expectBox(s.box, 0, 0, 30, 15);
+    expect(s.rotation).toBe(0);
+    expect(s.matrix).toEqual(IDENTITY);
+  });
+  it("nothing selected → null", () => {
+    expect(selectionBox(docWith(), [])).toBeNull();
+    expect(selectionBox(docWith(), ["missing"])).toBeNull();
+  });
+});
+
+describe("moveCommands", () => {
+  it("moves in page space through a translated and rotated group", () => {
+    const r = createRect({ transform: tr({ x: 3, y: 4 }) });
+    const g = createGroup([r], { transform: tr({ x: 50, y: 30, rotation: 90 }) });
+    const doc = docWith(g);
+    const before = bounds(doc, r.id);
+    const after = bounds(run(doc, moveCommands(doc, [r.id], 10, 0)), r.id);
+    expectBox(after, before.x + 10, before.y, before.width, before.height);
+  });
+  it("one updateNode of transform x/y per id", () => {
+    const r = createRect({ transform: tr({ x: 1, y: 2 }) });
+    const cmds = moveCommands(docWith(r), [r.id], 3, 4);
+    expect(cmds).toEqual([{ type: "updateNode", id: r.id, patch: { transform: { x: 4, y: 6 } } }]);
+  });
+});
+
+describe("resizeCommands, one node", () => {
+  const sq = () => createRect({ width: 10, height: 10 });
+
+  it("se handle resizes width/height", () => {
+    const r = sq();
+    const doc = docWith(r);
+    const out = run(doc, resizeCommands(doc, [r.id], "se", { x: 10, y: 10 }, { x: 20, y: 15 }, {}));
+    expect(node<RectNode>(out, r.id)).toMatchObject({ width: 20, height: 15, transform: { x: 0, y: 0 } });
+  });
+  it("keepRatio", () => {
+    const r = sq();
+    const doc = docWith(r);
+    const out = run(doc, resizeCommands(doc, [r.id], "se", { x: 10, y: 10 }, { x: 20, y: 15 }, { keepRatio: true }));
+    expect(node<RectNode>(out, r.id)).toMatchObject({ width: 20, height: 20 });
+    expectBox(bounds(out, r.id), 0, 0, 20, 20);
+  });
+  it("fromCenter keeps the center", () => {
+    const r = sq();
+    const doc = docWith(r);
+    const out = run(doc, resizeCommands(doc, [r.id], "se", { x: 10, y: 10 }, { x: 20, y: 15 }, { fromCenter: true }));
+    expect(node<RectNode>(out, r.id)).toMatchObject({ width: 30, height: 20 });
+    expectBox(bounds(out, r.id), -10, -5, 30, 20);
+  });
+  it("rotated rect: se handle keeps the nw corner fixed in page space", () => {
+    const r = createRect({ width: 20, height: 10, transform: tr({ x: 40, y: 25, rotation: 30 }) });
+    const doc = docWith(r);
+    const W = nodeWorldMatrix(doc, r.id);
+    const nw = applyToPoint(W, { x: 0, y: 0 });
+    const out = run(doc, resizeCommands(doc, [r.id], "se", applyToPoint(W, { x: 20, y: 10 }), { x: 70, y: 60 }, {}));
+    const p = applyToPoint(nodeWorldMatrix(out, r.id), { x: 0, y: 0 });
+    expect(Math.abs(p.x - nw.x)).toBeLessThan(1e-9);
+    expect(Math.abs(p.y - nw.y)).toBeLessThan(1e-9);
+    expect(node<RectNode>(out, r.id).transform.rotation).toBe(30);
+  });
+  it("rotated rect: nw handle keeps the se corner fixed in page space", () => {
+    const r = createRect({ width: 20, height: 10, transform: tr({ x: 40, y: 25, rotation: 30 }) });
+    const doc = docWith(r);
+    const W = nodeWorldMatrix(doc, r.id);
+    const se = applyToPoint(W, { x: 20, y: 10 });
+    const out = run(doc, resizeCommands(doc, [r.id], "nw", applyToPoint(W, { x: 0, y: 0 }), { x: 30, y: 20 }, {}));
+    const n = node<RectNode>(out, r.id);
+    const p = applyToPoint(nodeWorldMatrix(out, r.id), { x: n.width, y: n.height });
+    expect(Math.abs(p.x - se.x)).toBeLessThan(1e-9);
+    expect(Math.abs(p.y - se.y)).toBeLessThan(1e-9);
+  });
+  it("w handle dragged past the right edge → width 0", () => {
+    const r = sq();
+    const doc = docWith(r);
+    const out = run(doc, resizeCommands(doc, [r.id], "w", { x: 0, y: 5 }, { x: 25, y: 5 }, {}));
+    expect(node<RectNode>(out, r.id)).toMatchObject({ width: 0, height: 10, transform: { x: 10, y: 0 } });
+  });
+  it("line moves its points", () => {
+    const l = createLine();
+    const doc = docWith(l);
+    const out = run(doc, resizeCommands(doc, [l.id], "e", { x: 10, y: 0 }, { x: 20, y: 0 }, {}));
+    expect(node<LineNode>(out, l.id).points).toEqual([{ x: 0, y: 0 }, { x: 20, y: 0 }]);
+  });
+  it("group and path change scaleX/scaleY", () => {
+    const g = createGroup([createRect({ transform: tr({ x: 10, y: 10 }) })]);
+    const doc = docWith(g);
+    const out = run(doc, resizeCommands(doc, [g.id], "nw", { x: 10, y: 10 }, { x: 0, y: 0 }, {}));
+    expect(node(out, g.id).transform).toMatchObject({ scaleX: 2, scaleY: 2 });
+    expectBox(bounds(out, g.id), 0, 0, 20, 20);
+
+    const p = createPath({
+      subpaths: [{ closed: true, points: [
+        { x: 0, y: 0, in: null, out: null, kind: "corner" },
+        { x: 10, y: 0, in: null, out: null, kind: "corner" },
+        { x: 10, y: 5, in: null, out: null, kind: "corner" },
+      ] }],
+    });
+    const doc2 = docWith(p);
+    const out2 = run(doc2, resizeCommands(doc2, [p.id], "s", { x: 5, y: 5 }, { x: 5, y: 10 }, {}));
+    expect(node(out2, p.id).transform).toMatchObject({ scaleX: 1, scaleY: 2 });
+    expectBox(bounds(out2, p.id), 0, 0, 10, 10);
+  });
+});
+
+describe("resizeCommands, several nodes", () => {
+  it("doubling the common box from nw doubles sizes and distances", () => {
+    const a = createRect({ transform: tr({ x: 10, y: 10 }) });
+    const b = createRect({ transform: tr({ x: 30, y: 20 }) });
+    const doc = docWith(a, b);
+    // common box (10,10)-(40,30); drag nw to double it around the fixed se corner (40,30)
+    const out = run(doc, resizeCommands(doc, [a.id, b.id], "nw", { x: 10, y: 10 }, { x: -20, y: -10 }, {}));
+    const box = selectionBox(out, [a.id, b.id])!.box;
+    expectBox(box, -20, -10, 60, 40);
+    expectBox(bounds(out, a.id), -20, -10, 20, 20);
+    expectBox(bounds(out, b.id), 20, 10, 20, 20);
+  });
+  it("rotated members keep their rotation", () => {
+    const a = createRect();
+    const b = createRect({ transform: tr({ x: 30, y: 0, rotation: 45 }) });
+    const doc = docWith(a, b);
+    const s = selectionBox(doc, [a.id, b.id])!.box;
+    const out = run(doc, resizeCommands(doc, [a.id, b.id], "se",
+      { x: s.x + s.width, y: s.y + s.height }, { x: s.x + 2 * s.width, y: s.y + 2 * s.height }, {}));
+    expect(node(out, b.id).transform.rotation).toBe(45);
+    expectBox(bounds(out, b.id), 2 * bounds(doc, b.id).x - s.x, 2 * bounds(doc, b.id).y - s.y,
+      2 * bounds(doc, b.id).width, 2 * bounds(doc, b.id).height);
+  });
+});
+
+describe("rotateCommands", () => {
+  it("rotates around a center and normalizes the angle", () => {
+    const r = createRect();
+    const doc = docWith(r);
+    const once = run(doc, rotateCommands(doc, [r.id], { x: 5, y: 5 }, 90));
+    expectBox(bounds(once, r.id), 0, 0, 10, 10);
+    expect(node(once, r.id).transform.rotation).toBe(90);
+    const twice = run(once, rotateCommands(once, [r.id], { x: 5, y: 5 }, 270));
+    expect(node(twice, r.id).transform.rotation).toBe(0);
+    expectBox(bounds(twice, r.id), 0, 0, 10, 10);
+  });
+  it("normalizes to (-180, 180]", () => {
+    const r = createRect({ transform: tr({ rotation: 170 }) });
+    const doc = docWith(r);
+    expect(node(run(doc, rotateCommands(doc, [r.id], { x: 0, y: 0 }, 20)), r.id).transform.rotation).toBe(-170);
+    expect(node(run(doc, rotateCommands(doc, [r.id], { x: 0, y: 0 }, 10)), r.id).transform.rotation).toBe(180);
+  });
+  it("inside a transformed group rotates around the page-space center", () => {
+    const r = createRect({ transform: tr({ x: 5, y: 0 }) });
+    const g = createGroup([r], { transform: tr({ x: 20, y: 10, rotation: 30 }) });
+    const doc = docWith(g);
+    const before = applyToPoint(nodeWorldMatrix(doc, r.id), { x: 5, y: 5 }); // rect center in page
+    const out = run(doc, rotateCommands(doc, [r.id], before, 60));
+    const after = applyToPoint(nodeWorldMatrix(out, r.id), { x: 5, y: 5 });
+    expect(after.x).toBeCloseTo(before.x, 9);
+    expect(after.y).toBeCloseTo(before.y, 9);
+    expect(node(out, r.id).transform.rotation).toBe(60);
+  });
+});
