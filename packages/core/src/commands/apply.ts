@@ -6,6 +6,7 @@ import {
   SceneNodeSchema,
   VariableSchema,
 } from "../model/schema";
+import { isValidAssetPath } from "../model/asset-path";
 import { findContainer, findNode, insertNodeIn, removeNodeIn, updateNodeIn } from "../model/tree";
 import type { Layer, SceneNode, Variable, VectorDocument } from "../model/types";
 import { CommandError, type Command } from "./types";
@@ -210,11 +211,12 @@ function layerIndex(doc: VectorDocument, id: string): number {
 }
 
 function createLayer(doc: VectorDocument, cmd: Of<"createLayer">): ApplyResult {
-  validate(LayerSchema, cmd.layer);
-  assertFreshIds(doc, [cmd.layer.id, ...collectIds(cmd.layer.children, [])]);
+  // Strict and stored parsed: an unknown key kept here would make a later undo (createNode) throw.
+  const layer = parseStrict(LayerSchema, cmd.layer) as Layer;
+  assertFreshIds(doc, [layer.id, ...collectIds(layer.children, [])]);
   const at = clamp(cmd.index, doc.layers.length);
-  const layers = [...doc.layers.slice(0, at), cmd.layer, ...doc.layers.slice(at)];
-  return { doc: { ...doc, layers }, inverse: { type: "deleteLayer", id: cmd.layer.id } };
+  const layers = [...doc.layers.slice(0, at), layer, ...doc.layers.slice(at)];
+  return { doc: { ...doc, layers }, inverse: { type: "deleteLayer", id: layer.id } };
 }
 
 const LayerPatchSchema = LayerSchema.pick({ name: true, visible: true, locked: true }).partial().strict();
@@ -248,20 +250,20 @@ function variableIndex(doc: VectorDocument, name: string): number {
 }
 
 function addVariable(doc: VectorDocument, cmd: Of<"addVariable">): ApplyResult {
-  validate(VariableSchema, cmd.variable);
-  if (doc.variables.some((v) => v.name === cmd.variable.name)) {
-    throw new CommandError("VARIABLE_EXISTS", cmd.variable.name);
+  const variable = parseStrict(VariableSchema, cmd.variable) as Variable;
+  if (doc.variables.some((v) => v.name === variable.name)) {
+    throw new CommandError("VARIABLE_EXISTS", variable.name);
   }
   const at = clamp(cmd.index, doc.variables.length);
-  const variables = [...doc.variables.slice(0, at), cmd.variable, ...doc.variables.slice(at)];
-  return { doc: { ...doc, variables }, inverse: { type: "removeVariable", name: cmd.variable.name } };
+  const variables = [...doc.variables.slice(0, at), variable, ...doc.variables.slice(at)];
+  return { doc: { ...doc, variables }, inverse: { type: "removeVariable", name: variable.name } };
 }
 
 function setVariable(doc: VectorDocument, cmd: Of<"setVariable">): ApplyResult {
   const i = variableIndex(doc, cmd.name);
   const prev = doc.variables[i]!;
-  const next = { ...prev, value: cmd.value } as Variable;
-  validate(VariableSchema, next);
+  // Only the new value is checked for unknown keys; the stored variable is already parsed.
+  const next = parseStrict(VariableSchema, { ...prev, value: cmd.value }, { value: cmd.value }) as Variable;
   const variables = doc.variables.slice();
   variables[i] = next;
   return { doc: { ...doc, variables }, inverse: { type: "setVariable", name: cmd.name, value: prev.value } };
@@ -277,11 +279,16 @@ function removeVariable(doc: VectorDocument, cmd: Of<"removeVariable">): ApplyRe
 // ---------- assets ----------
 
 function addAsset(doc: VectorDocument, cmd: Of<"addAsset">): ApplyResult {
-  validate(AssetSchema, cmd.asset);
-  if (hasOwn(doc.assets, cmd.asset.id)) throw new CommandError("DUPLICATE_ID", cmd.asset.id);
+  const asset = parseStrict(AssetSchema, cmd.asset);
+  if (hasOwn(doc.assets, asset.id)) throw new CommandError("DUPLICATE_ID", asset.id);
+  // Same rule writeVct enforces, so a command can never leave the document unsaveable.
+  if (!isValidAssetPath(asset.path)) throw new CommandError("INVALID_VALUE", `invalid asset path: ${asset.path}`);
+  if (Object.values(doc.assets).some((a) => a.path === asset.path)) {
+    throw new CommandError("INVALID_VALUE", `asset path already in use: ${asset.path}`);
+  }
   return {
-    doc: { ...doc, assets: { ...doc.assets, [cmd.asset.id]: cmd.asset } },
-    inverse: { type: "removeAsset", id: cmd.asset.id },
+    doc: { ...doc, assets: { ...doc.assets, [asset.id]: asset } },
+    inverse: { type: "removeAsset", id: asset.id },
   };
 }
 

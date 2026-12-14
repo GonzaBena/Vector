@@ -1,4 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
+import { isValidAssetPath } from "../model/asset-path";
 import { newId } from "../model/id";
 import { DocumentSchema } from "../model/schema";
 import type { VectorDocument } from "../model/types";
@@ -38,12 +39,10 @@ function parseDocument(raw: unknown): VectorDocument {
   return r.data;
 }
 
-const ASSET_PATH = /^assets\/[^/]+$/;
-
 function checkAssetPaths(doc: VectorDocument): void {
   const seen = new Set<string>();
   for (const asset of Object.values(doc.assets)) {
-    if (!ASSET_PATH.test(asset.path) || seen.has(asset.path)) {
+    if (!isValidAssetPath(asset.path) || seen.has(asset.path)) {
       throw new VctError("INVALID_DOCUMENT", `invalid or duplicate asset path: ${asset.path}`);
     }
     seen.add(asset.path);

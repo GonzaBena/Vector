@@ -390,7 +390,7 @@ describe("commands", () => {
       { type: "addVariable", variable: { name: "w", type: "number", value: 1 } },
       { type: "setVariable", name: "v", value: rgb(4, 5, 6) },
       { type: "removeVariable", name: "v" },
-      { type: "addAsset", asset: { ...asset, id: "img2" } },
+      { type: "addAsset", asset: { ...asset, id: "img2", path: "assets/img2.png" } },
       { type: "removeAsset", id: asset.id },
       { type: "updateDocument", patch: { name: "z", metadata: { k: "v" } } },
       groupCommands(doc, [a.id, c.id]),
@@ -475,5 +475,86 @@ describe("commands", () => {
         code("INVALID_VALUE"),
       );
     });
+  });
+});
+
+describe("final review fixes: strict stored payloads and asset paths", () => {
+  it("I3: createLayer rejects unknown keys at any depth", () => {
+    const { d } = setup();
+    const layer = createLayer("x");
+    layer.children.push({ ...createRect(), foo: 1 } as unknown as SceneNode);
+    expect(() => applyCommand(d, { type: "createLayer", layer })).toThrow(CommandError);
+    expect(() => applyCommand(d, { type: "createLayer", layer })).toThrow(code("INVALID_VALUE"));
+    expect(() =>
+      applyCommand(d, { type: "createLayer", layer: { ...createLayer("y"), bar: true } as unknown as ReturnType<typeof createLayer> }),
+    ).toThrow(code("INVALID_VALUE"));
+  });
+
+  it("I3: createLayer → deleteNode child → undo ×N never throws", () => {
+    const { d } = setup();
+    const h = new History(d);
+    const layer = createLayer("x");
+    const child = createRect();
+    layer.children.push(child);
+    h.execute({ type: "createLayer", layer });
+    h.execute({ type: "deleteNode", id: child.id });
+    let n = 0;
+    while (h.canUndo()) {
+      expect(() => h.undo()).not.toThrow();
+      if (++n > 10) throw new Error("undo loop did not terminate");
+    }
+    expect(h.doc).toEqual(d);
+  });
+
+  it("I3: createLayer stores zod's parsed value, not the caller's object", () => {
+    const { d } = setup();
+    const layer = createLayer("x");
+    const out = applyCommand(d, { type: "createLayer", layer }).doc;
+    expect(out.layers.find((l) => l.id === layer.id)).not.toBe(layer);
+    expect(out.layers.find((l) => l.id === layer.id)).toEqual(layer);
+  });
+
+  it("I3: addVariable / setVariable / addAsset reject unknown keys", () => {
+    const { d } = setup();
+    expect(() =>
+      applyCommand(d, {
+        type: "addVariable",
+        variable: { name: "v", type: "text", value: "a", extra: 1 } as unknown as { name: string; type: "text"; value: string },
+      }),
+    ).toThrow(code("INVALID_VALUE"));
+    const doc = applyCommand(d, { type: "addVariable", variable: { name: "c", type: "color", value: rgb(1, 2, 3) } }).doc;
+    expect(() =>
+      applyCommand(doc, { type: "setVariable", name: "c", value: { ...rgb(4, 5, 6), junk: true } as unknown as ReturnType<typeof rgb> }),
+    ).toThrow(code("INVALID_VALUE"));
+    expect(() => applyCommand(d, { type: "addAsset", asset: { ...asset, extra: 1 } as unknown as Asset })).toThrow(
+      code("INVALID_VALUE"),
+    );
+  });
+
+  it("I3: addVariable / addAsset store parsed copies", () => {
+    const { d } = setup();
+    const variable = { name: "v", type: "text" as const, value: "a" };
+    const a = applyCommand(d, { type: "addVariable", variable }).doc;
+    expect(a.variables[0]).not.toBe(variable);
+    const b = applyCommand(d, { type: "addAsset", asset }).doc;
+    expect(b.assets[asset.id]).not.toBe(asset);
+    expect(b.assets[asset.id]).toEqual(asset);
+  });
+
+  it("I4: addAsset rejects a path writeVct would reject", () => {
+    const { d } = setup();
+    for (const path of ["img.png", "assets/", "assets/a/b.png", "/assets/a.png", "other/a.png"]) {
+      expect(() => applyCommand(d, { type: "addAsset", asset: { ...asset, path } })).toThrow(code("INVALID_VALUE"));
+    }
+    expect(() => applyCommand(d, { type: "addAsset", asset: { ...asset, path: "assets/ok.png" } })).not.toThrow();
+  });
+
+  it("I4: addAsset rejects a path already used by another asset", () => {
+    const { d } = setup();
+    const doc = applyCommand(d, { type: "addAsset", asset }).doc;
+    expect(() => applyCommand(doc, { type: "addAsset", asset: { ...asset, id: "img2" } })).toThrow(code("INVALID_VALUE"));
+    expect(() =>
+      applyCommand(doc, { type: "addAsset", asset: { ...asset, id: "img2", path: "assets/img2.png" } }),
+    ).not.toThrow();
   });
 });
