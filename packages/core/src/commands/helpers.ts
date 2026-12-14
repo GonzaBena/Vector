@@ -34,18 +34,33 @@ const EPS = 1e-9;
 const IDENTITY_TRANSFORM: Transform = { x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1 };
 const DEG = 180 / Math.PI;
 
+/** `v` rounded when it is within 1e-9 of a whole number (float noise of the decompositions), never -0. */
+function snap(v: number): number {
+  const r = Math.round(v);
+  const out = Math.abs(v - r) < EPS ? r : v;
+  return out === 0 ? 0 : out;
+}
+
+const snapped = (t: Transform): Transform => ({
+  ...t,
+  rotation: snap(t.rotation),
+  scaleX: snap(t.scaleX),
+  scaleY: snap(t.scaleY),
+});
+
 /**
  * The transform whose matrix is `m`, when there is one: its axes must stay perpendicular (no
  * skew). A transform is rotate·scale, so a stretch along axes the child is rotated against (other
- * than by a multiple of 90°) has none.
+ * than by a multiple of 90°) has none. `negativeX`: a mirrored child keeps a negative scaleX (and
+ * its rotation) instead of turning 180° with a negative scaleY.
  */
-function toTransform(m: Matrix): Transform | null {
+function toTransform(m: Matrix, negativeX = false): Transform | null {
   const [a, b, c, d, x, y] = m;
-  const sx = Math.hypot(a, b);
+  const sx = (negativeX ? -1 : 1) * Math.hypot(a, b);
   const sy = Math.hypot(c, d);
-  if (Math.abs(a * c + b * d) > EPS * Math.max(1, sx * sy)) return null;
-  if (sx === 0) return { x, y, rotation: Math.atan2(-c, d) * DEG, scaleX: 0, scaleY: sy };
-  return { x, y, rotation: Math.atan2(b, a) * DEG, scaleX: sx, scaleY: (a * d - b * c) / sx };
+  if (Math.abs(a * c + b * d) > EPS * Math.max(1, Math.abs(sx) * sy)) return null;
+  if (sx === 0) return snapped({ x, y, rotation: Math.atan2(-c, d) * DEG, scaleX: 0, scaleY: sy });
+  return snapped({ x, y, rotation: Math.atan2(b / sx, a / sx) * DEG, scaleX: sx, scaleY: (a * d - b * c) / sx });
 }
 
 /** `child` placed in the group's parent: exact sums and products when the group's scale is uniform. */
@@ -60,7 +75,7 @@ function composed(group: Transform | null, groupMatrix: Matrix, child: Transform
       scaleY: group.scaleY * child.scaleY,
     };
   }
-  return toTransform(multiply(groupMatrix, fromTransform(child)));
+  return toTransform(multiply(groupMatrix, fromTransform(child)), child.scaleX < 0);
 }
 
 /**
@@ -80,7 +95,7 @@ function bakeShear(node: PathNode | LineNode, m: Matrix): SceneNode {
     const sin = b / sx;
     const u12 = c * cos + d * sin;
     const sy = -c * sin + d * cos;
-    transform = { x, y, rotation: Math.atan2(b, a) * DEG, scaleX: sx, scaleY: sy };
+    transform = snapped({ x, y, rotation: Math.atan2(b, a) * DEG, scaleX: sx, scaleY: sy });
     k = [1, 0, u12 / sx, 1, 0, 0];
   }
   const map = (p: Point): Point => applyToPoint(k, p);

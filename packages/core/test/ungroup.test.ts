@@ -151,4 +151,47 @@ describe("ungroupCommands bakes the group's transform", () => {
     expect(canUngroup(doc, doc.layers[0]!.children[0]!.id)).toBe(false);
     expect(canUngroup(doc, "nope")).toBe(false);
   });
+
+  it("stored rotation and scales are snapped to whole numbers within 1e-9", () => {
+    const r = createRect({ transform: tf(1, 2) });
+    const after = ungroupKeepsPlace(createGroup([r], { transform: tf(10, 10, 30, 2, 1) }));
+    const t = findNode(after, r.id)!.node.transform;
+    expect(t.rotation).toBe(30);
+    expect(t.scaleX).toBe(2);
+    expect(t.scaleY).toBe(1);
+  });
+
+  it("a mirrored child under a stretched group keeps its negative scaleX and its rotation", () => {
+    const r = createRect({ transform: tf(1, 2, 0, -1, 1) });
+    const after = ungroupKeepsPlace(createGroup([r], { transform: tf(10, 10, 0, 2, 1) }));
+    expect(findNode(after, r.id)!.node.transform).toEqual(tf(12, 12, 0, -2, 1));
+  });
+
+  it("the skew bake keeps each subpath's closed flag and each point's kind", () => {
+    const path = createPath({
+      subpaths: [
+        { closed: true, points: [{ x: 0, y: 0, in: null, out: null, kind: "corner" }, { x: 4, y: 0, in: { x: 3, y: 1 }, out: { x: 5, y: -1 }, kind: "symmetric" }] },
+        { closed: false, points: [{ x: 0, y: 5, in: null, out: { x: 1, y: 6 }, kind: "smooth" }, { x: 4, y: 5, in: null, out: null, kind: "corner" }] },
+      ],
+      transform: tf(0, 0, 30),
+    });
+    const after = ungroupKeepsPlace(createGroup([path], { transform: tf(0, 0, 0, 2, 1) }), [path.id]);
+    const baked = findNode(after, path.id)!.node as PathNode;
+    expect(baked.subpaths.map((s) => s.closed)).toEqual([true, false]);
+    expect(baked.subpaths.map((s) => s.points.map((p) => p.kind))).toEqual([["corner", "symmetric"], ["smooth", "corner"]]);
+  });
+
+  it("the inverse of the ungroup batch restores the document exactly (representable and skew bake)", () => {
+    for (const g of [
+      createGroup(every(), { transform: tf(40, 60, 35, 1.75, 1.75) }),
+      createGroup([every()[6]!, every()[5]!], { transform: tf(10, 10, 0, 2, 1) }),
+      createGroup([createGroup([createRect({ transform: tf(1, 2, 60) })], { transform: tf(5, 5, 30) })], { transform: tf(0, 0, 0, 2, 1) }),
+    ]) {
+      const doc = docWith(g);
+      const { doc: after, inverse } = applyCommand(doc, ungroupCommands(doc, g.id));
+      expect(after).not.toEqual(doc);
+      expect(applyCommand(after, inverse).doc).toEqual(doc);
+    }
+  });
 });
+
