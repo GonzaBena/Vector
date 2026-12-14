@@ -1,26 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { interpolate, layoutText, type Box, type TextNode } from "@vector/core";
+import { interpolate, layoutText, selectionBox, type Box, type TextNode } from "@vector/core";
 import { inTextField } from "../actions/registry";
 import { AssetCache } from "../doc/assets";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import type { Selection } from "../edit/selection";
 import { handTool } from "../tools/hand";
-import type { CanvasToolId, Overlay, Tool, ToolContext, ToolPointer } from "../tools/types";
+import { selectTool } from "../tools/select";
+import { measureFrame, type CanvasToolId, type MeasureText, type Overlay, type Tool, type ToolContext, type ToolPointer } from "../tools/types";
 import { zoomTool } from "../tools/zoom";
 import { drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
 import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
 
-type Props = { selection: Selection };
+/** `measure`: where the canvas publishes its text measurer (it has the document's fonts). */
+type Props = { selection: Selection; measure?: { current: MeasureText } };
 
 /** The canvas area's content: the document with its rulers, or the empty state. */
-export function CanvasView({ selection }: Props) {
+export function CanvasView({ selection, measure }: Props) {
   const { path, document } = useDocSnapshot();
   if (path === null || document === null) {
     return <div className="canvas-empty">Abrí o creá un documento desde Archivo</div>;
   }
   // A new document gets a new surface: fresh assets, fitted page.
-  return <Surface key={path} path={path} selection={selection} />;
+  return <Surface key={path} path={path} selection={selection} measure={measure} />;
 }
 
 /** Sets a canvas' backing store to `w`×`h` CSS px at `dpr` (only when it changed: it clears it). */
@@ -37,7 +39,7 @@ function wheelPx(e: WheelEvent, page: number): [number, number] {
   return [e.deltaX * k, e.deltaY * k];
 }
 
-function Surface({ path, selection }: { path: string; selection: Selection }) {
+function Surface({ path, selection, measure }: { path: string; selection: Selection; measure: Props["measure"] }) {
   const store = useDocStore();
   const view = useView();
   const { rulers, tool } = useViewSnapshot();
@@ -51,8 +53,8 @@ function Surface({ path, selection }: { path: string; selection: Selection }) {
   useEffect(() => {
     const host = hostRef.current!;
     const scene = sceneRef.current!;
-    return mountSurface({ path, store, view, selection, host, scene, topRef, leftRef, invalidateRef, setProblem });
-  }, [path, store, view, selection]);
+    return mountSurface({ path, store, view, selection, measure, host, scene, topRef, leftRef, invalidateRef, setProblem });
+  }, [path, store, view, selection, measure]);
 
   // Hiding or showing the rulers moves the canvas by their size: keep the page where it was.
   const shownRulers = useRef(rulers);
@@ -97,6 +99,7 @@ type Mount = {
   store: DocStore;
   view: ViewState;
   selection: Selection;
+  measure: Props["measure"];
   host: HTMLDivElement;
   scene: HTMLCanvasElement;
   topRef: { current: HTMLCanvasElement | null };
@@ -133,7 +136,9 @@ function mountSurface(m: Mount): () => void {
       const g = scene.getContext("2d");
       if (g) {
         const err = drawScene(g, doc, vp, cache, dpr);
-        if (overlay) drawOverlay(g, overlay, vp, dpr);
+        const ids = m.selection.ids;
+        const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
+        drawOverlay(g, frame ? { ...overlay, selection: frame } : (overlay ?? {}), vp, dpr);
         // While fonts/images are arriving a failure is expected; say it only once they are in.
         const next = err && !cache.loading ? err.message : null;
         if (next !== problem) m.setProblem((problem = next));
@@ -178,6 +183,7 @@ function mountSurface(m: Mount): () => void {
       invalidate(true);
     }),
     cache.onChange(() => invalidate(true)),
+    m.selection.onChange(() => invalidate(true)),
     vp.onChange(() => {
       if (vp.zoom !== syncedZoom) {
         syncedZoom = vp.zoom;
@@ -198,11 +204,11 @@ function mountSurface(m: Mount): () => void {
   // ---------- tools ----------
 
   const hand = handTool();
-  const tools: Partial<Record<CanvasToolId, Tool>> = { hand, zoom: zoomTool() };
+  const tools: Partial<Record<CanvasToolId, Tool>> = { select: selectTool(), hand, zoom: zoomTool() };
   let gesture: Tool | null = null;
   let spaceHeld = false;
 
-  const measureText = (n: TextNode): Box => {
+  function measureText(n: TextNode): Box {
     const frameBox = { x: 0, y: 0, width: n.width, height: n.height };
     const doc = store.displayDocument;
     if (doc === null) return frameBox;
@@ -211,7 +217,8 @@ function mountSurface(m: Mount): () => void {
     } catch {
       return frameBox;
     }
-  };
+  }
+  if (m.measure) m.measure.current = measureText;
   const ctx: ToolContext = {
     store,
     viewport: vp,
@@ -334,6 +341,7 @@ function mountSurface(m: Mount): () => void {
     for (const off of offs) off();
     if (frame) cancelAnimationFrame(frame);
     m.invalidateRef.current = () => {};
+    if (m.measure?.current === measureText) m.measure.current = measureFrame;
     cache.dispose();
     view.cursor.set(null);
   };

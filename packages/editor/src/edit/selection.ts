@@ -1,6 +1,12 @@
-/** The ids of the selected nodes, in selection order. Task 8 adds `prune`. */
+import { findNode, isSelectable, type VectorDocument } from "@vector/core";
+
+/**
+ * The ids of the selected nodes, in selection order. Only selectable nodes belong here (locked or
+ * hidden ones never do): the editor prunes it after every document change.
+ */
 export class Selection {
   private current: readonly string[] = [];
+  private chosenLayer: string | null = null;
   private readonly listeners = new Set<() => void>();
 
   get ids(): readonly string[] {
@@ -23,10 +29,39 @@ export class Selection {
     this.set([]);
   }
 
-  onChange(fn: () => void): () => void {
+  /** Drops the ids that no longer exist in `doc` or stopped being selectable there. */
+  prune(doc: VectorDocument): void {
+    this.set(this.current.filter((id) => isSelectable(doc, id)));
+  }
+
+  /** The layer picked in the layers panel (used when nothing is selected). */
+  chooseLayer(id: string | null): void {
+    if (id === this.chosenLayer) return;
+    this.chosenLayer = id;
+    this.changed();
+  }
+
+  /**
+   * The layer new objects go to: the last selected object's; without a selection, the one picked
+   * in the layers panel; else the top layer. Null for a document without layers.
+   */
+  activeLayer(doc: VectorDocument): string | null {
+    const last = this.current.at(-1);
+    let f = last === undefined ? null : findNode(doc, last);
+    while (f) {
+      const parentId = f.parent.id;
+      if (doc.layers.some((l) => l.id === parentId)) return parentId;
+      f = findNode(doc, parentId);
+    }
+    if (this.chosenLayer !== null && doc.layers.some((l) => l.id === this.chosenLayer)) return this.chosenLayer;
+    return doc.layers.at(-1)?.id ?? null;
+  }
+
+  /** Bound: usable as `useSyncExternalStore`'s subscribe. */
+  onChange = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
     return () => void this.listeners.delete(fn);
-  }
+  };
 
   private changed(): void {
     for (const fn of [...this.listeners]) fn();

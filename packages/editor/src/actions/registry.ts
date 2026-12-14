@@ -8,20 +8,24 @@
  */
 
 import type { DocSnapshot, DocStore } from "../doc/doc-store";
+import type { Selection } from "../edit/selection";
 import type { ViewSnapshot, ViewState } from "../view/view-state";
 
 export type ActionMenu = "archivo" | "editar" | "ver" | "objeto" | "configuracion" | "ayuda";
 
-/** What `enabled`/`checked` look at. Later tasks add fields (selection…). */
+/** What `enabled`/`checked` look at. Later tasks add fields. */
 export interface EditorState {
   doc: DocSnapshot;
   view: ViewSnapshot;
+  /** The selected ids. */
+  selection: readonly string[];
 }
 
 /** What `run` gets. Later tasks add fields (dialogs…). */
 export interface ActionContext {
   store: DocStore;
   view: ViewState;
+  selection: Selection;
 }
 
 export type Action = {

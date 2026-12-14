@@ -10,7 +10,8 @@ export class FakeHub {
   private readonly statuses = new Set<(s: HubStatus) => void>();
   private version = 0;
   readonly path = "/tmp/caja.vct";
-  readonly document = createDocument({ name: "Caja" });
+  /** What `state` returns; replace it (then `emit` a change) to change the document. */
+  document = createDocument({ name: "Caja" });
 
   request<T>(op: Record<string, unknown>): Promise<T> {
     this.requests.push(op);

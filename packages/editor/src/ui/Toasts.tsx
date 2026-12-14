@@ -36,6 +36,7 @@ function text(n: Notice): string {
     case "saved":
       return `Guardado · ${baseName(n.path)} · ${formatBytes(n.bytes)}`;
     case "error":
+      if (n.message !== undefined) return n.message;
       return n.detail === undefined ? `Error: ${n.code}` : `Error: ${n.code} · ${n.detail}`;
     case "autosave-failed":
       return `No se pudo autoguardar: ${n.detail}`;

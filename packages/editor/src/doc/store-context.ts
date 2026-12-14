@@ -1,4 +1,4 @@
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import { HubClient } from "../net/hub-client";
 import { DocStore, type DocSnapshot } from "./doc-store";
 
@@ -11,10 +11,26 @@ export function useDocStore(): DocStore {
   return store;
 }
 
-/** The store's snapshot; re-renders on every change. */
+/** Whether `a` and `b` differ in nothing but the preview. */
+function samePastPreview(a: DocSnapshot, b: DocSnapshot): boolean {
+  for (const k of Object.keys(b) as (keyof DocSnapshot)[]) if (k !== "preview" && a[k] !== b[k]) return false;
+  return true;
+}
+
+/**
+ * The store's snapshot; re-renders on every change except the preview's (a drag changes it on
+ * every pointer move and the layout does not show it: the canvas reads the store itself). The
+ * `preview` field of the result may therefore be stale.
+ */
 export function useDocSnapshot(): DocSnapshot {
   const store = useDocStore();
-  return useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const shown = useRef<DocSnapshot | null>(null);
+  const get = () => {
+    const s = store.getSnapshot();
+    if (shown.current === null || !samePastPreview(shown.current, s)) shown.current = s;
+    return shown.current;
+  };
+  return useSyncExternalStore(store.subscribe, get);
 }
 
 /** A store connected to the hub of the server at `host` (`127.0.0.1:<port>`): `ws://<host>/hub`. */

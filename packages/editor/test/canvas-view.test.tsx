@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { createRect } from "@vector/core";
 import { App } from "../src/App";
 import { fakeStore } from "./fake-hub";
 
@@ -209,5 +210,31 @@ describe("canvas", () => {
     view.unmount();
     expect(FakeResizeObserver.all.length).toBeGreaterThan(0);
     expect(FakeResizeObserver.all.every((o) => o.disconnected)).toBe(true);
+  });
+
+  it("selection: Ctrl+A fills the context bar; a document without the object prunes it; Esc deselects", async () => {
+    const { store, hub } = fakeStore();
+    const rect = createRect({ name: "fondo-frente", width: 70, height: 110, transform: { x: 70, y: 50, rotation: 0, scaleX: 1, scaleY: 1 } });
+    hub.document.layers[0]!.children = [rect, createRect({ name: "otro" })];
+    render(<App store={store} />);
+    await act(async () => {
+      await store.open(hub.path);
+    });
+    const bar = () => document.querySelector(".contextbar")!;
+    const values = () => [...bar().querySelectorAll("input")].map((i) => i.value);
+    expect(bar().querySelector(".what")).toBeNull();
+    key({ key: "a", code: "KeyA", ctrlKey: true });
+    expect(bar().querySelector(".what")!.textContent).toBe("2 objetos");
+    expect(values()).toEqual(["0,00 mm", "0,00 mm", "140,00 mm", "160,00 mm", "0°"]);
+    for (const i of bar().querySelectorAll("input")) expect(i.readOnly).toBe(true);
+
+    // The other rect goes away (an MCP edit, say): the selection keeps only the panel.
+    hub.document = { ...hub.document, layers: [{ ...hub.document.layers[0]!, children: [rect] }] };
+    await act(async () => hub.emit({ type: "changed", path: hub.path, version: 1, dirty: true, op: "commands", source: "mcp" }));
+    expect(bar().querySelector(".what")!.textContent).toBe("Rectángulo «fondo-frente»");
+    expect(values()).toEqual(["70,00 mm", "50,00 mm", "70,00 mm", "110,00 mm", "0°"]);
+
+    key({ key: "Escape", code: "Escape" });
+    expect(bar().querySelector(".what")).toBeNull();
   });
 });

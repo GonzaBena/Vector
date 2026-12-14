@@ -8,8 +8,11 @@ export type ToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | 
 /** The tools that act on the canvas in 3a. */
 export type CanvasToolId = "select" | "rect" | "ellipse" | "line" | "hand" | "zoom";
 
-/** What the canvas draws over the document, in page mm. Task 8 adds handles and labels. */
-export type Overlay = { marquee?: Box };
+/**
+ * What a tool draws over the document: a selection box (page mm) and the measures label shown
+ * under the selection while dragging. The canvas adds the selection's frame and handles itself.
+ */
+export type Overlay = { marquee?: Box; label?: string };
 
 export type ToolPointer = {
   /** Page position, mm. */
@@ -22,13 +25,19 @@ export type ToolPointer = {
   button: number;
 };
 
+/** The laid-out box of a text node in its local space. */
+export type MeasureText = (n: TextNode) => Box;
+
+/** The measurer without fonts: a text node's frame. */
+export const measureFrame: MeasureText = (n) => ({ x: 0, y: 0, width: n.width, height: n.height });
+
 export type ToolContext = {
   store: DocStore;
   viewport: Viewport;
   selection: Selection;
   setOverlay(o: Overlay | null): void;
   /** The laid-out box of a text node in its local space (its frame when the font is missing). */
-  measureText(n: TextNode): Box;
+  measureText: MeasureText;
 };
 
 /**

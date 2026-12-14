@@ -29,7 +29,8 @@ export type DocSnapshot = {
 export type Notice =
   | { kind: "ai-edit"; label: string; op: string }
   | { kind: "saved"; path: string; bytes: number }
-  | { kind: "error"; code: string; detail?: string }
+  /** `message`: the editor's own wording (shown instead of the code). */
+  | { kind: "error"; code: string; detail?: string; message?: string }
   | { kind: "autosave-failed"; detail: string }
   | { kind: "closed"; path: string };
 
@@ -99,6 +100,20 @@ export class DocStore {
   onNotice(fn: (n: Notice) => void): () => void {
     this.noticeListeners.add(fn);
     return () => void this.noticeListeners.delete(fn);
+  }
+
+  /** Shows `n` to the notice listeners (the editor's own warnings). */
+  report(n: Notice): void {
+    this.notify(n);
+  }
+
+  /** Shows a failed operation as an error notice. */
+  reportError(e: unknown): void {
+    if (e instanceof HubError) {
+      this.notify({ kind: "error", code: e.code, ...(e.detail === undefined ? {} : { detail: e.detail }) });
+    } else {
+      this.notify({ kind: "error", code: "HUB_UNKNOWN", detail: e instanceof Error ? e.message : String(e) });
+    }
   }
 
   /** Called when the preview stopped applying to the document and was dropped. */
@@ -244,7 +259,7 @@ export class DocStore {
     try {
       await this.refresh();
     } catch (e) {
-      this.notifyError(e);
+      this.reportError(e);
     }
   }
 
@@ -343,13 +358,5 @@ export class DocStore {
 
   private notify(n: Notice): void {
     for (const fn of [...this.noticeListeners]) fn(n);
-  }
-
-  private notifyError(e: unknown): void {
-    if (e instanceof HubError) {
-      this.notify({ kind: "error", code: e.code, ...(e.detail === undefined ? {} : { detail: e.detail }) });
-    } else {
-      this.notify({ kind: "error", code: "HUB_UNKNOWN", detail: e instanceof Error ? e.message : String(e) });
-    }
   }
 }

@@ -190,4 +190,26 @@ describe("drawOverlay", () => {
     expect(r[2]).toBeCloseTo(10 * PX_PER_MM, 9);
     expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === "#4c8dff")).toBe(true);
   });
+
+  it("draws the selection's outline, 8 white 7 px handles and the rotation circle 20 px above, at any zoom", () => {
+    for (const zoom of [1, 4]) {
+      const ctx = recordingContext();
+      const v = viewport(zoom, 10, 20);
+      const selection = { box: { x: 0, y: 0, width: 10, height: 5 }, matrix: [1, 0, 0, 1, 5, 5] as [number, number, number, number, number, number] };
+      drawOverlay(ctx, { selection, label: "10 × 5 mm" }, v);
+      const squares = ctx.calls.filter((c) => c.name === "fillRect" || c.name === "strokeRect").map((c) => c.args as number[]);
+      const handles = squares.filter((r) => r[2] === 7 && r[3] === 7);
+      expect(handles.length).toBe(16); // filled and stroked
+      const n = v.toScreen({ x: 10, y: 5 });
+      const arc = ctx.calls.find((c) => c.name === "arc")!.args as number[];
+      expect(arc[0]).toBeCloseTo(n.x, 6);
+      expect(arc[1]).toBeCloseTo(n.y - 20, 6);
+      expect(ctx.calls.some((c) => c.name === "fillStyle=" && c.args[0] === "#ffffff")).toBe(true);
+      const text = ctx.calls.find((c) => c.name === "fillText")!;
+      expect(text.args[0]).toBe("10 × 5 mm");
+      // Under the box, centered.
+      expect(text.args[1]).toBeCloseTo(v.toScreen({ x: 10, y: 0 }).x, 6);
+      expect(text.args[2] as number).toBeGreaterThan(v.toScreen({ x: 0, y: 10 }).y);
+    }
+  });
 });

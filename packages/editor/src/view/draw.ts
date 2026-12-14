@@ -1,5 +1,6 @@
 import { renderToContext, type FontLibrary, type Point, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
+import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
 import type { Viewport } from "./viewport";
 
 /** Colors and sizes of the design (Main.dc.html). */
@@ -199,8 +200,21 @@ export function drawRulers(
   }
 }
 
-/** Paints the overlay over the scene (same canvas, after drawScene). */
-export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: Overlay, viewport: Viewport, dpr = 1): void {
+/** What drawOverlay paints: the tool's overlay plus the selection's frame, if something is selected. */
+export type OverlayScene = Overlay & { selection?: Frame };
+
+const LABEL_FONT = "11px Inter, sans-serif";
+const LABEL_H = 18;
+const LABEL_PAD = 6;
+/** Gap between the selection's lowest point and its label, px. */
+const LABEL_GAP = 10;
+
+/**
+ * Paints the overlay over the scene (same canvas, after drawScene), in screen space so that it
+ * keeps its size at any zoom: the marquee; the selection's outline, its 8 handles (white 7 px
+ * squares) and the rotation circle, turned with the selection; and the measures label under it.
+ */
+export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene, viewport: Viewport, dpr = 1): void {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const m = overlay.marquee;
   if (m) {
@@ -217,4 +231,49 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: Overlay, vie
     ctx.strokeRect(x, y, m.width * k, m.height * k);
     ctx.restore();
   }
+  if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label);
+}
+
+function drawSelection(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: string | undefined): void {
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = ACCENT;
+  ctx.beginPath();
+  g.corners.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.moveTo(g.top.x, g.top.y);
+  ctx.lineTo(g.rotate.x, g.rotate.y);
+  ctx.stroke();
+
+  ctx.fillStyle = "#ffffff";
+  const half = HANDLE_PX / 2;
+  for (const h of g.handles) {
+    ctx.save();
+    ctx.translate(h.at.x, h.at.y);
+    ctx.rotate(g.angle);
+    ctx.fillRect(-half, -half, HANDLE_PX, HANDLE_PX);
+    ctx.strokeRect(-half, -half, HANDLE_PX, HANDLE_PX);
+    ctx.restore();
+  }
+  ctx.beginPath();
+  ctx.arc(g.rotate.x, g.rotate.y, ROTATE_RADIUS_PX, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (label !== undefined) {
+    const xs = g.corners.map((p) => p.x);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const top = Math.max(...g.corners.map((p) => p.y)) + LABEL_GAP;
+    ctx.font = LABEL_FONT;
+    const w = ctx.measureText(label).width + 2 * LABEL_PAD;
+    ctx.fillStyle = ACCENT;
+    ctx.beginPath();
+    ctx.roundRect(cx - w / 2, top, w, LABEL_H, 3);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, cx, top + LABEL_H / 2);
+  }
+  ctx.restore();
 }

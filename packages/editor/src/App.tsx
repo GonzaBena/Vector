@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { registerEditActions } from "./actions/edit";
 import { placeholderRegistry } from "./actions/placeholders";
 import type { ActionContext, ActionRegistry, EditorState } from "./actions/registry";
 import { registerViewActions } from "./actions/view";
 import type { DocStore } from "./doc/doc-store";
 import { DocStoreContext, useDocSnapshot } from "./doc/store-context";
 import { Selection } from "./edit/selection";
+import { measureFrame, type MeasureText } from "./tools/types";
 import { CanvasView } from "./ui/CanvasView";
 import { ContextBar } from "./ui/ContextBar";
 import { LayersPanel } from "./ui/LayersPanel";
@@ -25,6 +27,7 @@ type Props = { registry?: ActionRegistry; store: DocStore };
 export function defaultRegistry(): ActionRegistry {
   const r = placeholderRegistry();
   registerViewActions(r);
+  registerEditActions(r);
   return r;
 }
 
@@ -43,11 +46,27 @@ export function App({ registry, store }: Props) {
 function Layout({ registry, store, view }: { registry: ActionRegistry | undefined; store: DocStore; view: ViewState }) {
   const actions = useMemo(() => registry ?? defaultRegistry(), [registry]);
   const [selection] = useState(() => new Selection());
+  // The canvas publishes its text measurer here (it has the fonts); the context bar reads it.
+  const [measure] = useState<{ current: MeasureText }>(() => ({ current: measureFrame }));
   const doc = useDocSnapshot();
   const viewSnap = useSyncExternalStore(view.subscribe, view.getSnapshot);
+  const selected = useSyncExternalStore(selection.onChange, () => selection.ids);
   const aiEdit = useLastAiEdit();
-  const state: EditorState = useMemo(() => ({ doc, view: viewSnap }), [doc, viewSnap]);
-  const ctx: ActionContext = useMemo(() => ({ store, view }), [store, view]);
+  const state: EditorState = useMemo(() => ({ doc, view: viewSnap, selection: selected }), [doc, viewSnap, selected]);
+  const ctx: ActionContext = useMemo(() => ({ store, view, selection }), [store, view, selection]);
+
+  // Every new document (an edit, an undo, an MCP edit, another file) drops from the selection
+  // what no longer exists or can no longer be selected.
+  useEffect(() => {
+    let seen = store.getSnapshot().document;
+    return store.subscribe(() => {
+      const d = store.getSnapshot().document;
+      if (d === seen) return;
+      seen = d;
+      if (d === null) selection.clear();
+      else selection.prune(d);
+    });
+  }, [store, selection]);
 
   // Shortcuts. The canvas' tools see keys first (capture phase) and prevent the ones they use.
   const stateRef = useRef(state);
@@ -67,11 +86,11 @@ function Layout({ registry, store, view }: { registry: ActionRegistry | undefine
   return (
     <div className="app">
       <MenuBar registry={actions} state={state} ctx={ctx} aiEdit={aiEdit} />
-      <ContextBar />
+      <ContextBar selection={selection} measure={measure} />
       <div className="app-body">
         <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} />
         <main className="canvas-area">
-          <CanvasView selection={selection} />
+          <CanvasView selection={selection} measure={measure} />
           <Toasts />
         </main>
         {viewSnap.panel && (

@@ -1,13 +1,10 @@
 import { useDocSnapshot } from "../doc/store-context";
+import { mm2, mmShort } from "../view/format";
 import { useCursor, useViewSnapshot } from "../view/view-state";
 
 type Props = { /** The hub's port (the server always listens on 127.0.0.1). */ port: string };
 
 const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
-/** `84,20` */
-const mm2 = (n: number) => n.toFixed(2).replace(".", ",");
-/** `297`, `148,5` (no trailing zeros) */
-const mmShort = (n: number) => String(Math.round(n * 100) / 100).replace(".", ",");
 
 /** Page size and color mode, pointer position, zoom, last autosave and server connection. */
 export function StatusBar({ port }: Props) {
