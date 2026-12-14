@@ -8,7 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { SystemFonts, Workspace, startServer } from "@vector/server";
-import { LocalBackend, HubBackend, connectBackend, type Backend } from "../src/backend";
+import { AutoBackend, LocalBackend, HubBackend, connectBackend, type Backend } from "../src/backend";
 import { registerTools } from "../src/tools";
 
 const fontFx = (n: string) => fileURLToPath(new URL(`../../core/test/fixtures/fonts/${n}`, import.meta.url));
@@ -338,7 +338,7 @@ describe("hub robustness", () => {
     await probe.close();
     const backend = await connectBackend({ port, loadFonts: async () => fonts() });
     expect(backend.kind).toBe("local");
-    const client = await connect(backend);
+    const client = await connect(backend); // connect() registers client/backend cleanup
     const dir = await tmp();
     expect((await call(client, "create_document", { path: join(dir, "l.vct"), name: "L", width: 10, height: 10, colorMode: "rgb" })).isError).toBe(false);
     const hubWorkspace = new Workspace({ systemFonts: fonts() });
@@ -349,6 +349,62 @@ describe("hub robustness", () => {
     expect(r.isError).toBe(false);
     expect(hubWorkspace.isOpen(p)).toBe(true);
     expect(backend.kind).toBe("hub");
+  });
+});
+
+describe("AutoBackend switch", () => {
+  it("a slow local op overlapping the switch is not orphaned in the local workspace", async () => {
+    const port = await freePort();
+    const local = new Workspace({ systemFonts: fonts() });
+    const orig = local.handle.bind(local);
+    (local as { handle: unknown }).handle = async (op: { op: string }) => {
+      if (op.op === "create") await new Promise((r) => setTimeout(r, 300));
+      return orig(op);
+    };
+    const auto = new AutoBackend(new LocalBackend(local), port, () => undefined);
+    cleanups.push(() => auto.close());
+    const dir = await tmp();
+    const p1 = join(dir, "a.vct");
+    const p2 = join(dir, "b.vct");
+    const mk = (path: string) => ({ op: "create", path, name: "N", width: 10, height: 10, colorMode: "rgb" }) as const;
+    const a = auto.send(mk(p1)); // passes its "refused" probe, then runs slowly
+    await new Promise((r) => setTimeout(r, 50));
+    const hubWorkspace = new Workspace({ systemFonts: fonts() });
+    const hub = await startServer({ port, workspace: hubWorkspace });
+    cleanups.push(() => hub.close());
+    await auto.send(mk(p2)); // its probe finds the hub and switches
+    await expect(a).resolves.toBeDefined(); // the slow op completed (locally)
+    expect(auto.kind).toBe("hub");
+    expect(local.openPaths()).toEqual([]);
+    expect(hubWorkspace.isOpen(p2)).toBe(true);
+    await auto.send({ op: "open", path: p1 });
+    expect(hubWorkspace.isOpen(p1)).toBe(true);
+    expect(local.isOpen(p1)).toBe(false);
+  });
+
+  it("an ambiguous port mid-session gives HUB_UNKNOWN and fails fast for 5 s", async () => {
+    const port = await freePort();
+    const sockets: Array<{ destroy(): void }> = [];
+    let connections = 0;
+    const srv = createServer((s) => (connections++, sockets.push(s)));
+    await new Promise<void>((r) => srv.listen(port, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => (sockets.forEach((s) => s.destroy()), srv.close(() => r()))));
+    const auto = new AutoBackend(new LocalBackend(new Workspace({ systemFonts: fonts() })), port, () => undefined, {
+      probeTimeoutMs: 100,
+      retryDelayMs: 10,
+    });
+    cleanups.push(() => auto.close());
+    const op = { op: "summary", path: "/tmp/x.vct" } as const;
+    await expect(auto.send(op)).rejects.toMatchObject({ code: "HUB_UNKNOWN" });
+    const seen = connections;
+    await expect(auto.send(op)).rejects.toMatchObject({ code: "HUB_UNKNOWN" });
+    expect(connections).toBe(seen);
+  });
+
+  it("send after close rejects", async () => {
+    const auto = new AutoBackend(new LocalBackend(new Workspace({ systemFonts: fonts() })), await freePort(), () => undefined);
+    await auto.close();
+    await expect(auto.send({ op: "summary", path: "/tmp/x.vct" })).rejects.toMatchObject({ code: "EDITOR_UNAVAILABLE" });
   });
 });
 

@@ -22,6 +22,10 @@ export class LocalBackend implements Backend {
     return this.workspace.handle(op);
   }
 
+  openPaths(): string[] {
+    return this.workspace.openPaths();
+  }
+
   /** Closes every document, keeping the autosaves. */
   close(): Promise<void> {
     return this.workspace.closeAll();
@@ -154,6 +158,7 @@ export class HubBackend implements Backend {
 }
 
 export const DEFAULT_PORT = 7431;
+const AMBIGUOUS_CACHE_MS = 5000;
 
 export type ProbeOptions = { probeTimeoutMs?: number; retryDelayMs?: number; attempts?: number };
 
@@ -193,9 +198,13 @@ async function detectHub(port: number, opts: ProbeOptions): Promise<"hub" | "non
 export class AutoBackend implements Backend {
   private current: Backend;
   private switching: Promise<void> | undefined;
+  private inflight = 0;
+  private drainWaiters: Array<() => void> = [];
+  private closed = false;
+  private ambiguous: { until: number; message: string } | undefined;
 
   constructor(
-    local: LocalBackend,
+    private readonly local: LocalBackend,
     private readonly port: number,
     private readonly log: (m: string) => void,
     private readonly probe: ProbeOptions = {},
@@ -207,33 +216,55 @@ export class AutoBackend implements Backend {
     return this.current.kind;
   }
 
+  private drained(): Promise<void> {
+    return this.inflight === 0 ? Promise.resolve() : new Promise((r) => this.drainWaiters.push(r));
+  }
+
   private async maybeSwitch(): Promise<void> {
+    if (this.ambiguous && Date.now() < this.ambiguous.until) {
+      throw new VectorError("HUB_UNKNOWN", this.ambiguous.message);
+    }
     let found: "hub" | "none";
     try {
       found = await detectHub(this.port, this.probe);
     } catch (e) {
-      throw new VectorError("EDITOR_UNAVAILABLE", e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      this.ambiguous = { until: Date.now() + AMBIGUOUS_CACHE_MS, message };
+      throw new VectorError("HUB_UNKNOWN", message);
     }
+    this.ambiguous = undefined;
     if (found === "none") return;
-    const local = this.current;
+    // New sends queue behind `switching`; wait for local ops already running so that none
+    // registers a session after closeAll (it would be orphaned, autosaving behind the editor's back).
+    await this.drained();
     // Autosaves are kept: unsaved local edits will surface as RECOVERY_AVAILABLE through the hub.
-    await local.close();
+    await this.local.close();
+    if (this.local.openPaths().length > 0) await this.local.close();
     this.current = new HubBackend(`ws://127.0.0.1:${this.port}/hub`);
     this.log(`vector-mcp: apareció el hub en el puerto ${this.port}; cambiando a él`);
   }
 
   async send(op: Operation): Promise<OperationResult> {
+    if (this.closed) throw new VectorError("EDITOR_UNAVAILABLE", "el backend está cerrado");
     if (this.current.kind === "local") {
       this.switching ??= this.maybeSwitch().finally(() => {
         this.switching = undefined;
       });
       await this.switching;
     }
-    return this.current.send(op);
+    if (this.current !== this.local) return this.current.send(op);
+    this.inflight++;
+    try {
+      return await this.local.send(op);
+    } finally {
+      if (--this.inflight === 0) this.drainWaiters.splice(0).forEach((r) => r());
+    }
   }
 
-  close(): Promise<void> {
-    return this.current.close();
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.switching?.catch(() => undefined);
+    await this.current.close();
   }
 }
 

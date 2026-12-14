@@ -7,6 +7,8 @@ const HINTS: Partial<Record<VectorError["code"], string>> = {
   RECOVERY_AVAILABLE:
     "Hay cambios sin guardar de una sesión anterior: reintentá con recover:true para recuperarlos o recover:false para descartarlos (se guardan como .autosave.discarded).",
   BUSY: "El documento está ocupado con otra operación: reintentá en unos instantes.",
+  HUB_UNKNOWN:
+    "Hay algo en el puerto que no es Vector, o el hub no responde: revisá que `vector serve` esté corriendo y el puerto (VECTOR_PORT).",
   EDITOR_UNAVAILABLE: "El editor no está respondiendo: revisá que siga abierto y reintentá.",
 };
 
@@ -177,7 +179,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
     {
       path,
       nodeId: z.string().optional(),
-      dpi: z.number().optional(),
+      dpi: z.unknown().optional().describe("Resolución en dpi (número > 0)."),
       includeReferences: z.boolean().optional(),
     },
     (r: { png: string; width: number; height: number; dpi: number }) => ({
@@ -195,7 +197,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
       path,
       format: z.string().describe("Formato: pdf, svg o png."),
       outPath: z.string().describe("Ruta absoluta del archivo de salida."),
-      dpi: z.number().optional(),
+      dpi: z.unknown().optional().describe("Resolución en dpi (número > 0)."),
       includeReferences: z.boolean().optional(),
     },
   );
@@ -209,8 +211,8 @@ export function registerTools(server: McpServer, backend: Backend): void {
       path,
       imagePath: z.string().describe("Ruta absoluta de la imagen."),
       parentId: z.string().optional(),
-      x: z.number().optional(),
-      y: z.number().optional(),
+      x: z.unknown().optional().describe("Posición x en mm."),
+      y: z.unknown().optional().describe("Posición y en mm."),
       width: z.unknown().optional().describe("Ancho en mm (número > 0)."),
     },
   );
