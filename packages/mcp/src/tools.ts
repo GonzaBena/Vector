@@ -11,7 +11,6 @@ const HINTS: Partial<Record<VectorError["code"], string>> = {
   BUSY: "El documento está ocupado con otra operación: reintentá en unos instantes.",
   HUB_UNKNOWN:
     "Hay algo en el puerto que no es Vector, o el hub no responde: revisá que `vector serve` esté corriendo y el puerto (VECTOR_PORT).",
-  EDITOR_UNAVAILABLE: "El editor no está respondiendo: revisá que siga abierto y reintentá.",
   HUB_UNAVAILABLE:
     "El servidor de Vector no está corriendo o no responde: iniciá `pnpm vector serve` (mismo puerto) o reiniciá el MCP con /mcp para trabajar sin servidor.",
 };

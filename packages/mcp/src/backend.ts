@@ -55,9 +55,9 @@ export function requestTimeoutMs(
 const fmtMs = (ms: number) => (ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`);
 
 /**
- * Talks to the local hub over WebSocket. Never falls back to a local workspace (the editor is the
- * authority). Its own failures (cannot connect, connection lost, no answer) are HUB_UNAVAILABLE;
- * EDITOR_UNAVAILABLE only comes from the hub's responses.
+ * Talks to the local hub over WebSocket. Never falls back to a local workspace (the hub's Workspace
+ * is the authority over open documents). Its own failures (cannot connect, connection lost, no
+ * answer) are HUB_UNAVAILABLE; every other code comes from the hub's responses.
  */
 export class HubBackend implements Backend {
   readonly kind = "hub" as const;
@@ -248,7 +248,7 @@ export class AutoBackend implements Backend {
     this.ambiguous = undefined;
     if (found === "none") return;
     // New sends queue behind `switching`; wait for local ops already running so that none
-    // registers a session after closeAll (it would be orphaned, autosaving behind the editor's back).
+    // registers a session after closeAll (it would be orphaned, autosaving behind the hub's back).
     await this.drained();
     // Autosaves are kept: unsaved local edits will surface as RECOVERY_AVAILABLE through the hub.
     await this.local.close();

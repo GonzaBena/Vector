@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,27 +17,24 @@ const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /** Minimal fake browser editor speaking the hub protocol (see the docblock of server/src/hub.ts). */
 async function fakeEditor(port: number, path: string) {
-  const received: Array<{ op: string; path: string }> = [];
+  const events: Array<{ type: string; op?: string; source?: string }> = [];
   const ws = new WebSocket(`ws://127.0.0.1:${port}/hub`);
   await new Promise<void>((res, rej) => (ws.once("open", () => res()), ws.once("error", rej)));
   cleanups.push(async () => {
     ws.terminate();
   });
-  const registered = new Promise<void>((res, rej) => {
+  const subscribed = new Promise<void>((res, rej) => {
     ws.on("message", (d) => {
       const m = JSON.parse(d.toString());
-      if (m.type === "registered" && m.path === path) res();
-      else if (m.type === "conflict" || m.type === "error") rej(new Error(`hub refused the editor: ${d.toString()}`));
-      else if (m.type === "request") {
-        received.push({ op: m.operation.op, path: m.operation.path });
-        ws.send(JSON.stringify({ type: "response", id: m.id, ok: true, result: { fake: true } }));
-      }
+      if (m.type === "subscribed" && m.path === path) res();
+      else if (m.type === "error") rej(new Error(`hub refused the editor: ${d.toString()}`));
+      else if (m.type === "event") events.push(m.event);
     });
   });
   ws.send(JSON.stringify({ type: "hello", role: "editor" }));
-  ws.send(JSON.stringify({ type: "opened", path }));
-  await registered;
-  return { received };
+  ws.send(JSON.stringify({ type: "subscribe", path }));
+  await subscribed;
+  return { events };
 }
 
 describe.each(["local", "hub"] as const)("e2e: a box built only through MCP tools (%s backend)", (mode) => {
@@ -174,13 +171,13 @@ describe.each(["local", "hub"] as const)("e2e: a box built only through MCP tool
     expect(nombre(undone.summary)).toBe("TETE");
     expect(nombre(json(await ok("get_document_summary", {})).summary)).toBe("TETE");
 
-    // 11. Hub only: once an editor registers the path, reads are answered by the editor.
+    // 11. Hub only: an editor subscribed to the path sees the MCP's changes as events.
     if (mode === "hub") {
-      await ok("save_document", {}); // a clean workspace session lets the editor register
       const editor = await fakeEditor(hubPort, path);
-      const r = await ok("get_document_summary", {});
-      expect(r.text).toContain('"fake":true');
-      expect(editor.received).toEqual([{ op: "summary", path }]);
+      await ok("redo", {});
+      await vi.waitFor(() =>
+        expect(editor.events).toContainEqual(expect.objectContaining({ type: "changed", op: "redo", source: "mcp" })),
+      );
     }
   });
 });

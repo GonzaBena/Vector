@@ -342,7 +342,7 @@ describe("hub robustness", () => {
     expect(hub.count()).toBe(1);
   });
 
-  it("a refused connection is HUB_UNAVAILABLE; EDITOR_UNAVAILABLE only when the hub itself says so", async () => {
+  it("a refused connection is HUB_UNAVAILABLE; other codes come from the hub itself", async () => {
     const refused = new HubBackend(`ws://127.0.0.1:${await freePort()}/hub`);
     cleanups.push(() => refused.close());
     await expect(refused.send({ op: "summary", path: "/x.vct" })).rejects.toMatchObject({ code: "HUB_UNAVAILABLE" });
@@ -354,14 +354,14 @@ describe("hub robustness", () => {
       ws.on("message", (d) => {
         const m = JSON.parse(d.toString());
         if (m.type === "request") {
-          ws.send(JSON.stringify({ type: "response", id: m.id, ok: false, error: { code: "EDITOR_UNAVAILABLE", detail: "editor" } }));
+          ws.send(JSON.stringify({ type: "response", id: m.id, ok: false, error: { code: "BUSY", detail: "busy" } }));
         }
       }),
     );
     cleanups.push(() => new Promise<void>((r) => (wss.clients.forEach((c) => c.terminate()), wss.close(() => r()))));
     const backend = new HubBackend(`ws://127.0.0.1:${(wss.address() as { port: number }).port}/hub`);
     cleanups.push(() => backend.close());
-    await expect(backend.send({ op: "summary", path: "/x.vct" })).rejects.toMatchObject({ code: "EDITOR_UNAVAILABLE" });
+    await expect(backend.send({ op: "summary", path: "/x.vct" })).rejects.toMatchObject({ code: "BUSY" });
   });
 
   it("a hub restart on the same port is recovered by a reconnect", async () => {
@@ -467,8 +467,8 @@ describe("AutoBackend switch", () => {
 });
 
 describe("hint mapping", () => {
-  it("adds hints for BUSY, EDITOR_UNAVAILABLE and HUB_UNAVAILABLE and passes hub codes through", async () => {
-    const mk = (code: "BUSY" | "EDITOR_UNAVAILABLE" | "HUB_UNAVAILABLE" | "FILE_EXISTS"): Backend => ({
+  it("adds hints for BUSY and HUB_UNAVAILABLE and passes hub codes through", async () => {
+    const mk = (code: "BUSY" | "HUB_UNAVAILABLE" | "FILE_EXISTS"): Backend => ({
       kind: "local",
       send: async () => {
         const { VectorError } = await import("@vector/server");
@@ -480,9 +480,6 @@ describe("hint mapping", () => {
     const busy = await call(await connect(mk("BUSY")), "get_document_summary", { path });
     expect(busy.text).toMatch(/^BUSY: detalle/);
     expect(busy.text).toMatch(/reintent/);
-    const ed = await call(await connect(mk("EDITOR_UNAVAILABLE")), "get_document_summary", { path });
-    expect(ed.text).toMatch(/^EDITOR_UNAVAILABLE: detalle/);
-    expect(ed.text).toMatch(/editor/);
     const hub = await call(await connect(mk("HUB_UNAVAILABLE")), "get_document_summary", { path });
     expect(hub.text).toMatch(/^HUB_UNAVAILABLE: detalle/);
     expect(hub.text).toContain("pnpm vector serve");
