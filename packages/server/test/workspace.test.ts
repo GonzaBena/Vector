@@ -298,19 +298,51 @@ describe("save", () => {
     expect(qs.summary.layers[0]!.children!.map((n) => n.type)).toEqual(["rect"]);
   });
 
-  it("saveAs onto a file with its own autosave moves that autosave to .discarded", async () => {
+  it("saveAs overwrite:true onto a file with its own autosave moves that autosave to .discarded", async () => {
     const { p: q } = await crash();
     const qAuto = await readFile(`${q}.autosave`);
     const p = join(dirname(q), "other.vct");
     const w = workspace();
     await w.handle(createOp(p));
-    await w.handle({ op: "save", path: p, saveAs: q });
+    await w.handle({ op: "save", path: p, saveAs: q, overwrite: true });
     expect(Buffer.compare(await readFile(`${q}.autosave.discarded`), qAuto)).toBe(0);
     expect(await exists(`${q}.autosave`)).toBe(false);
     expect(w.isOpen(q)).toBe(true);
   });
 
-  it("saveAs may overwrite a file that is not open", async () => {
+  it("saveAs onto an existing file that is not open → FILE_EXISTS, target and its autosave untouched", async () => {
+    const { p: q } = await crash();
+    const qBytes = await readFile(q);
+    const qAuto = await readFile(`${q}.autosave`);
+    const p = join(dirname(q), "other.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    await rejects(w.handle({ op: "save", path: p, saveAs: q }), "FILE_EXISTS");
+    expect(Buffer.compare(await readFile(q), qBytes)).toBe(0);
+    expect(Buffer.compare(await readFile(`${q}.autosave`), qAuto)).toBe(0);
+    expect(w.isOpen(p)).toBe(true);
+    expect(w.isOpen(q)).toBe(false);
+    expect(w.isDirty(p)).toBe(true);
+  });
+
+  it("saveAs that loses the exclusive-create race → FILE_EXISTS (no overwrite)", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const q = join(dir, "b.vct");
+    const w = workspace({
+      link: async (from, to) => {
+        if (String(to) === q) await writeFile(q, "other process");
+        return nodeFs.link(from, to);
+      },
+    });
+    await w.handle(createOp(p));
+    await rejects(w.handle({ op: "save", path: p, saveAs: q }), "FILE_EXISTS");
+    expect(await readFile(q, "utf8")).toBe("other process");
+    expect(w.isOpen(p)).toBe(true);
+  });
+
+  it("saveAs overwrite:true replaces a file that is not open", async () => {
     const dir = await tmp();
     const p = join(dir, "a.vct");
     const q = join(dir, "b.vct");
@@ -318,8 +350,80 @@ describe("save", () => {
     const w = workspace();
     await w.handle(createOp(p));
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
-    await w.handle({ op: "save", path: p, saveAs: q });
+    await w.handle({ op: "save", path: p, saveAs: q, overwrite: true });
     expect(await nodesOnDisk(q)).toHaveLength(1);
+    expect((await readdir(dir)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("a file rewritten on disk by another process → FILE_CHANGED; nothing written, still dirty", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    // Another process opens the same file and saves its own version (different size and mtime).
+    const other = workspace();
+    await other.handle({ op: "open", path: p });
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    await other.handle({ op: "createNode", path: p, node: { type: "ellipse" } });
+    await other.handle({ op: "createNode", path: p, node: { type: "ellipse" } });
+    await other.handle({ op: "save", path: p });
+    const theirs = await readFile(p);
+    const e = await rejects(w.handle({ op: "save", path: p }), "FILE_CHANGED");
+    expect(e.detail).toBe("el archivo cambió en disco desde que se abrió (otro proceso lo guardó)");
+    expect(Buffer.compare(await readFile(p), theirs)).toBe(0);
+    expect(w.isDirty(p)).toBe(true);
+    expect((await readdir(dir)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("an mtime-only change on disk is also FILE_CHANGED", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await ageFile(p);
+    await rejects(w.handle({ op: "save", path: p }), "FILE_CHANGED");
+  });
+
+  it("force:true saves over another process's version", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    await writeFile(p, "someone else");
+    await w.handle({ op: "save", path: p, force: true });
+    expect((await nodesOnDisk(p)).map((n) => n.type)).toEqual(["rect"]);
+    expect(w.isDirty(p)).toBe(false);
+  });
+
+  it("two consecutive saves from the same session work; a file deleted on disk is recreated", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    await w.handle({ op: "save", path: p });
+    await w.handle({ op: "createNode", path: p, node: { type: "ellipse" } });
+    await w.handle({ op: "save", path: p });
+    expect(await nodesOnDisk(p)).toHaveLength(2);
+    await nodeFs.unlink(p);
+    await w.handle({ op: "save", path: p });
+    expect(await nodesOnDisk(p)).toHaveLength(2);
+    await w.handle({ op: "save", path: p });
+  });
+
+  it("an opened file can be saved; save writes through a unique tmp", async () => {
+    const p = join(await tmp(), "a.vct");
+    await workspace().handle(createOp(p));
+    const tmps: string[] = [];
+    const w = workspace({
+      writeFile: async (path, data) => {
+        if (String(path).endsWith(".tmp")) tmps.push(String(path));
+        return nodeFs.writeFile(path, data);
+      },
+    });
+    await w.handle({ op: "open", path: p });
+    await w.handle({ op: "save", path: p });
+    expect(tmps).toHaveLength(1);
+    expect(tmps[0]).not.toBe(`${p}.tmp`);
+    expect(tmps[0]!.startsWith(`${p}.${process.pid}.`)).toBe(true);
   });
 
   it("saveAs onto another open document → FILE_EXISTS", async () => {

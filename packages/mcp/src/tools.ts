@@ -6,6 +6,8 @@ import type { Backend } from "./backend";
 const HINTS: Partial<Record<VectorError["code"], string>> = {
   RECOVERY_AVAILABLE:
     "Hay cambios sin guardar de una sesión anterior: reintentá con recover:true para recuperarlos o recover:false para descartarlos (se guardan como .autosave.discarded).",
+  FILE_CHANGED:
+    "Otro proceso guardó este archivo. Cerralo y volvé a abrirlo para ver su versión, o reintentá con force:true para sobrescribirla.",
   BUSY: "El documento está ocupado con otra operación: reintentá en unos instantes.",
   HUB_UNKNOWN:
     "Hay algo en el puerto que no es Vector, o el hub no responde: revisá que `vector serve` esté corriendo y el puerto (VECTOR_PORT).",
@@ -72,8 +74,19 @@ export function registerTools(server: McpServer, backend: Backend): void {
   tool(
     "save_document",
     "save",
-    "Guarda el documento. Con `saveAs` (ruta absoluta .vct) guarda una copia en otra ruta.",
-    { path, saveAs: z.string().optional().describe("Ruta absoluta .vct de destino.") },
+    "Guarda el documento. Con `saveAs` (ruta absoluta .vct) lo guarda en otra ruta y sigue trabajando sobre ella. Si otro proceso guardó el archivo desde que se abrió, falla con FILE_CHANGED sin escribir nada (los cambios siguen en el autosave). Si `saveAs` ya existe en disco, falla con FILE_EXISTS salvo `overwrite:true`.",
+    {
+      path,
+      saveAs: z.string().optional().describe("Ruta absoluta .vct de destino."),
+      force: z
+        .boolean()
+        .optional()
+        .describe("true: guardar aunque otro proceso haya guardado el archivo. CUIDADO: sobrescribe y pierde los cambios de ese otro proceso."),
+      overwrite: z
+        .boolean()
+        .optional()
+        .describe("true: permitir que `saveAs` reemplace un archivo existente (su autosave se guarda como .autosave.discarded)."),
+    },
   );
   tool(
     "new_from_template",

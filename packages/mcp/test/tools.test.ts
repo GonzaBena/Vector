@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { createServer } from "node:net";
-import { readFile, stat, utimes } from "node:fs/promises";
+import { readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Workspace, startServer } from "@vector/server";
 import { AutoBackend, LocalBackend, HubBackend, connectBackend, type Backend } from "../src/backend";
@@ -127,6 +127,24 @@ describe("tools (local backend)", () => {
     expect(ext.text).toMatch(/^INVALID_PATH: .*\.svg/);
     const { tools } = await client.listTools();
     expect(tools.find((t) => t.name === "export")!.description).toMatch(/extensión/);
+  });
+
+  it("save_document: FILE_CHANGED with the Spanish hint, then force:true saves; saveAs needs overwrite", async () => {
+    const { dir, path, client } = await setup();
+    await call(client, "create_node", { path, node: rect });
+    await writeFile(path, "otro proceso");
+    const r = await call(client, "save_document", { path });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^FILE_CHANGED: /);
+    expect(r.text).toContain("force:true");
+    expect(await readFile(path, "utf8")).toBe("otro proceso");
+    expect((await call(client, "save_document", { path, force: true })).isError).toBe(false);
+    const other = join(dir, "b.vct");
+    await writeFile(other, "ajeno");
+    const fe = await call(client, "save_document", { path, saveAs: other });
+    expect(fe.text).toMatch(/^FILE_EXISTS/);
+    expect(await readFile(other, "utf8")).toBe("ajeno");
+    expect((await call(client, "save_document", { path, saveAs: other, overwrite: true })).isError).toBe(false);
   });
 
   it("export pdf writes the file", async () => {

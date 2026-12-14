@@ -30,8 +30,16 @@ export type WorkspaceDeps = {
 
 type Of<K extends FileOperation["op"]> = Extract<FileOperation, { op: K }>;
 
-/** An open document. `path` changes when a `saveAs` re-keys the session. */
-type Entry = { path: string; session: DocumentSession };
+/** What the file on disk looked like when this process last read or wrote it. */
+type DiskStamp = { mtimeMs: number; size: number };
+
+/**
+ * An open document. `path` changes when a `saveAs` re-keys the session. `disk` is the file's
+ * stamp at load or at the last successful save/create (undefined if it could not be read).
+ */
+type Entry = { path: string; session: DocumentSession; disk: DiskStamp | undefined };
+
+const FILE_CHANGED_DETAIL = "el archivo cambió en disco desde que se abrió (otro proceso lo guardó)";
 
 const MM_PER_INCH = 25.4;
 const PREVIEW_PX = 256;
@@ -173,12 +181,16 @@ export class Workspace {
   ): Promise<{ entry: Entry; recoveredAvailable: boolean }> {
     const notFound = (e: unknown) =>
       new VectorError("FILE_NOT_FOUND", `${path}: ${e instanceof Error ? e.message : String(e)}`);
-    let mtime: number;
+    let disk: DiskStamp;
     try {
-      mtime = (await this.fs.stat(path)).mtimeMs;
+      const st = await this.fs.stat(path);
+      // Stamped before the read: a write in between reads newer bytes with an older stamp, so the
+      // next save reports FILE_CHANGED (safe) instead of silently overwriting.
+      disk = { mtimeMs: st.mtimeMs, size: st.size };
     } catch (e) {
       throw notFound(e);
     }
+    const mtime = disk.mtimeMs;
 
     const auto = autosavePath(path);
     let autoMtime: number | undefined;
@@ -217,7 +229,7 @@ export class Workspace {
       if (recoveredAvailable) await this.discardAutosave(path);
     }
 
-    const entry = this.register(path, file);
+    const entry = this.register(path, file, disk);
     if (recovered) entry.session.markDirty();
     return { entry, recoveredAvailable };
   }
@@ -233,15 +245,25 @@ export class Workspace {
     }
   }
 
-  private register(path: string, file: VctFile): Entry {
+  private register(path: string, file: VctFile, disk: DiskStamp | undefined): Entry {
     const session = new DocumentSession(file, {
       systemFonts: this.deps.systemFonts,
       readFile: this.deps.readFile ?? ((p) => this.fs.readFile(p)),
       fs: this.fs,
     });
-    const entry: Entry = { path, session };
+    const entry: Entry = { path, session, disk };
     this.sessions.set(path, entry);
     return entry;
+  }
+
+  /** The file's current stamp, or undefined if it cannot be stat'ed (missing, unreadable). */
+  private async stamp(path: string): Promise<DiskStamp | undefined> {
+    try {
+      const st = await this.fs.stat(path);
+      return { mtimeMs: st.mtimeMs, size: st.size };
+    } catch {
+      return undefined;
+    }
   }
 
   private async summary(entry: Entry) {
@@ -290,7 +312,7 @@ export class Workspace {
       if (isEexist(e)) throw new VectorError("FILE_EXISTS", path);
       throw writeFailed(path, e);
     }
-    const entry = this.register(path, { ...file, preview });
+    const entry = this.register(path, { ...file, preview }, await this.stamp(path));
     return { summary: await this.summary(entry), recoveredAvailable: false };
   }
 
@@ -308,16 +330,28 @@ export class Workspace {
     const target = op.saveAs ?? op.path;
     if (target !== op.path && this.sessions.has(target)) throw new VectorError("FILE_EXISTS", `${target} is open`);
     const entry = this.sessions.get(op.path) ?? (await this.load(op.path, "implicit")).entry;
+    const sameFile = target === entry.path;
+    // Checked before anything changes (fonts are embedded below): a refused save leaves the
+    // session as it was, dirty, with its autosave holding the edits.
+    if (sameFile && op.force !== true) await this.assertUnchanged(entry);
+    if (!sameFile && op.overwrite !== true) await this.assertFree(target);
     return this.tracked(entry, async () => {
       await entry.session.embedFontsUnlocked();
       const { bytes } = await this.encode(entry.session.file);
-      // Overwriting another file is the caller's choice, but its recovery data is kept by hand.
-      if (target !== entry.path) await this.discardAutosave(target);
       try {
-        await writeAtomic(this.fs, target, bytes);
+        if (sameFile || op.overwrite === true) {
+          // Overwriting another file is the caller's choice, but its recovery data is kept by hand.
+          if (!sameFile) await this.discardAutosave(target);
+          await writeAtomic(this.fs, target, bytes, uniqueTmp(target));
+        } else {
+          await writeExclusive(this.fs, target, bytes);
+        }
       } catch (e) {
+        if (e instanceof VectorError) throw e;
+        if (!sameFile && op.overwrite !== true && isEexist(e)) throw new VectorError("FILE_EXISTS", target);
         throw writeFailed(target, e);
       }
+      entry.disk = await this.stamp(target);
       // The file is saved: a leftover autosave is older than it, so open will not offer it.
       await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);
       entry.session.markSaved();
@@ -329,6 +363,19 @@ export class Workspace {
       }
       return { path: target, bytes: bytes.byteLength };
     });
+  }
+
+  /**
+   * FILE_CHANGED if the file on disk is not the one this session loaded or last saved (another
+   * process saved it). A missing file is fine: the save recreates it.
+   */
+  private async assertUnchanged(entry: Entry): Promise<void> {
+    if (entry.disk === undefined) return;
+    const now = await this.stamp(entry.path);
+    if (now === undefined) return;
+    if (now.mtimeMs !== entry.disk.mtimeMs || now.size !== entry.disk.size) {
+      throw new VectorError("FILE_CHANGED", FILE_CHANGED_DETAIL);
+    }
   }
 
   private async autosave(entry: Entry): Promise<void> {

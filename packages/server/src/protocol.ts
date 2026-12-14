@@ -18,6 +18,7 @@ export type VectorErrorCode =
   | "NODE_NOT_FOUND"
   | "FILE_NOT_FOUND"
   | "FILE_EXISTS"
+  | "FILE_CHANGED"
   | "NOT_OPEN"
   | "INVALID_VCT"
   | "INVALID_IMAGE"
@@ -133,7 +134,13 @@ export const FileOperationSchema = [
    */
   op("open", { recover: z.boolean().optional() }),
   op("newFromTemplate", { templatePath: vctPath, name: z.string().optional() }),
-  op("save", { saveAs: vctPath.optional() }),
+  /**
+   * Saves to `path` (or to `saveAs`, re-keying the session). Fails with FILE_CHANGED when `path`
+   * changed on disk since it was loaded or last saved (another process saved it) unless `force`.
+   * A `saveAs` target that exists on disk fails with FILE_EXISTS unless `overwrite` (its
+   * autosave then moves to `.discarded`).
+   */
+  op("save", { saveAs: vctPath.optional(), force: z.boolean().optional(), overwrite: z.boolean().optional() }),
   op("close", {}),
 ] as const;
 

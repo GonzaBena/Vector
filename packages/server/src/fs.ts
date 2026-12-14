@@ -5,7 +5,7 @@ export type FsFacade = {
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
   rename(from: string, to: string): Promise<void>;
-  stat(path: string): Promise<{ mtimeMs: number; isDirectory(): boolean }>;
+  stat(path: string): Promise<{ mtimeMs: number; size: number; isDirectory(): boolean }>;
   unlink(path: string): Promise<void>;
   /** Hard link; fails with EEXIST if `to` exists. Used for exclusive creation. */
   link(existing: string, to: string): Promise<void>;
@@ -42,10 +42,11 @@ export async function removeIfExists(fs: FsFacade, path: string): Promise<void> 
 }
 
 /**
- * Writes `tmp` (default `<path>.tmp`) then renames it over `path`, so `path` is either the old
- * file or the complete new one. On failure the tmp is removed (best effort) and the error rethrown.
+ * Writes `tmp` (default: a unique tmp next to `path`) then renames it over `path`, so `path` is
+ * either the old file or the complete new one. On failure the tmp is removed (best effort) and the
+ * error rethrown.
  */
-export async function writeAtomic(fs: FsFacade, path: string, data: Uint8Array, tmp = `${path}.tmp`): Promise<void> {
+export async function writeAtomic(fs: FsFacade, path: string, data: Uint8Array, tmp = uniqueTmp(path)): Promise<void> {
   try {
     await fs.writeFile(tmp, data);
     await fs.rename(tmp, path);
