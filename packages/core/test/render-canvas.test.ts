@@ -144,6 +144,7 @@ describe("renderToContext", () => {
     const rec = render([createGroup([mask, child], { clip: true })]);
     const c = rec.calls();
     expect(c.indexOf("clip")).toBeGreaterThan(-1);
+    expect(c.indexOf("transform")).toBeLessThan(c.indexOf("clip")); // group transform first
     expect(c.indexOf("clip")).toBeLessThan(c.indexOf("fill"));
     // the mask path is in group space (mask matrix baked in)
     expect(rec.callsOf("moveTo")[0]).toEqual([2, 0]);
@@ -155,8 +156,11 @@ describe("renderToContext", () => {
     const mask = createText({ content: "" });
     const rec = render([createGroup([mask, createRect({ style: red })], { clip: true })]);
     const c = rec.calls();
-    expect(c.indexOf("clip")).toBeGreaterThan(-1);
-    expect(c.indexOf("clip")).toBeLessThan(c.indexOf("fill"));
+    const at = c.indexOf("clip");
+    // zero-area path right before clip
+    expect(c.slice(at - 3, at + 1)).toEqual(["beginPath", "moveTo", "closePath", "clip"]);
+    expect(rec.callsOf("moveTo")[0]).toEqual([0, 0]);
+    expect(at).toBeLessThan(c.indexOf("fill"));
   });
 
   it("group mask does not clip", () => {
@@ -189,6 +193,47 @@ describe("renderToContext", () => {
     expectExportError(() => render([createImage("other")]), "MISSING_ASSET");
     expectExportError(() => render([createImage("other", { width: 0 })]), "MISSING_ASSET");
     expect(render([createImage("img", { width: 0 })]).calls()).toEqual([]);
+  });
+
+  it("missing image inside a clip group throws before any drawing call", () => {
+    const rec = new RecordingContext();
+    const tree = createGroup(
+      [createRect(), createRect({ style: red }), createGroup([createImage("other")])],
+      { clip: true },
+    );
+    expectExportError(
+      () =>
+        renderToContext(rec.ctx, docWith([createRect({ style: red }), tree]), {
+          fonts: lib,
+          images: new Map(),
+          background: rgb(255, 255, 255),
+        }),
+      "MISSING_ASSET",
+    );
+    expect(rec.log).toEqual([]);
+    expect(rec.balanced()).toBe(true);
+  });
+
+  it("an image used as a clip mask needs no handle (it is never drawn)", () => {
+    const rec = render([createGroup([createImage("other"), createRect({ style: red })], { clip: true })]);
+    expect(rec.calls()).toContain("clip");
+  });
+
+  it("an unexpected throw mid-render unwinds open saves", () => {
+    const rec = new RecordingContext();
+    let n = 0;
+    const throwing = new Proxy(rec.ctx, {
+      get(t, k) {
+        if (k === "fill" && ++n === 1) return () => { throw new Error("boom"); };
+        const v = Reflect.get(t, k);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+      set: (t, k, v) => Reflect.set(t, k, v),
+    });
+    const tree = createGroup([createRect(), createGroup([createRect({ style: red })])], { clip: true });
+    expect(() => renderToContext(throwing, docWith([tree]), { fonts: lib, images: new Map() })).toThrow("boom");
+    expect(rec.calls()).toContain("clip");
+    expect(rec.balanced()).toBe(true);
   });
 
   it("hidden image with missing handle is fine", () => {

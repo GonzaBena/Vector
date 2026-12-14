@@ -33,7 +33,19 @@ type Ctx = {
   g: Render2DContext;
   opts: RenderOptions;
   layouts: Map<string, TextLayout>;
+  /** save()s currently open, so a throw can unwind them. */
+  depth: number;
 };
+
+function save(ctx: Ctx): void {
+  ctx.g.save();
+  ctx.depth++;
+}
+
+function restore(ctx: Ctx): void {
+  ctx.g.restore();
+  ctx.depth--;
+}
 
 /** Opaque CSS color; the color's alpha goes through globalAlpha instead. */
 function opaqueCss(c: Color): string {
@@ -103,13 +115,14 @@ function drawHandle(
   handle: unknown,
   node: SceneNode & { width: number; height: number },
   opacity: number,
-  g: Render2DContext,
+  ctx: Ctx,
 ): void {
-  g.save();
+  const g = ctx.g;
+  save(ctx);
   applyMatrix(fromTransform(node.transform), g);
   g.globalAlpha = opacity;
   g.drawImage(handle, 0, 0, node.width, node.height);
-  g.restore();
+  restore(ctx);
 }
 
 /** `opacity` is the product of all ancestor group opacities. */
@@ -123,13 +136,13 @@ function renderNode(node: SceneNode, ctx: Ctx, opacity: number): void {
     const handle = ctx.opts.images.get(node.asset);
     if (handle === undefined) throw new ExportError("MISSING_ASSET", `no image for asset "${node.asset}"`);
     if (node.width === 0 || node.height === 0) return;
-    drawHandle(handle, node, own, g);
+    drawHandle(handle, node, own, ctx);
     return;
   }
   if (node.type === "reference") {
     const raster = ctx.opts.references?.get(`${node.asset}#${node.page}`);
     if (raster !== undefined) {
-      if (node.width !== 0 && node.height !== 0) drawHandle(raster, node, own, g);
+      if (node.width !== 0 && node.height !== 0) drawHandle(raster, node, own, ctx);
       return;
     }
   }
@@ -137,15 +150,15 @@ function renderNode(node: SceneNode, ctx: Ctx, opacity: number): void {
   if (!outline || !hasSegments(outline)) return;
   const style: Style = node.type === "reference" ? { fill: null, stroke: REFERENCE_STROKE } : node.style;
   if (!style.fill && !drawnStroke(style)) return;
-  g.save();
+  save(ctx);
   applyMatrix(fromTransform(node.transform), g);
   paintOutline(outline, style, own, g);
-  g.restore();
+  restore(ctx);
 }
 
 function renderGroup(grp: GroupNode, ctx: Ctx, opacity: number): void {
   const g = ctx.g;
-  g.save();
+  save(ctx);
   applyMatrix(fromTransform(grp.transform), g);
   let kids = grp.children;
   if (grp.clip && kids.length > 0) {
@@ -167,39 +180,62 @@ function renderGroup(grp: GroupNode, ctx: Ctx, opacity: number): void {
   }
   const own = opacity * grp.opacity;
   for (const k of kids) renderNode(k, ctx, own);
-  g.restore();
+  restore(ctx);
+}
+
+/**
+ * Throws MISSING_ASSET for any image the traversal would reach without a handle. Same visibility
+ * rules as renderNode/renderGroup (a clip mask is never drawn, so its asset is not needed).
+ */
+function checkImages(nodes: readonly SceneNode[], images: Map<string, unknown>): void {
+  for (const n of nodes) {
+    if (!n.visible) continue;
+    if (n.type === "group") checkImages(n.clip ? n.children.slice(1) : n.children, images);
+    else if (n.type === "image" && images.get(n.asset) === undefined)
+      throw new ExportError("MISSING_ASSET", `no image for asset "${n.asset}"`);
+  }
 }
 
 /**
  * Draws the resolved document onto a 2D canvas context, in mm: the caller sets the px/mm scale
  * (and any offset) with `ctx.transform` beforehand. Same traversal as exportSvg/exportPdf; text
  * is filled as outlines. Leaves the context state as it found it (every change is inside
- * save/restore).
+ * save/restore, unwound even if drawing throws).
  *
- * Throws ExportError: MISSING_ASSET when a visible image has no handle in `opts.images`,
- * MISSING_FONT for printable text whose font can't be matched.
+ * The caller must pass a context in default state for everything the renderer does not set:
+ * `lineDashOffset`, `globalCompositeOperation`, shadows, `filter` and image smoothing are not
+ * reset here.
+ *
+ * Throws ExportError before touching the context: MISSING_ASSET when a visible image has no
+ * handle in `opts.images`, MISSING_FONT for printable text whose font can't be matched.
  */
 export function renderToContext(ctx: Render2DContext, doc: VectorDocument, opts: RenderOptions): void {
   const { doc: resolved, layouts } = resolveDocument(doc, opts.fonts);
   assertTextLaidOut(resolved, layouts);
-  const bg = opts.background;
-  if (bg) {
-    const { width: w, height: h } = resolved.page;
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(w, 0);
-    ctx.lineTo(w, h);
-    ctx.lineTo(0, h);
-    ctx.closePath();
-    ctx.globalAlpha = bg.a;
-    ctx.fillStyle = opaqueCss(bg);
-    ctx.fill("nonzero");
-    ctx.restore();
-  }
-  const c: Ctx = { g: ctx, opts, layouts };
-  for (const layer of resolved.layers) {
-    if (!layer.visible) continue;
-    for (const n of layer.children) renderNode(n, c, 1);
+  for (const layer of resolved.layers) if (layer.visible) checkImages(layer.children, opts.images);
+  const c: Ctx = { g: ctx, opts, layouts, depth: 0 };
+  try {
+    const bg = opts.background;
+    if (bg) {
+      const { width: w, height: h } = resolved.page;
+      save(c);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(w, 0);
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.globalAlpha = bg.a;
+      ctx.fillStyle = opaqueCss(bg);
+      ctx.fill("nonzero");
+      restore(c);
+    }
+    for (const layer of resolved.layers) {
+      if (!layer.visible) continue;
+      for (const n of layer.children) renderNode(n, c, 1);
+    }
+  } finally {
+    // Unwind whatever an unexpected throw left open (no-op on success).
+    while (c.depth > 0) restore(c);
   }
 }
