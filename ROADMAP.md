@@ -34,7 +34,19 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
     a `@vector/core` o a un módulo compartido, antes de que el editor del navegador las necesite;
   - el editor debe seguir las notas del protocolo del hub, en el docblock de
     `packages/server/src/hub.ts` (`hello`, `opened`/`registered`/`conflict`, `closed`, timeouts);
-  - los menores diferidos de la revisión final (plan 2) y los heredados del núcleo:
+  - normalizar rutas con `realpath`: hoy un symlink o una ruta escrita con otras mayúsculas
+    (en sistemas de archivos que no las distinguen) esquiva el registro del hub;
+  - un lock del documento entre procesos o un archivo de descubrimiento del hub (hoy dos procesos
+    sin servidor solo se enteran al guardar, con `FILE_CHANGED`);
+  - volver a local ante `HUB_UNAVAILABLE`, una vez que el re-registro del editor verifique el
+    archivo en disco (hasta entonces el cambio al hub es definitivo);
+  - el `maxPx` de 16384 del export PNG puede pedir ~1 GiB de RAM: bajar el tope o renderizar por
+    franjas;
+  - la entrada de deshacer `embedFonts` que crea `save`/`export` (ensucia el historial y el
+    documento queda "sin guardar" si el guardado falla);
+  - los menores diferidos de la revisión final del plan 2:
+    [`docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md`](docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md);
+  - y los heredados del núcleo:
     [`docs/superpowers/reviews/2026-12-13-vector-core-final-review.md`](docs/superpowers/reviews/2026-12-13-vector-core-final-review.md),
     sección *Resolution*.
 - **Forma de trabajo:** el plan se ejecuta con subagentes, pero cada tarea arranca solo
@@ -45,8 +57,16 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 - **Servidor:** `pnpm vector serve [--port N]` (puerto por defecto 7431, o `VECTOR_PORT`). Sirve el
   editor y el hub WebSocket.
 - **MCP:** Claude Code toma `.mcp.json` solo al abrir el proyecto y pide aprobación la primera vez.
+- **Puerto propio:** si usás `--port N` o `VECTOR_PORT`, poné también
+  `"env": {"VECTOR_PORT": "N"}` en la entrada del servidor en `.mcp.json`. Si no, el MCP no encuentra
+  el servidor y trabaja directo sobre los archivos.
 - **Con o sin servidor:** el MCP funciona sin el servidor (edita los archivos directamente) y pasa
-  a usarlo si aparece uno.
+  a usarlo si aparece uno. El cambio es de ida: si después el servidor se detiene, el MCP responde
+  `HUB_UNAVAILABLE` hasta que lo vuelvas a iniciar (mismo puerto) o reinicies el MCP (`/mcp`).
+- **Dos sesiones de Claude sobre el mismo archivo, sin servidor:** no se coordinan mientras editan,
+  pero al guardar se detecta `FILE_CHANGED` (otro proceso guardó el archivo) y no se pisa nada: se
+  cierra y se vuelve a abrir para ver la otra versión, o se guarda con `force:true` para
+  sobrescribirla. `saveAs` sobre un archivo existente falla con `FILE_EXISTS` salvo `overwrite:true`.
 - **Autosave:** los cambios sin guardar se autoguardan en `<archivo>.autosave`; al abrir, si
   quedó uno, `open_document` falla con `RECOVERY_AVAILABLE` y se elige `recover:true` (recuperar) o
   `recover:false` (descartar).
