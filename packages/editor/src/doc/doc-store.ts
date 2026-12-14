@@ -187,7 +187,11 @@ export class DocStore {
         throw e;
       }
       if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
-      if (this.snap.path !== path) return;
+      if (this.snap.path !== path) {
+        // Moved (a Save As elsewhere) or replaced meanwhile: the preview this exec sent is done either way.
+        if (this.snap.preview !== null) this.update({ preview: null });
+        return;
+      }
       // Our own event may have refreshed already.
       if (r.version > this.known) await this.refreshQuietly();
       this.update({ preview: null });

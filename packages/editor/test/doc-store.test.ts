@@ -6,6 +6,7 @@ import { createRect, readVct, type Command, type SceneNode, type VectorDocument 
 import { HubClient, HubError } from "../src/net/hub-client";
 import { DocStore, type Notice } from "../src/doc/doc-store";
 import { cleanup, hubUrl, McpClient, onCleanup, serve, tmp, until, type Server } from "./hub-support";
+import { fakeStore } from "./fake-hub";
 
 afterEach(cleanup);
 
@@ -108,6 +109,23 @@ describe("DocStore", () => {
     expect(store.displayDocument).toBe(store.getSnapshot().document);
     expect(store.getSnapshot().preview).toBeNull();
     expect(invalid).toBe(1);
+  });
+
+  it("an exec whose document moves (Save As elsewhere) while in flight still clears the preview", async () => {
+    const { hub, store } = fakeStore();
+    hub.setStatus("open");
+    await store.open(hub.path);
+    const move: Command[] = [{ type: "updateDocument", patch: { name: "Arrastre" } }];
+    store.setPreview(move);
+    let answer!: (r: unknown) => void;
+    const plain = hub.request.bind(hub);
+    hub.request = <T,>(op: Record<string, unknown>) =>
+      op.op === "commands" ? new Promise<T>((r) => (answer = r as (v: unknown) => void)) : plain<T>(op);
+    const done = store.exec(move, "Mover");
+    hub.emit({ type: "moved", from: hub.path, to: "/tmp/otra.vct" });
+    answer({ version: 1 });
+    await done;
+    expect(store.getSnapshot()).toMatchObject({ path: "/tmp/otra.vct", preview: null });
   });
 
   it("a failed exec clears the preview, keeps the document and throws", async () => {
