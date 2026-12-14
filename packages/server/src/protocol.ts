@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import {
   BindingPropertySchema,
@@ -28,7 +28,9 @@ export type VectorErrorCode =
   | "NOTHING_TO_REDO"
   | "EDITOR_UNAVAILABLE"
   | "EXPORT_FAILED"
-  | "INVALID_DPI";
+  | "INVALID_DPI"
+  | "RECOVERY_AVAILABLE"
+  | "WRITE_FAILED";
 
 export class VectorError extends Error {
   readonly code: VectorErrorCode;
@@ -182,7 +184,12 @@ export type OperationName = Operation["op"];
 /** Raises INVALID_PATH for path problems and INVALID_OPERATION for anything else. */
 export function parseOperation(input: unknown): Operation {
   const r = OperationSchema.safeParse(input);
-  if (r.success) return r.data;
+  if (r.success) {
+    // Normalize so "/a/./b.vct" and "/a/b.vct" are the same document.
+    const out: Record<string, unknown> = { ...r.data };
+    for (const k of PATH_KEYS) if (typeof out[k] === "string") out[k] = resolve(out[k]);
+    return out as Operation;
+  }
   const issues = r.error.issues;
   const pathIssue = issues.find((i) => {
     const last = i.path.at(-1);

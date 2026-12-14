@@ -1,6 +1,6 @@
 import { createDocument, newFromTemplate, readVct, writeVct, type VctFile } from "@vector/core";
 import type { SystemFonts } from "./fonts/system";
-import { isEnoent, nodeFsFacade, removeIfExists, writeAtomic, type FsFacade } from "./fs";
+import { isEexist, isEnoent, nodeFsFacade, removeIfExists, uniqueTmp, writeAtomic, writeExclusive, type FsFacade } from "./fs";
 import {
   parseOperation,
   toVectorError,
@@ -37,6 +37,10 @@ const MM_PER_INCH = 25.4;
 const PREVIEW_PX = 256;
 
 const autosavePath = (path: string) => `${path}.autosave`;
+
+function writeFailed(path: string, e: unknown): VectorError {
+  return new VectorError("WRITE_FAILED", `${path}: ${e instanceof Error ? e.message : String(e)}`);
+}
 
 /**
  * Connects in-memory DocumentSessions to `.vct` files: one session per path, one operation in
@@ -124,7 +128,7 @@ export class Workspace {
   }
 
   private async sessionOp(op: SessionOperation): Promise<OperationResult> {
-    const entry = this.sessions.get(op.path) ?? (await this.load(op.path, false)).entry;
+    const entry = this.sessions.get(op.path) ?? (await this.load(op.path, "implicit")).entry;
     return this.tracked(entry, () => entry.session.apply(op));
   }
 
@@ -150,11 +154,20 @@ export class Workspace {
     const existing = this.sessions.get(path);
     // Already open: never reload (that would drop unsaved edits).
     if (existing) return { summary: await this.summary(existing), recoveredAvailable: false };
-    const { entry, recoveredAvailable } = await this.load(path, recover);
+    const { entry, recoveredAvailable } = await this.load(path, recover ? "recover" : "discard");
     return { summary: await this.summary(entry), recoveredAvailable };
   }
 
-  private async load(path: string, recover: boolean): Promise<{ entry: Entry; recoveredAvailable: boolean }> {
+  /**
+   * Opens `path` from disk. When `<path>.autosave` is at least as new as the file:
+   * - "implicit" (an op other than open): RECOVERY_AVAILABLE, nothing opened or changed;
+   * - "recover": the session starts from the autosave, dirty;
+   * - "discard": the autosave is moved to `<path>.autosave.discarded` (still recoverable by hand).
+   */
+  private async load(
+    path: string,
+    mode: "implicit" | "recover" | "discard",
+  ): Promise<{ entry: Entry; recoveredAvailable: boolean }> {
     let mtime: number;
     let bytes: Uint8Array;
     try {
@@ -165,14 +178,32 @@ export class Workspace {
     }
     let file = readVct(bytes);
 
-    let recoveredAvailable = false;
+    const auto = autosavePath(path);
+    let autoMtime: number | undefined;
     try {
-      recoveredAvailable = (await this.fs.stat(autosavePath(path))).mtimeMs > mtime;
+      autoMtime = (await this.fs.stat(auto)).mtimeMs;
     } catch {
       // no (readable) autosave
     }
-    const recovered = recover && recoveredAvailable;
-    if (recovered) file = readVct(await this.fs.readFile(autosavePath(path)));
+    // >=: an autosave written in the same mtime tick as the file must not be lost.
+    const recoveredAvailable = autoMtime !== undefined && autoMtime >= mtime;
+    if (recoveredAvailable && mode === "implicit") {
+      throw new VectorError(
+        "RECOVERY_AVAILABLE",
+        `${path} has unsaved changes from ${new Date(autoMtime!).toISOString()}; call open with recover: true to restore them or recover: false to discard`,
+      );
+    }
+    const recovered = recoveredAvailable && mode === "recover";
+    if (recovered) {
+      try {
+        file = readVct(await this.fs.readFile(auto));
+      } catch (e) {
+        const detail = toVectorError(e).detail ?? "unreadable";
+        throw new VectorError("INVALID_VCT", `${auto}: ${detail}; open with recover: false to discard it`);
+      }
+    } else if (recoveredAvailable) {
+      await this.fs.rename(auto, `${auto}.discarded`);
+    }
 
     const entry = this.register(path, file);
     if (recovered) entry.session.markDirty();
@@ -214,7 +245,7 @@ export class Workspace {
     return this.writeAndOpen(op.path, file);
   }
 
-  /** FILE_EXISTS if `path` is open or exists on disk. */
+  /** FILE_EXISTS if `path` is open or exists on disk (early check; the link in writeExclusive is the real guard). */
   private async assertFree(path: string): Promise<void> {
     if (this.sessions.has(path)) throw new VectorError("FILE_EXISTS", path);
     try {
@@ -228,7 +259,12 @@ export class Workspace {
 
   private async writeAndOpen(path: string, file: VctFile): Promise<OpenResult> {
     const { bytes, preview } = await this.encode(file);
-    await writeAtomic(this.fs, path, bytes);
+    try {
+      await writeExclusive(this.fs, path, bytes);
+    } catch (e) {
+      if (isEexist(e)) throw new VectorError("FILE_EXISTS", path);
+      throw writeFailed(path, e);
+    }
     const entry = this.register(path, { ...file, preview });
     return { summary: await this.summary(entry), recoveredAvailable: false };
   }
@@ -246,11 +282,15 @@ export class Workspace {
   private async save(op: Of<"save">): Promise<SaveResult> {
     const target = op.saveAs ?? op.path;
     if (target !== op.path && this.sessions.has(target)) throw new VectorError("FILE_EXISTS", `${target} is open`);
-    const entry = this.sessions.get(op.path) ?? (await this.load(op.path, false)).entry;
+    const entry = this.sessions.get(op.path) ?? (await this.load(op.path, "implicit")).entry;
     return this.tracked(entry, async () => {
-      await entry.session.embedFonts();
+      await entry.session.embedFontsUnlocked();
       const { bytes } = await this.encode(entry.session.file);
-      await writeAtomic(this.fs, target, bytes);
+      try {
+        await writeAtomic(this.fs, target, bytes);
+      } catch (e) {
+        throw writeFailed(target, e);
+      }
       // The file is saved: a leftover autosave is older than it, so open will not offer it.
       await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);
       entry.session.markSaved();
@@ -266,7 +306,8 @@ export class Workspace {
 
   private async autosave(entry: Entry): Promise<void> {
     try {
-      await writeAtomic(this.fs, autosavePath(entry.path), writeVct(entry.session.file));
+      const auto = autosavePath(entry.path);
+      await writeAtomic(this.fs, auto, writeVct(entry.session.file), uniqueTmp(auto));
     } catch (e) {
       if (this.warned.has(entry.path)) return;
       this.warned.add(entry.path);

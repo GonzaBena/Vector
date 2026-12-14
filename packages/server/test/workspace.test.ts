@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import * as nodeFs from "node:fs/promises";
 import { mkdtemp, readFile, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDocument, createText, readVct, writeVct, type SceneNode } from "@vector/core";
 import { SystemFonts } from "../src/fonts/system";
@@ -56,6 +56,16 @@ async function nodesOnDisk(path: string): Promise<SceneNode[]> {
   return f.document.layers.flatMap((l) => allNodes(l.children));
 }
 
+/** Creates a file, edits it (autosave written) and abandons the workspace without saving. */
+async function crash(): Promise<{ p: string; id: string }> {
+  const p = join(await tmp(), "a.vct");
+  const w = workspace();
+  await w.handle(createOp(p));
+  const id = (await w.handle({ op: "createNode", path: p, node: { type: "rect" } })).ids![0]!;
+  await ageFile(p);
+  return { p, id };
+}
+
 /** Pushes the autosave's mtime clearly past the file's, so the test does not depend on clock resolution. */
 async function ageFile(path: string) {
   const old = new Date(Date.now() - 60_000);
@@ -79,6 +89,19 @@ describe("create", () => {
     expect(w.openPaths()).toEqual([p]);
   });
 
+  it("never overwrites a file that appears during the write (link EEXIST → FILE_EXISTS)", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const w = workspace({
+      link: async () => {
+        throw Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
+      },
+    });
+    await rejects(w.handle(createOp(p)), "FILE_EXISTS");
+    expect(await readdir(dir)).toEqual([]);
+    expect(w.isOpen(p)).toBe(false);
+  });
+
   it("twice → FILE_EXISTS", async () => {
     const p = join(await tmp(), "a.vct");
     await workspace().handle(createOp(p));
@@ -94,7 +117,7 @@ describe("autosave", () => {
     const before = await readFile(p);
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
     expect(await exists(`${p}.autosave`)).toBe(true);
-    expect(await exists(`${p}.autosave.tmp`)).toBe(false);
+    expect((await readdir(dirname(p))).filter((n) => n.endsWith(".tmp"))).toEqual([]);
     expect(Buffer.compare(await readFile(p), before)).toBe(0);
     expect(w.isDirty(p)).toBe(true);
     const auto = readVct(new Uint8Array(await readFile(`${p}.autosave`)));
@@ -137,7 +160,7 @@ describe("autosave", () => {
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain("disk full");
-    expect(await exists(`${p}.autosave.tmp`)).toBe(false);
+    expect((await readdir(dirname(p))).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   });
 });
 
@@ -182,11 +205,11 @@ describe("save", () => {
         return nodeFs.rename(from, to);
       },
     });
-    await w.handle(createOp(p)).catch(() => undefined); // create also fails: write it with a plain workspace
-    await workspace().handle(createOp(p));
+    await w.handle(createOp(p)); // create links, it does not rename
     const before = await readFile(p);
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
-    await expect(w.handle({ op: "save", path: p })).rejects.toBeInstanceOf(VectorError);
+    const e = await rejects(w.handle({ op: "save", path: p }), "WRITE_FAILED");
+    expect(e.detail).toContain("rename failed");
     expect(Buffer.compare(await readFile(p), before)).toBe(0);
     expect(await exists(`${p}.tmp`)).toBe(false);
     expect(await exists(`${p}.autosave`)).toBe(true);
@@ -215,6 +238,24 @@ describe("save", () => {
     expect(await nodesOnDisk(q)).toHaveLength(2);
   });
 
+  it("operations queued on the old path during saveAs reopen it from disk", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const q = join(dir, "b.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    const [, queued] = await Promise.all([
+      w.handle({ op: "save", path: p, saveAs: q }),
+      w.handle({ op: "createNode", path: p, node: { type: "ellipse" } }),
+    ]);
+    // The ellipse went to a fresh session of a.vct as it is on disk (no rect), not to b.vct.
+    expect(w.openPaths().sort()).toEqual([p, q].sort());
+    expect(queued.summary.layers[0]!.children!.map((n) => n.type)).toEqual(["ellipse"]);
+    const qs = await w.handle({ op: "summary", path: q });
+    expect(qs.summary.layers[0]!.children!.map((n) => n.type)).toEqual(["rect"]);
+  });
+
   it("saveAs may overwrite a file that is not open", async () => {
     const dir = await tmp();
     const p = join(dir, "a.vct");
@@ -240,25 +281,80 @@ describe("save", () => {
 });
 
 describe("open and recovery", () => {
-  it("after a crash: recoveredAvailable, and recover:true has the node and starts dirty", async () => {
-    const p = join(await tmp(), "a.vct");
-    const w1 = workspace();
-    await w1.handle(createOp(p));
-    const id = (await w1.handle({ op: "createNode", path: p, node: { type: "rect" } })).ids![0]!;
-    await ageFile(p);
-    // crash: w1 is abandoned without saving.
-    const w2 = workspace();
-    const plain = await w2.handle({ op: "open", path: p });
-    expect(plain.recoveredAvailable).toBe(true);
-    expect(w2.isDirty(p)).toBe(false);
-    await w2.handle({ op: "close", path: p });
-
-    const w3 = workspace();
-    const rec = await w3.handle({ op: "open", path: p, recover: true });
+  it("after a crash: open recover:true has the node and starts dirty", async () => {
+    const { p, id } = await crash();
+    const w = workspace();
+    const rec = await w.handle({ op: "open", path: p, recover: true });
     expect(rec.recoveredAvailable).toBe(true);
-    expect(w3.isDirty(p)).toBe(true);
-    const node = await w3.handle({ op: "getNode", path: p, id });
+    expect(w.isDirty(p)).toBe(true);
+    const node = await w.handle({ op: "getNode", path: p, id });
     expect(node.node.id).toBe(id);
+  });
+
+  it("after a crash: an edit without open → RECOVERY_AVAILABLE and the autosave is untouched", async () => {
+    const { p } = await crash();
+    const auto = await readFile(`${p}.autosave`);
+    const w = workspace();
+    const e = await rejects(w.handle({ op: "createNode", path: p, node: { type: "rect" } }), "RECOVERY_AVAILABLE");
+    expect(e.detail).toContain(p);
+    expect(e.detail).toContain("recover: true");
+    expect(w.isOpen(p)).toBe(false);
+    expect(Buffer.compare(await readFile(`${p}.autosave`), auto)).toBe(0);
+  });
+
+  it("after a crash: save without open → RECOVERY_AVAILABLE and the autosave is untouched", async () => {
+    const { p } = await crash();
+    const auto = await readFile(`${p}.autosave`);
+    const before = await readFile(p);
+    const w = workspace();
+    await rejects(w.handle({ op: "save", path: p }), "RECOVERY_AVAILABLE");
+    expect(w.isOpen(p)).toBe(false);
+    expect(Buffer.compare(await readFile(`${p}.autosave`), auto)).toBe(0);
+    expect(Buffer.compare(await readFile(p), before)).toBe(0);
+  });
+
+  it("after a crash: open recover:false moves the autosave to .autosave.discarded", async () => {
+    const { p } = await crash();
+    const auto = await readFile(`${p}.autosave`);
+    await writeFile(`${p}.autosave.discarded`, "older discard");
+    const w = workspace();
+    const r = await w.handle({ op: "open", path: p, recover: false });
+    expect(r.recoveredAvailable).toBe(true);
+    expect(r.summary.layers[0]!.children ?? []).toHaveLength(0);
+    expect(w.isDirty(p)).toBe(false);
+    expect(Buffer.compare(await readFile(`${p}.autosave.discarded`), auto)).toBe(0);
+    expect(await exists(`${p}.autosave`)).toBe(false);
+    await w.handle({ op: "createNode", path: p, node: { type: "ellipse" } });
+    expect(await exists(`${p}.autosave`)).toBe(true);
+  });
+
+  it("an autosave with the same mtime as the file is offered", async () => {
+    const { p } = await crash();
+    const t = new Date(Date.now() - 30_000);
+    await utimes(p, t, t);
+    await utimes(`${p}.autosave`, t, t);
+    const r = await workspace().handle({ op: "open", path: p, recover: true });
+    expect(r.recoveredAvailable).toBe(true);
+  });
+
+  it("a corrupt autosave with recover:true → INVALID_VCT naming the autosave", async () => {
+    const { p } = await crash();
+    await writeFile(`${p}.autosave`, "garbage");
+    const w = workspace();
+    const e = await rejects(w.handle({ op: "open", path: p, recover: true }), "INVALID_VCT");
+    expect(e.detail).toContain(`${p}.autosave`);
+    expect(e.detail).toContain("recover: false");
+    expect(w.isOpen(p)).toBe(false);
+  });
+
+  it("paths are normalized: /a/./b.vct and /a/b.vct are one session", async () => {
+    const dir = await tmp();
+    const w = workspace();
+    await w.handle(createOp(`${dir}/./a.vct`));
+    await w.handle({ op: "createNode", path: `${dir}/./a.vct`, node: { type: "rect" } });
+    const r = await w.handle({ op: "summary", path: join(dir, "a.vct") });
+    expect(r.summary.layers[0]!.children).toHaveLength(1);
+    expect(w.openPaths()).toEqual([join(dir, "a.vct")]);
   });
 
   it("an autosave older than the file is not offered", async () => {

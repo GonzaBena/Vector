@@ -378,7 +378,8 @@ describe("render and export", () => {
         },
       },
     });
-    await rejects(s.apply({ op: "export", path: P, format: "svg", outPath }), "EXPORT_FAILED");
+    const e = await rejects(s.apply({ op: "export", path: P, format: "svg", outPath }), "WRITE_FAILED");
+    expect(e.detail).toContain("rename failed");
     expect(await readdir(dir)).toEqual(["target.svg"]);
     expect(await readFile(outPath, "utf8")).toBe("old");
   });

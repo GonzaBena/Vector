@@ -28,7 +28,7 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { ensureFontAssets, fontLibraryFor } from "./fonts/embed";
-import { nodeFsFacade, writeAtomic, type FsFacade } from "./fs";
+import { nodeFsFacade, uniqueTmp, writeAtomic, type FsFacade } from "./fs";
 import type { SystemFonts } from "./fonts/system";
 import { imageSize } from "./render/images";
 import { renderPng } from "./render/png";
@@ -477,9 +477,9 @@ export class DocumentSession {
 
   /**
    * Embeds every font the document needs that is not embedded yet, as its own history entry.
-   * Not serialized with apply(): the Workspace calls it while it holds the document's lock.
+   * NOT serialized with apply(): callers must hold the Workspace's lock for this document's path.
    */
-  async embedFonts(): Promise<void> {
+  async embedFontsUnlocked(): Promise<void> {
     const { commands, assets } = await ensureFontAssets(this.file, this.deps.systemFonts);
     if (commands.length === 0) return;
     this.history.execute({ type: "batch", label: "embedFonts", commands });
@@ -495,7 +495,7 @@ export class DocumentSession {
     } catch (e) {
       throw new VectorError("EXPORT_FAILED", `${dir}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    await this.embedFonts();
+    await this.embedFontsUnlocked();
     let result: { out: Uint8Array; dpi?: number };
     try {
       result = await this.render(op);
@@ -505,9 +505,9 @@ export class DocumentSession {
     }
     const { out, dpi } = result;
     try {
-      await writeAtomic(fs, op.outPath, out);
+      await writeAtomic(fs, op.outPath, out, uniqueTmp(op.outPath));
     } catch (e) {
-      throw new VectorError("EXPORT_FAILED", `${op.outPath}: ${e instanceof Error ? e.message : String(e)}`);
+      throw new VectorError("WRITE_FAILED", `${op.outPath}: ${e instanceof Error ? e.message : String(e)}`);
     }
     return dpi === undefined ? { outPath: op.outPath, bytes: out.byteLength } : { outPath: op.outPath, bytes: out.byteLength, dpi };
   }
