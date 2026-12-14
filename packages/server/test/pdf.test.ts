@@ -3,7 +3,7 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { PDFDocument, rgb as pdfRgb, degrees } from "pdf-lib";
 import { createDocument, createReference, type VctFile } from "@vector/core";
 import { pdfInfo, rasterizePdfPage } from "../src/pdf/pdf";
-import { renderPng } from "../src/render/png";
+import { clearReferenceCache, renderPng } from "../src/render/png";
 
 const A4 = { w: 595.28, h: 841.89 };
 
@@ -101,11 +101,27 @@ describe("rasterizePdfPage", () => {
     expect(Math.max(img.width, img.height)).toBeGreaterThan(4000);
   });
 
-  it("rotation agrees with pdfInfo", async () => {
-    const bytes = await makePdf({ rotate: 90 });
-    const info = await pdfInfo(bytes);
-    const img = (await rasterizePdfPage(bytes, 1, 72)) as { width: number; height: number };
-    expect(img.width / img.height).toBeCloseTo(info.pages[0]!.width / info.pages[0]!.height, 2);
+  it("rotation agrees with pdfInfo and distinguishes 90 from 270", async () => {
+    // Unrotated page 1 has a black rect near the top-left (x 100..200, y 142..242 px from top).
+    // 90 clockwise puts it at the top-right; 270 at the bottom-left.
+    const at = async (rot: number) => {
+      const bytes = await makePdf({ rotate: rot });
+      const info = await pdfInfo(bytes);
+      const img = (await rasterizePdfPage(bytes, 1, 72)) as { width: number; height: number };
+      expect(img.width / img.height).toBeCloseTo(info.pages[0]!.width / info.pages[0]!.height, 2);
+      return pixels(img);
+    };
+    const r90 = await at(90); // 842x595; (x,y) -> (H-y, x) = (652,150)
+    expect(r90.at(652, 150)).toEqual([0, 0, 0, 255]);
+    expect(r90.at(190, 445)).toEqual([255, 255, 255, 255]);
+    const r270 = await at(270); // (x,y) -> (y, W-x) = (190,445)
+    expect(r270.at(190, 445)).toEqual([0, 0, 0, 255]);
+    expect(r270.at(652, 150)).toEqual([255, 255, 255, 255]);
+  });
+
+  it("rejects bad dpi", async () => {
+    await expect(rasterizePdfPage(await makePdf(), 1, 0)).rejects.toMatchObject({ code: "INVALID_DPI" });
+    await expect(rasterizePdfPage(await makePdf(), 1, NaN)).rejects.toMatchObject({ code: "INVALID_DPI" });
   });
 
   it("page out of range", async () => {
@@ -175,5 +191,110 @@ describe("renderPng with references", () => {
       references: new Map([["pdf#1", c]]),
     });
     expect(await dark(r.png)).toEqual([255, 0, 0, 255]);
+  });
+});
+
+describe("reference raster cache", () => {
+  const refFile = (bytes: Uint8Array, page = 1): VctFile => {
+    const document = createDocument({ name: "T", width: 210, height: 297 });
+    document.assets = { pdf: { id: "pdf", kind: "pdf", mime: "application/pdf", path: "assets/t.pdf", name: "t" } } as never;
+    document.layers[0]!.children = [createReference("pdf", { width: 210, height: 297, page })];
+    return { document, assets: new Map([["pdf", bytes]]) };
+  };
+  const px = async (png: Uint8Array) => {
+    const img = await loadImage(Buffer.from(png));
+    const c = createCanvas(img.width, img.height);
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    return Array.from(ctx.getImageData(150, 190, 1, 1).data);
+  };
+  const blank = async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([A4.w, A4.h]);
+    return pdf.save();
+  };
+
+  it("same asset id with different bytes shows the new content", async () => {
+    clearReferenceCache();
+    const a = await renderPng(refFile(await makePdf()), { dpi: 72, includeReferences: true });
+    expect((await px(a.png))[0]).toBeLessThan(40);
+    const b = await renderPng(refFile(await blank()), { dpi: 72, includeReferences: true });
+    expect(await px(b.png)).toEqual([255, 255, 255, 255]);
+  });
+
+  it("concurrent renders rasterize once", async () => {
+    let calls = 0;
+    clearReferenceCache({
+      rasterizer: async (bytes, page, dpi) => {
+        calls++;
+        return rasterizePdfPage(bytes, page, dpi);
+      },
+    });
+    const f = refFile(await makePdf());
+    await Promise.all([
+      renderPng(f, { dpi: 72, includeReferences: true }),
+      renderPng(f, { dpi: 72, includeReferences: true }),
+    ]);
+    expect(calls).toBe(1);
+    await renderPng(f, { dpi: 72, includeReferences: true });
+    expect(calls).toBe(1);
+    clearReferenceCache();
+  });
+
+  it("failed rasterization is not cached", async () => {
+    let calls = 0;
+    clearReferenceCache({
+      rasterizer: async () => {
+        calls++;
+        throw new Error("boom");
+      },
+    });
+    const f = refFile(await makePdf());
+    await expect(renderPng(f, { dpi: 72, includeReferences: true })).rejects.toThrow("boom");
+    await expect(renderPng(f, { dpi: 72, includeReferences: true })).rejects.toThrow("boom");
+    expect(calls).toBe(2);
+    clearReferenceCache();
+  });
+
+  it("evicts oldest-first over budget and skips oversized entries", async () => {
+    const calls: number[] = [];
+    // 595x842 px at 72 dpi = ~2.0 MB; budget fits two entries, not three.
+    clearReferenceCache({
+      budgetBytes: 5_000_000,
+      rasterizer: async (bytes, page, dpi) => {
+        calls.push(page);
+        return rasterizePdfPage(bytes, page, dpi);
+      },
+    });
+    const bytes = await makePdf({ pages: 3 });
+    const go = (page: number) => renderPng(refFile(bytes, page), { dpi: 72, includeReferences: true });
+    await go(1);
+    await go(2);
+    await go(1); // hit, refreshes page 1
+    expect(calls).toEqual([1, 2]);
+    await go(3); // evicts page 2 (oldest)
+    await go(1); // still cached
+    expect(calls).toEqual([1, 2, 3]);
+    await go(2); // evicted: re-rasterized
+    expect(calls).toEqual([1, 2, 3, 2]);
+
+    clearReferenceCache({ budgetBytes: 1000, rasterizer: async (b, p, d) => { calls.push(100 + p); return rasterizePdfPage(b, p, d); } });
+    await go(1);
+    await go(1);
+    expect(calls.filter((c) => c === 101)).toHaveLength(2); // too big to cache
+    clearReferenceCache();
+  });
+
+  it("reference with page 2 shows page 2's content", async () => {
+    clearReferenceCache();
+    const pdf = await PDFDocument.create();
+    pdf.addPage([A4.w, A4.h]);
+    const p2 = pdf.addPage([A4.w, A4.h]);
+    p2.drawRectangle({ x: 100, y: 600, width: 100, height: 100, color: pdfRgb(0, 0, 0) });
+    const bytes = await pdf.save();
+    const one = await renderPng(refFile(bytes, 1), { dpi: 72, includeReferences: true });
+    const two = await renderPng(refFile(bytes, 2), { dpi: 72, includeReferences: true });
+    expect(await px(one.png)).toEqual([255, 255, 255, 255]);
+    expect((await px(two.png))[0]).toBeLessThan(40);
   });
 });

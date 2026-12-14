@@ -59,26 +59,75 @@ function collectReferences(nodes: readonly SceneNode[], out: Map<string, [string
   }
 }
 
-const RASTER_CACHE_MAX = 32;
-/** FIFO cache of rasterized PDF pages, keyed `asset#page#dpi`. */
-const rasterCache = new Map<string, unknown>();
+const DEFAULT_BUDGET_BYTES = 256 * 1024 * 1024;
+type RasterEntry = { promise: Promise<unknown | undefined>; size: number };
+/** LRU cache of rasterized PDF pages (Map order = recency), keyed `bytesId#page#dpi`. */
+const rasterCache = new Map<string, RasterEntry>();
+const bytesIds = new WeakMap<Uint8Array, number>();
+let nextBytesId = 1;
+let cacheBytes = 0;
+let budgetBytes = DEFAULT_BUDGET_BYTES;
+let rasterizer: (bytes: Uint8Array, page: number, dpi: number) => Promise<unknown> = rasterizePdfPage;
+
+/** Empty the cache. Tests may also override the rasterizer and byte budget; no args restores defaults. */
+export function clearReferenceCache(
+  override: { rasterizer?: typeof rasterizer; budgetBytes?: number } = {},
+): void {
+  rasterCache.clear();
+  cacheBytes = 0;
+  rasterizer = override.rasterizer ?? rasterizePdfPage;
+  budgetBytes = override.budgetBytes ?? DEFAULT_BUDGET_BYTES;
+}
+
+function bytesId(bytes: Uint8Array): number {
+  let id = bytesIds.get(bytes);
+  if (id === undefined) bytesIds.set(bytes, (id = nextBytesId++));
+  return id;
+}
+
+function evictToBudget(): void {
+  for (const [k, e] of rasterCache) {
+    if (cacheBytes <= budgetBytes) break;
+    if (e.size === 0) continue; // still in flight: not yet counted
+    rasterCache.delete(k);
+    cacheBytes -= e.size;
+  }
+}
 
 async function cachedRaster(file: VctFile, asset: string, page: number, dpi: number): Promise<unknown | undefined> {
   const bytes = file.assets.get(asset);
   if (!bytes) return undefined;
-  const key = `${asset}#${page}#${dpi}`;
-  if (rasterCache.has(key)) return rasterCache.get(key);
-  let raster: unknown;
-  try {
-    raster = await rasterizePdfPage(bytes, page, dpi);
-  } catch (e) {
-    // Unreadable PDF / page gone: core draws the placeholder instead of failing the preview.
-    if (e instanceof VectorError && (e.code === "INVALID_PDF" || e.code === "PAGE_OUT_OF_RANGE")) return undefined;
-    throw e;
+  const key = `${bytesId(bytes)}#${page}#${Math.round(dpi * 100) / 100}`;
+  const hit = rasterCache.get(key);
+  if (hit) {
+    rasterCache.delete(key); // refresh LRU position
+    rasterCache.set(key, hit);
+    return hit.promise;
   }
-  rasterCache.set(key, raster);
-  while (rasterCache.size > RASTER_CACHE_MAX) rasterCache.delete(rasterCache.keys().next().value as string);
-  return raster;
+  const entry: RasterEntry = { size: 0, promise: Promise.resolve(undefined) };
+  entry.promise = (async () => {
+    try {
+      const raster = await rasterizer(bytes, page, dpi);
+      const r = raster as { width: number; height: number };
+      const size = r.width * r.height * 4;
+      if (rasterCache.get(key) === entry) {
+        if (size > budgetBytes) rasterCache.delete(key); // bigger than the whole budget: don't keep it
+        else {
+          entry.size = size;
+          cacheBytes += size;
+          evictToBudget();
+        }
+      }
+      return raster;
+    } catch (e) {
+      if (rasterCache.get(key) === entry) rasterCache.delete(key); // no negative caching
+      // Unreadable PDF / page gone: core draws the placeholder instead of failing the preview.
+      if (e instanceof VectorError && (e.code === "INVALID_PDF" || e.code === "PAGE_OUT_OF_RANGE")) return undefined;
+      throw e;
+    }
+  })();
+  rasterCache.set(key, entry);
+  return entry.promise;
 }
 
 export async function renderPng(

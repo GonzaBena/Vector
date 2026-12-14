@@ -55,6 +55,7 @@ function pdfjsDataUrls() {
  * Each side is capped at 4096 px by reducing the scale.
  */
 export async function rasterizePdfPage(bytes: Uint8Array, page: number, dpi: number): Promise<unknown> {
+  if (!Number.isFinite(dpi) || dpi <= 0) throw new VectorError("INVALID_DPI", String(dpi));
   const task = getDocument({
     data: new Uint8Array(bytes), // pdfjs takes ownership of the buffer: pass a copy
     verbosity: 0,
