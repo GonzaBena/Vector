@@ -1,5 +1,6 @@
 import {
   applyCommand,
+  canUngroup,
   findNode,
   groupCommands,
   isSelectable,
@@ -31,17 +32,17 @@ function canGroup(doc: VectorDocument, ids: string[]): boolean {
   return parents.size === 1;
 }
 
-/** The selected groups that ungroupCommands accepts (not rotated or scaled). */
+/** The selected groups that can be ungrouped with every child kept in place (see canUngroup). */
 function ungroupable(doc: VectorDocument, ids: string[]): GroupNode[] {
   const out: GroupNode[] = [];
   for (const id of ids) {
     const n = findNode(doc, id)?.node;
-    if (n?.type !== "group") continue;
-    const t = n.transform;
-    if (t.rotation === 0 && t.scaleX === 1 && t.scaleY === 1) out.push(n);
+    if (n?.type === "group" && canUngroup(doc, id)) out.push(n);
   }
   return out;
 }
+
+const CANNOT_UNGROUP = "No se puede desagrupar: el grupo está estirado y su contenido rotado. Enderezá el grupo primero.";
 
 const ORDER: [id: string, label: string, shortcut: string, where: Order][] = [
   ["object.forward", "Traer adelante", "Ctrl+]", "forward"],
@@ -88,6 +89,12 @@ export function registerObjectActions(r: ActionRegistry): void {
       enabled: (s) => {
         const x = selected(s);
         return x !== null && ungroupable(x.doc, x.ids).length > 0;
+      },
+      title: (s) => {
+        const x = selected(s);
+        if (x === null || ungroupable(x.doc, x.ids).length > 0) return undefined;
+        const blocked = x.ids.some((id) => findNode(x.doc, id)?.node.type === "group" && !canUngroup(x.doc, id));
+        return blocked ? CANNOT_UNGROUP : undefined;
       },
       run: ({ store, selection }) => {
         let next: string[] = [];

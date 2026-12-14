@@ -225,6 +225,7 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null }: Props) {
                       role="menuitem"
                       className="mi"
                       disabled={!enabled}
+                      title={a.title?.(state)}
                       aria-haspopup={a.submenu ? "menu" : undefined}
                       aria-expanded={a.submenu ? sub === a.id : undefined}
                       data-submenu={a.submenu ? a.id : undefined}

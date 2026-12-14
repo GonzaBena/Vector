@@ -41,6 +41,8 @@ export type Action = {
   plan3b?: boolean;
   enabled(s: EditorState): boolean;
   checked?(s: EditorState): boolean;
+  /** The menu item's tooltip (why it is disabled, when that is not obvious). */
+  title?(s: EditorState): string | undefined;
   /** Shown before the submenu arrow (the current value: "CMYK"). */
   hint?(s: EditorState): string;
   /** A submenu instead of running: the menu opens it (`run` is not called from the menu). */

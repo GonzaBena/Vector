@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { createDocument, createGroup, createLayer, createRect, findNode, type Command, type GroupNode } from "@vector/core";
+import {
+  createDocument,
+  createGroup,
+  createLayer,
+  createRect,
+  findNode,
+  nodeWorldMatrix,
+  type Command,
+  type GroupNode,
+} from "@vector/core";
 import { registerObjectActions } from "../src/actions/object";
 import { ActionRegistry, type ActionContext, type EditorState } from "../src/actions/registry";
 import type { DocStore } from "../src/doc/doc-store";
@@ -168,5 +177,45 @@ describe("Objeto menu", () => {
     await registry.get("object.ungroup")!.run({ store: fake as unknown as DocStore, view: new ViewState(), selection });
     expect(fake.execs).toHaveLength(1);
     expect(fake.doc.layers[0]!.children.map((n) => n.name)).toEqual(["r0", "r1", "r2", "r3"]);
+  });
+
+  it("Desagrupar a rotated, scaled group: enabled, and every child stays where it was", async () => {
+    const doc = createDocument();
+    const r1 = createRect({ name: "r1", transform: { x: 5, y: 0, rotation: 20, scaleX: 1, scaleY: 2 } });
+    const r2 = createRect({ name: "r2", transform: { x: 0, y: 8, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const g = createGroup([r1, r2], { transform: { x: 50, y: 40, rotation: 30, scaleX: 1.5, scaleY: 1.5 } });
+    doc.layers[0]!.children = [g];
+    const fake = new FakeDocStore(doc);
+    const selection = new Selection();
+    const registry = new ActionRegistry();
+    registerObjectActions(registry);
+    selection.set([g.id]);
+    const ungroup = registry.get("object.ungroup")!;
+    const state = (): EditorState => ({ doc: fake.getSnapshot(), view: new ViewState().getSnapshot(), selection: selection.ids });
+    expect(ungroup.enabled(state())).toBe(true);
+    expect(ungroup.title?.(state())).toBeUndefined();
+    const before = [r1, r2].map((r) => nodeWorldMatrix(doc, r.id));
+    await ungroup.run({ store: fake as unknown as DocStore, view: new ViewState(), selection });
+    expect(fake.doc.layers[0]!.children.map((n) => n.id)).toEqual([r1.id, r2.id]);
+    [r1, r2].forEach((r, i) => {
+      const now = nodeWorldMatrix(fake.doc, r.id);
+      now.forEach((v, k) => expect(Math.abs(v - before[i]![k]!)).toBeLessThan(1e-9));
+    });
+  });
+
+  it("Desagrupar a stretched group with a rotated rect: disabled, with the reason as tooltip", () => {
+    const doc = createDocument();
+    const r = createRect({ transform: { x: 0, y: 0, rotation: 30, scaleX: 1, scaleY: 1 } });
+    const g = createGroup([r], { transform: { x: 0, y: 0, rotation: 0, scaleX: 2, scaleY: 1 } });
+    doc.layers[0]!.children = [g];
+    const fake = new FakeDocStore(doc);
+    const registry = new ActionRegistry();
+    registerObjectActions(registry);
+    const state: EditorState = { doc: fake.getSnapshot(), view: new ViewState().getSnapshot(), selection: [g.id] };
+    const ungroup = registry.get("object.ungroup")!;
+    expect(ungroup.enabled(state)).toBe(false);
+    expect(ungroup.title?.(state)).toBe(
+      "No se puede desagrupar: el grupo está estirado y su contenido rotado. Enderezá el grupo primero.",
+    );
   });
 });
