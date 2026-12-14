@@ -240,10 +240,10 @@ export function moveHandleCommands(
 ): Command[] {
   const e = editable(doc, id);
   const inv = e && safeInvert(e.world);
-  if (!e || !inv) return [];
+  if (!e || !inv || e.isLine) return [];
   const subs = cloneSubs(e.path.subpaths);
   const q = subs[h.subpath]?.points[h.point];
-  if (!q) return [];
+  if (!q?.[h.side]) return [];
   const local = applyToPoint(inv, to);
   const other = h.side === "in" ? "out" : "in";
   const kind = q.kind;
@@ -293,9 +293,12 @@ export function insertNodeCommands(
     const r0 = lerp(q0, q1, tt);
     const r1 = lerp(q1, q2, tt);
     const s = lerp(r0, r1, tt);
-    if (a.out) a.out = q0;
-    if (b.in) b.in = q2;
-    node = { x: s.x, y: s.y, in: r0, out: r1, kind: "smooth" };
+    const handle = (h: Point, anchor: Point) => (same(h, anchor) ? null : h);
+    if (a.out) a.out = handle(q0, a);
+    if (b.in) b.in = handle(q2, b);
+    const hin = handle(r0, s);
+    const hout = handle(r1, s);
+    node = { x: s.x, y: s.y, in: hin, out: hout, kind: hin && hout ? "smooth" : "corner" };
   }
   pts.splice(segment + 1, 0, node);
   const commands: Command[] = e.isLine ? [...toPathCommands(doc, [id])] : [];
@@ -315,7 +318,13 @@ export function deleteNodesCommands(doc: VectorDocument, id: string, refs: NodeR
     if (points.length === sp.points.length) return void subs.push(sp);
     changed = true;
     if (points.length < 2) return;
-    subs.push({ closed: sp.closed && points.length > 2, points });
+    const closed = sp.closed && points.length > 2;
+    if (sp.closed && !closed) {
+      // The closing segment is gone: its handles at the ends are stale.
+      points[0] = { ...points[0]!, in: null };
+      points[points.length - 1] = { ...points[points.length - 1]!, out: null };
+    }
+    subs.push({ closed, points });
   });
   if (!changed) return [];
   return subs.length === 0 ? [{ type: "deleteNode", id }] : [e.write(subs)];
@@ -365,7 +374,7 @@ export function setNodeKindCommands(
     else if (v) [tx, ty] = [-v.x, -v.y];
     q.out = u ? { x: q.x + (tx * u.d) / 3, y: q.y + (ty * u.d) / 3 } : null;
     q.in = v ? { x: q.x - (tx * v.d) / 3, y: q.y - (ty * v.d) / 3 } : null;
-    q.kind = "smooth";
+    q.kind = q.in && q.out ? "smooth" : "corner";
   }
   return changed ? [e.write(subs)] : [];
 }

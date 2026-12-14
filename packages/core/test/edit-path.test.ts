@@ -322,6 +322,77 @@ describe("setNodeKindCommands", () => {
   });
 });
 
+describe("edge cases", () => {
+  it("smooth at an open end has one handle, so it is stored as corner", () => {
+    const p = createPath({ subpaths: [{ closed: false, points: [pt(0, 0), pt(6, 0), pt(6, 6)] }] });
+    const doc = docWith(p);
+    const out = run(doc, setNodeKindCommands(doc, p.id, [{ subpath: 0, point: 0 }], "smooth"));
+    const q = pathOf(out, p.id).subpaths[0]!.points[0]!;
+    expect(q.in).toBeNull();
+    expect(q.out).toEqual({ x: 2, y: 0 });
+    expect(q.kind).toBe("corner");
+  });
+  it("opening a closed subpath clears the stale closing handles", () => {
+    const p = createPath({
+      subpaths: [
+        {
+          closed: true,
+          points: [pt(0, 0, { in: { x: -1, y: 1 } }), pt(5, 0), pt(5, 5, { out: { x: 6, y: 6 } })],
+        },
+      ],
+    });
+    const doc = docWith(p);
+    const out = run(doc, deleteNodesCommands(doc, p.id, [{ subpath: 0, point: 1 }]));
+    const [a, b] = pathOf(out, p.id).subpaths[0]!.points;
+    expect(a!.in).toBeNull();
+    expect(b!.out).toBeNull();
+    expect(pathOf(doc, p.id).subpaths[0]!.points[0]!.in).toEqual({ x: -1, y: 1 });
+  });
+  it("inserting at t=0 stores handles equal to their anchor as null", () => {
+    const p = createPath({
+      subpaths: [{ closed: false, points: [pt(0, 0, { out: { x: 0, y: 10 } }), pt(10, 0, { in: { x: 10, y: 10 } })] }],
+    });
+    const doc = docWith(p);
+    const out = run(doc, insertNodeCommands(doc, p.id, 0, 0, 0).commands);
+    const [a, n, b] = pathOf(out, p.id).subpaths[0]!.points;
+    expect(a!.out).toBeNull();
+    expect(n).toMatchObject({ x: 0, y: 0, in: null, kind: "corner" });
+    expect(n!.out).toEqual({ x: 0, y: 10 });
+    expect(b!.in).toEqual({ x: 10, y: 10 });
+  });
+  it("moveHandle does nothing for a missing handle or a line", () => {
+    const p = createPath({ subpaths: [{ closed: false, points: [pt(0, 0), pt(5, 0, { out: { x: 6, y: 0 } })] }] });
+    const doc = docWith(p);
+    expect(moveHandleCommands(doc, p.id, { subpath: 0, point: 0, side: "out" }, { x: 1, y: 1 })).toEqual([]);
+    expect(moveHandleCommands(doc, p.id, { subpath: 0, point: 1, side: "in" }, { x: 1, y: 1 })).toEqual([]);
+    const l = createLine();
+    expect(moveHandleCommands(docWith(l), l.id, { subpath: 0, point: 0, side: "out" }, { x: 1, y: 1 })).toEqual([]);
+  });
+});
+
+describe("pathHit on a transformed path", () => {
+  for (const [label, t] of [
+    ["rotated and scaled group", tr({ x: 7, y: -2, rotation: 30, scaleX: 2, scaleY: 2 })],
+    ["scaleX -1", tr({ x: 7, y: -2, scaleX: -1 })],
+  ] as const) {
+    it(`hits nodes and segments through a ${label}`, () => {
+      const p = createPath({
+        transform: tr({ x: 1, y: 2 }),
+        subpaths: [{ closed: false, points: [pt(0, 0), pt(10, 0)] }],
+      });
+      const doc = docWith(createGroup([p], { transform: t }));
+      const pos = nodePositions(doc, p.id);
+      const a = pos[0]!.p;
+      const b = pos[1]!.p;
+      expect(pathHit(doc, p.id, { x: b.x + 0.1, y: b.y }, 0.5)).toEqual({ kind: "node", ref: { subpath: 0, point: 1 } });
+      const mid = { x: a.x + (b.x - a.x) * 0.25, y: a.y + (b.y - a.y) * 0.25 };
+      const h = pathHit(doc, p.id, mid, 0.5) as { kind: string; t: number; segment: number };
+      expect(h).toMatchObject({ kind: "segment", segment: 0 });
+      expect(h.t).toBeCloseTo(0.25, 9);
+    });
+  }
+});
+
 describe("pathHit", () => {
   it("a handle covering a node wins", () => {
     const p = createPath({
