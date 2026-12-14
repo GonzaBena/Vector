@@ -233,11 +233,12 @@ Reglas de autoridad sobre el documento:
 > sola operación al soltar (una entrada de deshacer). Las ediciones de Claude siguen siendo
 > visibles en vivo y deshacibles desde el editor (Ctrl+Z), porque el historial es uno solo.
 >
-> **Motivo:** con el editor como autoridad, el documento vivía en una pestaña del navegador: al
-> cerrarla o recargarla se perdía el estado en memoria, el hub tenía que reenviar cada operación
-> del MCP y esperar al editor (timeouts, registros, conflictos de `opened`), y había dos
-> implementaciones de las reglas operación → comandos (la del servidor y la que habría necesitado
-> el navegador). Con el servidor como autoridad hay un solo lugar que edita, guarda y autoguarda,
+> **Motivo:** con el editor como autoridad, el documento viviría en una pestaña del navegador: al
+> cerrarla o recargarla se habría perdido el estado en memoria, el hub tendría que reenviar cada
+> operación del MCP y esperar al editor (timeouts, registros, conflictos de `opened`), y habría
+> dos implementaciones de las reglas operación → comandos (la del servidor y la que habría
+> necesitado el navegador). Ese diseño nunca se construyó: del plan 2 solo existía el reenvío del
+> hub. Con el servidor como autoridad hay un solo lugar que edita, guarda y autoguarda,
 > el MCP funciona igual con o sin editor abierto, y el editor se reconecta y recarga el estado sin
 > perder nada. Sigue valiendo que nunca se escribe en disco un documento abierto por fuera del
 > `Workspace`.

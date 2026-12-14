@@ -45,6 +45,9 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
   "Claude editó «…» · Ctrl+Z deshace" cuando el MCP cambia el documento abierto.
 - Regla de selección: los objetos ocultos siguen seleccionados y editables (el clic, el recuadro y
   Ctrl+A no los toman); los bloqueados nunca se seleccionan.
+- Limitación conocida: desagrupar un grupo con opacidad menor a 1 cambia cómo se ve. La opacidad
+  del grupo se dibuja como un grupo de transparencia (sus superposiciones no se transparentan);
+  al desagrupar, cada hijo se queda con la opacidad multiplicada y las superposiciones se ven.
 - Prueba punta a punta (`packages/editor/e2e/editor.e2e.ts`, `pnpm --filter @vector/editor e2e`,
   fuera de `pnpm test`): Chromium del sistema crea un documento, dibuja, mueve, colorea y guarda; un
   cliente MCP crea una elipse que el editor muestra y que Ctrl+Z en el editor saca.
