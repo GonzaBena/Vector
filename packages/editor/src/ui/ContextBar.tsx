@@ -109,7 +109,8 @@ export function ContextBar({ selection, measure }: Props) {
       {sel && <span className="what">{only ? what(only) : `${ids.length} objetos`}</span>}
       {sel &&
         GEOMETRY.map((g) => (
-          <label key={g.label}>
+          // Keyed by the selection too: a draft typed for one selection never commits to another.
+          <label key={`${g.label}:${ids.join(" ")}`}>
             {g.label}{" "}
             <Field label={g.label} style={{ width: g.width }} value={g.show(g.get(sel))} onCommit={(t) => commit(g, t)} />
           </label>

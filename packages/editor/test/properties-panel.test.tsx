@@ -291,6 +291,57 @@ describe("properties panel", () => {
     expect(slider.value).toBe("40");
   });
 
+  it("context bar: a draft typed for one selection is dropped when another object gets selected", async () => {
+    const a = createRect({ width: 20, height: 10, transform: at(5, 5) });
+    const b = createRect({ width: 20, height: 10, transform: at(40, 40) });
+    const { store, selection } = setup(docWith([a, b]), [a.id]);
+    const x = input("X");
+    fireEvent.focus(x);
+    fireEvent.change(x, { target: { value: "50" } });
+    act(() => selection.set([b.id]));
+    fireEvent.blur(x);
+    fireEvent.blur(input("X"));
+    await settle();
+    expect(store.execs).toEqual([]);
+    expect(input("X").value).toBe("40,00 mm");
+    fireEvent.keyDown(input("X"), { key: "Enter" });
+    await settle();
+    expect(store.execs).toEqual([]);
+  });
+
+  it("context bar: a draft is dropped when an MCP edit shrinks the selection while typing", async () => {
+    const a = createRect({ width: 20, height: 10, transform: at(5, 5) });
+    const b = createRect({ width: 20, height: 10, transform: at(40, 40) });
+    const { store, selection } = setup(docWith([a, b]), [a.id, b.id]);
+    const x = input("X");
+    fireEvent.focus(x);
+    fireEvent.change(x, { target: { value: "50" } });
+    // b deleted by Claude; App prunes the selection on every document change.
+    act(() => {
+      store.setDocument(docWith([a]));
+      selection.prune(store.doc);
+    });
+    fireEvent.blur(x);
+    fireEvent.blur(input("X"));
+    await settle();
+    expect(store.execs).toEqual([]);
+    expect(input("X").value).toBe("5,00 mm");
+  });
+
+  it("cancelling the native color picker (blur without change) drops its preview", async () => {
+    const rect = createRect({ width: 20, height: 10 });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    const picker = within(group("Relleno")).getByLabelText("Elegir color") as HTMLInputElement;
+    fireEvent.focus(picker);
+    fireEvent.input(picker, { target: { value: "#00ff00" } });
+    expect(store.preview).not.toBeNull();
+    fireEvent.blur(picker);
+    await settle();
+    expect(store.preview).toBeNull();
+    expect(store.execs).toEqual([]);
+    expect(picker.value).toBe("#ffffff");
+  });
+
   it("a commit skips objects that became locked meanwhile", async () => {
     const a = createRect();
     const b = createRect();

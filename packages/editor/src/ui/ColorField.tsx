@@ -128,6 +128,12 @@ function Picker({ value, onChange, onPreview }: { value: string } & Pick<Props, 
         setPicking(e.target.value);
         onPreview(toRgb(e.target.value));
       }}
+      onBlur={() => {
+        // Cancelled (no `change` came): drop the preview and show the document's color again.
+        if (picking === null) return;
+        setPicking(null);
+        onPreview(null);
+      }}
     />
   );
 }
