@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import { createDocument, createGroup, createLayer, createRect, findNode, type Command, type GroupNode } from "@vector/core";
+import { registerObjectActions } from "../src/actions/object";
+import { ActionRegistry, type ActionContext, type EditorState } from "../src/actions/registry";
+import type { DocStore } from "../src/doc/doc-store";
+import { Selection } from "../src/edit/selection";
+import { ViewState } from "../src/view/view-state";
+import { FakeDocStore } from "./fake-doc-store";
+
+const at = (x: number, y: number) => ({ x, y, rotation: 0, scaleX: 1, scaleY: 1 });
+
+/** Rects a, b, c in the first layer; d in a second layer. */
+function setup() {
+  const doc = createDocument();
+  const a = createRect({ name: "a" });
+  const b = createRect({ name: "b", transform: at(20, 0) });
+  const c = createRect({ name: "c", transform: at(40, 0) });
+  const d = createRect({ name: "d" });
+  doc.layers[0]!.children = [a, b, c];
+  const top = createLayer("Capa 2");
+  top.children = [d];
+  doc.layers.push(top);
+  const fake = new FakeDocStore(doc);
+  const selection = new Selection();
+  const registry = new ActionRegistry();
+  registerObjectActions(registry);
+  const ctx: ActionContext = { store: fake as unknown as DocStore, view: new ViewState(), selection };
+  const state = (): EditorState => ({ doc: fake.getSnapshot(), view: ctx.view.getSnapshot(), selection: selection.ids });
+  const action = (id: string) => registry.get(id)!;
+  const run = async (id: string) => {
+    expect(action(id).enabled(state())).toBe(true);
+    await action(id).run(ctx);
+  };
+  return { fake, selection, a, b, c, d, action, state, run, registry };
+}
+
+describe("Objeto menu", () => {
+  it("lists the design's entries with their shortcuts", () => {
+    const { registry } = setup();
+    expect(registry.list("objeto").map((a) => [a.label, a.shortcut])).toEqual([
+      ["Agrupar", "Ctrl+G"],
+      ["Desagrupar", "Ctrl+Shift+G"],
+      ["Traer adelante", "Ctrl+]"],
+      ["Enviar atrás", "Ctrl+["],
+      ["Al frente", "Ctrl+Shift+]"],
+      ["Al fondo", "Ctrl+Shift+["],
+      ["Bloquear", undefined],
+      ["Ocultar", undefined],
+    ]);
+  });
+
+  it("Agrupar two rects of one layer: one exec with groupCommands' batch, and the new group selected", async () => {
+    const { fake, selection, a, b, run } = setup();
+    selection.set([a.id, b.id]);
+    await run("object.group");
+    expect(fake.execs).toHaveLength(1);
+    const { commands, label } = fake.execs[0]!;
+    expect(label).toBe("Agrupar");
+    expect(commands).toHaveLength(1);
+    const batch = commands[0] as Extract<Command, { type: "batch" }>;
+    expect(batch.type).toBe("batch");
+    expect(batch.label).toBe("group");
+    const group = fake.doc.layers[0]!.children[0] as GroupNode;
+    expect(group.type).toBe("group");
+    expect(group.children.map((n) => n.id)).toEqual([a.id, b.id]);
+    expect(selection.ids).toEqual([group.id]);
+  });
+
+  it("Agrupar is disabled for rects of two layers, and for a single object", () => {
+    const { selection, a, d, action, state } = setup();
+    selection.set([a.id, d.id]);
+    expect(action("object.group").enabled(state())).toBe(false);
+    selection.set([a.id]);
+    expect(action("object.group").enabled(state())).toBe(false);
+  });
+
+  it("Desagrupar: disabled without a group selected; with one, one exec and its children selected", async () => {
+    const { fake, selection, a, b, action, state, run } = setup();
+    selection.set([a.id]);
+    expect(action("object.ungroup").enabled(state())).toBe(false);
+    selection.set([a.id, b.id]);
+    await run("object.group");
+    await run("object.ungroup");
+    expect(fake.execs.map((e) => e.label)).toEqual(["Agrupar", "Desagrupar"]);
+    expect(fake.doc.layers[0]!.children.map((n) => n.id).slice(0, 2)).toEqual([a.id, b.id]);
+    expect(selection.ids).toEqual([a.id, b.id]);
+  });
+
+  it("Al frente of the first child: moveNode to the last index", async () => {
+    const { fake, selection, a, run } = setup();
+    selection.set([a.id]);
+    await run("object.front");
+    expect(fake.execs).toEqual([
+      { label: "Al frente", commands: [{ type: "moveNode", id: a.id, parentId: fake.doc.layers[0]!.id, index: 2 }] },
+    ]);
+  });
+
+  it("order actions that would change nothing are disabled", () => {
+    const { selection, a, c, action, state } = setup();
+    selection.set([c.id]);
+    expect(action("object.front").enabled(state())).toBe(false);
+    expect(action("object.forward").enabled(state())).toBe(false);
+    expect(action("object.back").enabled(state())).toBe(true);
+    selection.set([a.id]);
+    expect(action("object.backward").enabled(state())).toBe(false);
+  });
+
+  it("Enviar atrás, Traer adelante and Al fondo carry their labels", async () => {
+    const { fake, selection, b, run } = setup();
+    selection.set([b.id]);
+    await run("object.backward");
+    await run("object.forward");
+    await run("object.back");
+    expect(fake.execs.map((e) => e.label)).toEqual(["Enviar atrás", "Traer adelante", "Al fondo"]);
+    expect(fake.doc.layers[0]!.children[0]!.id).toBe(b.id);
+  });
+
+  it("Bloquear and Ocultar: one exec each over the selection (Bloqueo, Visibilidad)", async () => {
+    const { fake, selection, a, b, c, run } = setup();
+    selection.set([a.id, b.id]);
+    await run("object.lock");
+    expect(fake.execs[0]).toEqual({
+      label: "Bloqueo",
+      commands: [
+        { type: "updateNode", id: a.id, patch: { locked: true } },
+        { type: "updateNode", id: b.id, patch: { locked: true } },
+      ],
+    });
+    selection.set([c.id]);
+    await run("object.hide");
+    expect(fake.execs[1]).toEqual({ label: "Visibilidad", commands: [{ type: "updateNode", id: c.id, patch: { visible: false } }] });
+    expect(findNode(fake.doc, c.id)!.node.visible).toBe(false);
+  });
+
+  it("nothing selected: every entry is disabled", () => {
+    const { registry, state } = setup();
+    for (const a of registry.list("objeto")) expect(a.enabled(state())).toBe(false);
+  });
+
+  it("Desagrupar two sibling groups in one exec keeps every child", async () => {
+    const doc = createDocument();
+    const r = [0, 1, 2, 3].map((i) => createRect({ name: `r${i}`, transform: at(i * 20, 0) }));
+    const g1 = createGroup([r[0]!, r[1]!]);
+    const g2 = createGroup([r[2]!, r[3]!]);
+    doc.layers[0]!.children = [g1, g2];
+    const fake = new FakeDocStore(doc);
+    const selection = new Selection();
+    const registry = new ActionRegistry();
+    registerObjectActions(registry);
+    selection.set([g1.id, g2.id]);
+    await registry.get("object.ungroup")!.run({ store: fake as unknown as DocStore, view: new ViewState(), selection });
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.doc.layers[0]!.children.map((n) => n.name)).toEqual(["r0", "r1", "r2", "r3"]);
+  });
+});

@@ -1,49 +1,309 @@
-/** Layers and their objects (sample content of the design until Task 11 connects it). */
-export function LayersPanel() {
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import {
+  createLayer,
+  findNode,
+  isSelectable,
+  type Command,
+  type Layer,
+  type SceneNode,
+  type VectorDocument,
+} from "@vector/core";
+import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import { execEdit } from "../edit/run-edit";
+import type { Selection } from "../edit/selection";
+import { Dialog } from "./dialogs/Dialog";
+import { Field } from "./Field";
+
+type Props = { selection: Selection };
+
+/** What the panel shows at the right of an object (and as its name when it has none). */
+export function kindLabel(node: SceneNode): string {
+  switch (node.type) {
+    case "rect":
+      return "rect";
+    case "ellipse":
+      return "elipse";
+    case "line":
+      return "línea";
+    case "path":
+      return "trazado";
+    case "text":
+      return "texto";
+    case "image":
+      return "imagen";
+    case "reference":
+      return "referencia";
+    case "group":
+      return node.clip ? "recorte" : "grupo";
+  }
+}
+
+/** The name of a new layer: `Capa N`, N one more than the layers there are (skipping names in use). */
+function newLayerName(doc: VectorDocument): string {
+  const names = new Set(doc.layers.map((l) => l.name));
+  let n = doc.layers.length + 1;
+  while (names.has(`Capa ${n}`)) n++;
+  return `Capa ${n}`;
+}
+
+/** One row of the tree, flattened: a layer (depth 0) or an object (depth ≥ 1). */
+type RowData = {
+  id: string;
+  layer: Layer | null;
+  node: SceneNode | null;
+  depth: number;
+  /** Hidden itself or inside something hidden. */
+  dim: boolean;
+};
+
+/**
+ * The document's layers and objects, front (top) to back (bottom): layers fold with the triangle
+ * (groups start folded), the eye and the lock toggle visibility and locking, a click selects (Shift
+ * adds), a double click renames, and "+ Capa" adds a layer above the active one.
+ */
+export function LayersPanel({ selection }: Props) {
+  const store = useDocStore();
+  const doc = useDocSnapshot().document;
+  const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
+  const picked = useSyncExternalStore(selection.onChange, () => selection.pickedLayer);
+  // Layers in this set are folded; groups in it are unfolded (groups start folded).
+  const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<string | null>(null);
+
+  const flip = (id: string) =>
+    setFlipped((s) => {
+      const next = new Set(s);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  const rows: RowData[] = [];
+  if (doc !== null) {
+    const visit = (nodes: SceneNode[], depth: number, dim: boolean) => {
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i]!;
+        const hidden = dim || !node.visible;
+        rows.push({ id: node.id, layer: null, node, depth, dim: hidden });
+        if (node.type === "group" && flipped.has(node.id)) visit(node.children, depth + 1, hidden);
+      }
+    };
+    for (let l = doc.layers.length - 1; l >= 0; l--) {
+      const layer = doc.layers[l]!;
+      rows.push({ id: layer.id, layer, node: null, depth: 0, dim: !layer.visible });
+      if (!flipped.has(layer.id)) visit(layer.children, 1, !layer.visible);
+    }
+  }
+
+  const toggle = (row: RowData, key: "visible" | "locked") => {
+    const label = key === "visible" ? "Visibilidad" : "Bloqueo";
+    void execEdit(
+      store,
+      (d): Command[] => {
+        if (row.layer !== null) {
+          const l = d.layers.find((x) => x.id === row.id);
+          return l ? [{ type: "updateLayer", id: row.id, patch: { [key]: !l[key] } }] : [];
+        }
+        const n = findNode(d, row.id)?.node;
+        return n ? [{ type: "updateNode", id: row.id, patch: { [key]: !n[key] } }] : [];
+      },
+      label,
+    );
+  };
+
+  const rename = (row: RowData, text: string): boolean => {
+    const name = text.trim();
+    if (row.layer !== null && name === "") return false;
+    void execEdit(
+      store,
+      (d): Command[] => {
+        if (row.layer !== null) return d.layers.some((l) => l.id === row.id) ? [{ type: "updateLayer", id: row.id, patch: { name } }] : [];
+        return findNode(d, row.id) ? [{ type: "updateNode", id: row.id, patch: { name } }] : [];
+      },
+      "Renombrar",
+    );
+    return true;
+  };
+
+  const select = (row: RowData, e: MouseEvent) => {
+    if (doc === null) return;
+    if (row.layer !== null) {
+      selection.clear();
+      selection.chooseLayer(row.id);
+      return;
+    }
+    if (!isSelectable(doc, row.id)) return;
+    if (e.shiftKey) selection.toggle(row.id);
+    else selection.set([row.id]);
+  };
+
+  const addLayer = () => {
+    let created: string | null = null;
+    void execEdit(
+      store,
+      (d): Command[] => {
+        const layer = createLayer(newLayerName(d));
+        const active = selection.activeLayer(d);
+        const index = active === null ? d.layers.length : d.layers.findIndex((l) => l.id === active) + 1;
+        created = layer.id;
+        return [{ type: "createLayer", layer, index }];
+      },
+      "Nueva capa",
+    ).then((done) => {
+      if (!done || created === null) return;
+      selection.clear();
+      selection.chooseLayer(created);
+    });
+  };
+
+  const deleteLayer = (id: string) => {
+    setConfirm(null);
+    void execEdit(
+      store,
+      (d): Command[] => {
+        const l = d.layers.find((x) => x.id === id);
+        if (!l) return [];
+        return [...l.children.map((n): Command => ({ type: "deleteNode", id: n.id })), { type: "deleteLayer", id }];
+      },
+      "Eliminar capa",
+    );
+  };
+
+  const askDelete = (layer: Layer) => {
+    if (layer.children.length === 0) deleteLayer(layer.id);
+    else setConfirm(layer.id);
+  };
+
+  const confirming = doc?.layers.find((l) => l.id === confirm) ?? null;
+
   return (
     <>
       <div className="layers-head">
         <span className="prop-title">Capas</span>
-        <button type="button" className="btn">
+        <button type="button" className="btn" disabled={doc === null} onClick={addLayer}>
           + Capa
         </button>
       </div>
-      <ul className="layers">
-        <li className="layer-row layer">
-          <span className="twisty">▾</span>
-          <span className="name">Arte</span>
-          <svg role="img" aria-label="Visible" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9a9ea8" strokeWidth="2">
-            <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-        </li>
-        <li className="layer-row child">
-          <span className="name">badge-numero</span>
-          <span className="meta">grupo</span>
-        </li>
-        <li className="layer-row child">
-          <span className="name">nombre</span>
-          <span className="meta">texto</span>
-        </li>
-        <li className="layer-row child">
-          <span className="name">foto-frente</span>
-          <span className="meta">recorte</span>
-        </li>
-        <li className="layer-row child selected">
-          <span className="name">fondo-frente</span>
-          <span className="meta">rect</span>
-        </li>
-        <li className="layer-row layer">
-          <span className="twisty">▸</span>
-          <span className="name">Troquel</span>
-          <span className="meta">5</span>
-        </li>
-        <li className="layer-row dim">
-          <span>▸</span>
-          <span className="name">Referencia · plantilla.pdf</span>
-          <span>bloqueada · 50%</span>
-        </li>
+      <ul className="layers" role="tree" aria-label="Capas">
+        {rows.map((row) => {
+          const isLayer = row.layer !== null;
+          const item = (row.layer ?? row.node)!;
+          const container = isLayer || row.node?.type === "group";
+          const open = container && (isLayer ? !flipped.has(row.id) : flipped.has(row.id));
+          const chosen = isLayer ? ids.length === 0 && picked === row.id : ids.includes(row.id);
+          const name = row.node ? row.node.name || kindLabel(row.node) : row.layer!.name;
+          const meta = row.node ? kindLabel(row.node) : open ? null : String(row.layer!.children.length);
+          const cls = ["layer-row", isLayer ? "layer" : "child", chosen && "selected", row.dim && "dim"].filter(Boolean).join(" ");
+          return (
+            <li
+              key={row.id}
+              role="treeitem"
+              aria-level={row.depth + 1}
+              aria-selected={chosen}
+              aria-expanded={container ? open : undefined}
+              className={cls}
+              style={{ paddingLeft: 6 + 16 * row.depth }}
+              onClick={(e) => select(row, e)}
+              onDoubleClick={() => setRenaming(row.id)}
+            >
+              {container && (
+                <button type="button" className="twisty" aria-label={open ? "Plegar" : "Desplegar"} onClick={stop(() => flip(row.id))}>
+                  {open ? "▾" : "▸"}
+                </button>
+              )}
+              {renaming === row.id ? (
+                <Rename value={row.node ? (row.node.name ?? "") : row.layer!.name} onCommit={(t) => rename(row, t)} onDone={() => setRenaming(null)} />
+              ) : (
+                <span className="name">{name}</span>
+              )}
+              {meta !== null && <span className="meta">{meta}</span>}
+              <span className="row-tools">
+                {isLayer && (
+                  <IconButton label="Eliminar capa" idle onClick={() => askDelete(row.layer!)}>
+                    <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+                  </IconButton>
+                )}
+                <IconButton label={item.locked ? "Desbloquear" : "Bloquear"} idle={!item.locked} onClick={() => toggle(row, "locked")}>
+                  <rect x="5" y="11" width="14" height="10" rx="2" />
+                  <path d={item.locked ? "M8 11V7a4 4 0 0 1 8 0v4" : "M8 11V7a4 4 0 0 1 7.5-2"} />
+                </IconButton>
+                <IconButton label={item.visible ? "Ocultar" : "Mostrar"} idle={item.visible && !isLayer} onClick={() => toggle(row, "visible")}>
+                  <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" />
+                  <circle cx="12" cy="12" r="3" />
+                  {!item.visible && <path d="M3 3l18 18" />}
+                </IconButton>
+              </span>
+            </li>
+          );
+        })}
       </ul>
+      {confirming && (
+        <Dialog
+          title="¿Eliminar la capa?"
+          onCancel={() => setConfirm(null)}
+          footer={
+            <>
+              <button type="button" className="btn" data-autofocus onClick={() => setConfirm(null)}>
+                Cancelar
+              </button>
+              <button type="button" className="btn dan" onClick={() => deleteLayer(confirming.id)}>
+                Eliminar
+              </button>
+            </>
+          }
+        >
+          <p>
+            <b>{confirming.name}</b> tiene{" "}
+            {confirming.children.length === 1
+              ? "1 objeto. Se elimina con la capa."
+              : `${confirming.children.length} objetos. Se eliminan con la capa.`}
+          </p>
+        </Dialog>
+      )}
     </>
+  );
+}
+
+/** A click handler that does not reach the row (which would select it). */
+const stop = (fn: () => void) => (e: MouseEvent) => {
+  e.stopPropagation();
+  fn();
+};
+
+/** A row's icon toggle; `idle` ones show only while the pointer is over the row. */
+function IconButton({ label, idle, onClick, children }: { label: string; idle: boolean; onClick(): void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      className={idle ? "row-tool idle" : "row-tool"}
+      aria-label={label}
+      title={label}
+      onClick={stop(onClick)}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        {children}
+      </svg>
+    </button>
+  );
+}
+
+/** The name as a field: Enter or leaving it commits (Field), Esc cancels; either way it closes. */
+function Rename({ value, onCommit, onDone }: { value: string; onCommit(text: string): boolean; onDone(): void }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => ref.current?.querySelector("input")?.focus(), []);
+  return (
+    <span
+      ref={ref}
+      className="name"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === "Escape") onDone();
+      }}
+      onBlur={onDone}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <Field label="Nombre" value={value} onCommit={onCommit} className="vin layer-rename" />
+    </span>
   );
 }

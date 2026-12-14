@@ -34,6 +34,11 @@ export class Selection {
     this.set(this.current.filter((id) => isSelectable(doc, id)));
   }
 
+  /** The layer picked in the layers panel, if any (it may no longer exist). */
+  get pickedLayer(): string | null {
+    return this.chosenLayer;
+  }
+
   /** The layer picked in the layers panel (used when nothing is selected). */
   chooseLayer(id: string | null): void {
     if (id === this.chosenLayer) return;

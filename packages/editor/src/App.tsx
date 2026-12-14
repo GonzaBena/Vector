@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { registerEditActions } from "./actions/edit";
 import { baseName, FileFlows, registerFileActions } from "./actions/file";
 import { registerHelpActions } from "./actions/help";
+import { registerObjectActions } from "./actions/object";
 import { placeholderRegistry } from "./actions/placeholders";
 import type { ActionContext, ActionRegistry, EditorState } from "./actions/registry";
 import { registerSettingsActions } from "./actions/settings";
@@ -37,6 +38,7 @@ export function defaultRegistry(flows: FileFlows): ActionRegistry {
   registerFileActions(r, flows);
   registerViewActions(r);
   registerEditActions(r);
+  registerObjectActions(r);
   registerSettingsActions(r, flows);
   registerHelpActions(r, flows);
   return r;
@@ -136,7 +138,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
               </button>
             </div>
             <PropertiesPanel selection={selection} />
-            <LayersPanel />
+            <LayersPanel selection={selection} />
           </aside>
         )}
       </div>

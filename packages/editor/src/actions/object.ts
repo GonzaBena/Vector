@@ -1,0 +1,154 @@
+import {
+  applyCommand,
+  findNode,
+  groupCommands,
+  isSelectable,
+  orderCommands,
+  ungroupCommands,
+  type Command,
+  type GroupNode,
+  type VectorDocument,
+} from "@vector/core";
+import { execEdit } from "../edit/run-edit";
+import type { Selection } from "../edit/selection";
+import type { Action, ActionRegistry, EditorState } from "./registry";
+
+type Order = Parameters<typeof orderCommands>[2];
+
+/** The selected ids still selectable in `doc` (the selection may lag a document change). */
+const live = (doc: VectorDocument, ids: readonly string[]) => ids.filter((id) => isSelectable(doc, id));
+
+/** The state's document and live selection; null without a document. */
+function selected(s: EditorState): { doc: VectorDocument; ids: string[] } | null {
+  const doc = s.doc.document;
+  return doc === null ? null : { doc, ids: live(doc, s.selection) };
+}
+
+/** Two or more objects that share a parent (groupCommands' condition: same layer, same group). */
+function canGroup(doc: VectorDocument, ids: string[]): boolean {
+  if (ids.length < 2) return false;
+  const parents = new Set(ids.map((id) => findNode(doc, id)?.parent.id));
+  return parents.size === 1;
+}
+
+/** The selected groups that ungroupCommands accepts (not rotated or scaled). */
+function ungroupable(doc: VectorDocument, ids: string[]): GroupNode[] {
+  const out: GroupNode[] = [];
+  for (const id of ids) {
+    const n = findNode(doc, id)?.node;
+    if (n?.type !== "group") continue;
+    const t = n.transform;
+    if (t.rotation === 0 && t.scaleX === 1 && t.scaleY === 1) out.push(n);
+  }
+  return out;
+}
+
+const ORDER: [id: string, label: string, shortcut: string, where: Order][] = [
+  ["object.forward", "Traer adelante", "Ctrl+]", "forward"],
+  ["object.backward", "Enviar atrás", "Ctrl+[", "backward"],
+  ["object.front", "Al frente", "Ctrl+Shift+]", "front"],
+  ["object.back", "Al fondo", "Ctrl+Shift+[", "back"],
+];
+
+/** The Objeto menu: group, ungroup, stacking order, lock and hide, over the selection. */
+export function registerObjectActions(r: ActionRegistry): void {
+  const actions: Action[] = [
+    {
+      id: "object.group",
+      label: "Agrupar",
+      menu: "objeto",
+      shortcut: "Ctrl+G",
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && canGroup(x.doc, x.ids);
+      },
+      run: ({ store, selection }) => {
+        let group: string | null = null;
+        return execEdit(
+          store,
+          (doc) => {
+            const ids = live(doc, selection.ids);
+            if (!canGroup(doc, ids)) return [];
+            const batch = groupCommands(doc, ids);
+            const create = batch.type === "batch" ? batch.commands[0] : undefined;
+            group = create?.type === "createNode" ? create.node.id : null;
+            return [batch];
+          },
+          "Agrupar",
+        ).then((done) => {
+          if (done && group !== null) selection.set([group]);
+        });
+      },
+    },
+    {
+      id: "object.ungroup",
+      label: "Desagrupar",
+      menu: "objeto",
+      shortcut: "Ctrl+Shift+G",
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && ungroupable(x.doc, x.ids).length > 0;
+      },
+      run: ({ store, selection }) => {
+        let next: string[] = [];
+        return execEdit(
+          store,
+          (doc) => {
+            const ids = live(doc, selection.ids);
+            const groups = ungroupable(doc, ids);
+            // Each ungroup shifts its siblings: build each one against the document the previous left.
+            const commands: Command[] = [];
+            let d = doc;
+            for (const g of groups) {
+              const c = ungroupCommands(d, g.id);
+              d = applyCommand(d, c).doc;
+              commands.push(c);
+            }
+            const freed = new Map(groups.map((g) => [g.id, g.children.map((n) => n.id)]));
+            next = ids.flatMap((id) => freed.get(id) ?? [id]);
+            return commands;
+          },
+          "Desagrupar",
+        ).then((done) => {
+          if (done) selection.set(next);
+        });
+      },
+    },
+    ...ORDER.map(
+      ([id, label, shortcut, where]): Action => ({
+        id,
+        label,
+        menu: "objeto",
+        shortcut,
+        enabled: (s) => {
+          const x = selected(s);
+          return x !== null && x.ids.length > 0 && orderCommands(x.doc, x.ids, where).length > 0;
+        },
+        run: ({ store, selection }) =>
+          execEdit(store, (doc) => orderCommands(doc, live(doc, selection.ids), where), label).then(() => undefined),
+      }),
+    ),
+    {
+      id: "object.lock",
+      label: "Bloquear",
+      menu: "objeto",
+      enabled: (s) => (selected(s)?.ids.length ?? 0) > 0,
+      run: ({ store, selection }) =>
+        execEdit(store, (doc) => patchAll(doc, selection, { locked: true }), "Bloqueo").then(() => undefined),
+    },
+    {
+      id: "object.hide",
+      label: "Ocultar",
+      menu: "objeto",
+      enabled: (s) => (selected(s)?.ids.length ?? 0) > 0,
+      run: ({ store, selection }) =>
+        execEdit(store, (doc) => patchAll(doc, selection, { visible: false }), "Visibilidad").then(() => undefined),
+    },
+  ];
+  for (const a of actions) r.register(a);
+}
+
+/** `patch` on every selected object still selectable in `doc`. */
+function patchAll(doc: VectorDocument, selection: Selection, patch: Record<string, unknown>): Command[] {
+  return live(doc, selection.ids).map((id): Command => ({ type: "updateNode", id, patch }));
+}
