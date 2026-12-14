@@ -115,7 +115,7 @@ export class Workspace {
       case "create":
         return this.create(op);
       case "open":
-        return this.open(op.path, op.recover ?? false);
+        return this.open(op.path, op.recover);
       case "newFromTemplate":
         return this.fromTemplate(op);
       case "save":
@@ -150,17 +150,20 @@ export class Workspace {
 
   // ---------- open ----------
 
-  private async open(path: string, recover: boolean): Promise<OpenResult> {
+  /** See the `open` operation in protocol.ts for the three `recover` states. */
+  private async open(path: string, recover: boolean | undefined): Promise<OpenResult> {
     const existing = this.sessions.get(path);
     // Already open: never reload (that would drop unsaved edits).
     if (existing) return { summary: await this.summary(existing), recoveredAvailable: false };
-    const { entry, recoveredAvailable } = await this.load(path, recover ? "recover" : "discard");
+    const mode = recover === undefined ? "implicit" : recover ? "recover" : "discard";
+    const { entry, recoveredAvailable } = await this.load(path, mode);
     return { summary: await this.summary(entry), recoveredAvailable };
   }
 
   /**
    * Opens `path` from disk. When `<path>.autosave` is at least as new as the file:
-   * - "implicit" (an op other than open): RECOVERY_AVAILABLE, nothing opened or changed;
+   * - "implicit" (an op other than open, or open without `recover`): RECOVERY_AVAILABLE, nothing
+   *   opened or changed;
    * - "recover": the session starts from the autosave, dirty;
    * - "discard": the autosave is moved to `<path>.autosave.discarded` (still recoverable by hand).
    */

@@ -118,6 +118,17 @@ export const FileOperationSchema = [
     height: z.number().positive(),
     colorMode: z.enum(ColorModeSchema.options),
   }),
+  /**
+   * Opens a `.vct`. `recover` decides what happens to unsaved changes left by a crash (a
+   * `<path>.autosave` at least as new as the file):
+   * - omitted: if such an autosave exists, fails with RECOVERY_AVAILABLE and opens nothing;
+   *   otherwise opens normally (`recoveredAvailable: false`).
+   * - `true`: opens the autosave's content, marked unsaved (`recoveredAvailable: true`).
+   * - `false`: moves the autosave to `<path>.autosave.discarded` (recoverable by hand) and opens the
+   *   file on disk (`recoveredAvailable: true`: one existed and was discarded).
+   * Without such an autosave, `true` and `false` open normally (`recoveredAvailable: false`).
+   * Opening a path that is already open returns its current state (unsaved edits kept).
+   */
   op("open", { recover: z.boolean().optional() }),
   op("newFromTemplate", { templatePath: vctPath, name: z.string().optional() }),
   op("save", { saveAs: vctPath.optional() }),

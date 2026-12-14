@@ -291,6 +291,22 @@ describe("open and recovery", () => {
     expect(node.node.id).toBe(id);
   });
 
+  it("after a crash: open with no recover flag → RECOVERY_AVAILABLE; then recover:true restores the work", async () => {
+    const { p, id } = await crash();
+    const auto = await readFile(`${p}.autosave`);
+    const w = workspace();
+    const e = await rejects(w.handle({ op: "open", path: p }), "RECOVERY_AVAILABLE");
+    expect(e.detail).toContain(p);
+    expect(e.detail).toContain("recover: false");
+    expect(w.isOpen(p)).toBe(false);
+    expect(Buffer.compare(await readFile(`${p}.autosave`), auto)).toBe(0);
+    expect(await exists(`${p}.autosave.discarded`)).toBe(false);
+    const r = await w.handle({ op: "open", path: p, recover: true });
+    expect(r.recoveredAvailable).toBe(true);
+    expect(w.isDirty(p)).toBe(true);
+    expect((await w.handle({ op: "getNode", path: p, id })).node.id).toBe(id);
+  });
+
   it("after a crash: an edit without open → RECOVERY_AVAILABLE and the autosave is untouched", async () => {
     const { p } = await crash();
     const auto = await readFile(`${p}.autosave`);
