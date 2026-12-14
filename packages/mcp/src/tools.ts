@@ -56,9 +56,9 @@ export function registerTools(server: McpServer, backend: Backend): void {
     {
       path,
       name: z.string().describe("Nombre del documento."),
-      width: z.number().describe("Ancho en mm."),
-      height: z.number().describe("Alto en mm."),
-      colorMode: z.enum(["rgb", "cmyk"]).describe("Modo de color."),
+      width: z.unknown().optional().describe("Ancho en mm (número > 0, obligatorio)."),
+      height: z.unknown().optional().describe("Alto en mm (número > 0, obligatorio)."),
+      colorMode: z.string().describe("Modo de color: rgb o cmyk."),
     },
   );
   tool(
@@ -103,7 +103,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
       path,
       node: z.record(z.string(), z.unknown()).describe("Nodo a crear, p. ej. {type:'rect', x, y, width, height}."),
       parentId: z.string().optional().describe("Id del padre (por defecto, la primera capa)."),
-      index: z.number().int().optional().describe("Posición entre los hermanos."),
+      index: z.unknown().optional().describe("Posición entre los hermanos (entero)."),
     },
   );
   tool(
@@ -117,13 +117,13 @@ export function registerTools(server: McpServer, backend: Backend): void {
     "group_nodes",
     "groupNodes",
     "Agrupa nodos en un grupo nuevo (con `clip` recorta al grupo). Devuelve el id del grupo y el resumen.",
-    { path, ids: z.array(z.string()).min(1).describe("Ids de los nodos a agrupar."), clip: z.boolean().optional() },
+    { path, ids: z.array(z.string()).describe("Ids de los nodos a agrupar (al menos uno)."), clip: z.boolean().optional() },
   );
   tool(
     "reorder_node",
     "reorderNode",
     "Mueve un nodo a la posición `index` de su padre actual o de `parentId`. Devuelve el resumen.",
-    { path, id, parentId: z.string().optional(), index: z.number().int().describe("Posición destino.") },
+    { path, id, parentId: z.string().optional(), index: z.unknown().optional().describe("Posición destino (entero, obligatorio).") },
   );
 
   // ---------- variables ----------
@@ -151,7 +151,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
   tool("set_variable", "setVariable", "Cambia el valor de una variable existente.", {
     path,
     name: z.string().describe("Nombre de la variable."),
-    value: z.unknown().describe("Nuevo valor."),
+    value: z.unknown().optional().describe("Nuevo valor (obligatorio)."),
   });
   tool(
     "bind_variable",
@@ -193,7 +193,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
     "Exporta el documento a pdf, svg o png en `outPath` (ruta absoluta).",
     {
       path,
-      format: z.enum(["pdf", "svg", "png"]),
+      format: z.string().describe("Formato: pdf, svg o png."),
       outPath: z.string().describe("Ruta absoluta del archivo de salida."),
       dpi: z.number().optional(),
       includeReferences: z.boolean().optional(),
@@ -211,7 +211,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
       parentId: z.string().optional(),
       x: z.number().optional(),
       y: z.number().optional(),
-      width: z.number().optional(),
+      width: z.unknown().optional().describe("Ancho en mm (número > 0)."),
     },
   );
   tool(
@@ -221,7 +221,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
     {
       path,
       pdfPath: z.string().describe("Ruta absoluta del PDF."),
-      page: z.number().int().optional().describe("Número de página."),
+      page: z.unknown().optional().describe("Número de página (entero)."),
       parentId: z.string().optional(),
     },
   );

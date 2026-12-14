@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
+import { createServer } from "node:net";
 import { mkdtemp, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +18,15 @@ const fonts = () =>
     { family: "Noto Sans", weight: 700, style: "normal", path: fontFx("NotoSans-Bold.ttf") },
   ]);
 const tmp = () => mkdtemp(join(tmpdir(), "vector-mcp-"));
+
+/** A port that was free a moment ago (fetch refuses some low ports such as 1). */
+async function freePort(): Promise<number> {
+  const srv = createServer();
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const port = (srv.address() as { port: number }).port;
+  await new Promise((r) => srv.close(r));
+  return port;
+}
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -96,11 +106,29 @@ describe("tools (local backend)", () => {
     expect(r.node.type).toBe("rect");
   });
 
-  it("create_node with an invalid type is isError INVALID_COMMAND", async () => {
+  it("create_node with a rect of negative width is isError INVALID_COMMAND", async () => {
     const { path, client } = await setup();
     const r = await call(client, "create_node", { path, node: { type: "rect", width: -5, height: 3 } });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^INVALID_COMMAND: /);
+  });
+
+  it("export and import_image with a relative path give INVALID_PATH", async () => {
+    const { dir, path, client } = await setup();
+    const e = await call(client, "export", { path, format: "pdf", outPath: "rel/out.pdf" });
+    expect(e.text).toMatch(/^INVALID_PATH: /);
+    const i = await call(client, "import_image", { path, imagePath: "rel/x.png" });
+    expect(i.text).toMatch(/^INVALID_PATH: /);
+    void dir;
+  });
+
+  it("enum and required-number errors come from parseOperation as INVALID_OPERATION", async () => {
+    const { dir, path, client } = await setup();
+    const r = await call(client, "export", { path, format: "jpg", outPath: join(dir, "o.jpg") });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^INVALID_OPERATION:/);
+    const c = await call(client, "create_document", { path: join(dir, "b.vct"), name: "B", colorMode: "rgb" });
+    expect(c.text).toMatch(/^INVALID_OPERATION:/);
   });
 
   it("a relative path surfaces INVALID_PATH", async () => {
@@ -160,6 +188,7 @@ describe("tools (local backend)", () => {
     const dir = await tmp();
     const path = join(dir, "r.vct");
     const w1 = new Workspace({ systemFonts: fonts() });
+    cleanups.push(() => w1.closeAll());
     await w1.handle({ op: "create", path, name: "R", width: 50, height: 50, colorMode: "rgb" });
     await w1.handle({ op: "createNode", path, node: rect });
     const old = new Date(Date.now() - 60_000);
@@ -180,7 +209,7 @@ describe("backends", () => {
   it("connectBackend without a server is local, loading fonts once", async () => {
     let loads = 0;
     const loadFonts = async () => (loads++, fonts());
-    const b = await connectBackend({ port: 1, loadFonts });
+    const b = await connectBackend({ port: await freePort(), loadFonts });
     cleanups.push(() => b.close());
     expect(b.kind).toBe("local");
     expect(loads).toBe(1);
@@ -234,8 +263,92 @@ describe("backends", () => {
     const p = join(await tmp(), "t.vct");
     await expect(backend.send({ op: "summary", path: p })).rejects.toMatchObject({
       code: "EDITOR_UNAVAILABLE",
-      detail: expect.stringContaining("15 s"),
+      detail: "el hub no respondió en 100 ms",
     });
+  });
+});
+
+describe("hub robustness", () => {
+  /** A fake hub that counts connections and answers every request. */
+  async function fakeHub() {
+    const { WebSocketServer } = await import("ws");
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise((r) => wss.once("listening", r));
+    let connections = 0;
+    wss.on("connection", (ws) => {
+      connections++;
+      ws.on("message", (d) => {
+        const m = JSON.parse(d.toString());
+        if (m.type === "request") ws.send(JSON.stringify({ type: "response", id: m.id, ok: true, result: { path: "/x.vct" } }));
+      });
+    });
+    cleanups.push(() => new Promise<void>((r) => (wss.clients.forEach((c) => c.terminate()), wss.close(() => r()))));
+    return { port: (wss.address() as { port: number }).port, count: () => connections };
+  }
+
+  it("5 parallel sends on a fresh HubBackend share one connection", async () => {
+    const hub = await fakeHub();
+    const backend = new HubBackend(`ws://127.0.0.1:${hub.port}/hub`);
+    cleanups.push(() => backend.close());
+    await Promise.all([1, 2, 3, 4, 5].map(() => backend.send({ op: "close", path: "/x.vct" })));
+    expect(hub.count()).toBe(1);
+  });
+
+  it("send after close rejects with EDITOR_UNAVAILABLE and does not reconnect", async () => {
+    const hub = await fakeHub();
+    const backend = new HubBackend(`ws://127.0.0.1:${hub.port}/hub`);
+    await backend.send({ op: "close", path: "/x.vct" });
+    await backend.close();
+    await expect(backend.send({ op: "close", path: "/x.vct" })).rejects.toMatchObject({
+      code: "EDITOR_UNAVAILABLE",
+      detail: "el backend está cerrado",
+    });
+    expect(hub.count()).toBe(1);
+  });
+
+  it("a hub restart on the same port is recovered by a reconnect", async () => {
+    const mk = () => new Workspace({ systemFonts: fonts() });
+    const hub1 = await startServer({ port: 0, workspace: mk() });
+    const backend = new HubBackend(`ws://127.0.0.1:${hub1.port}/hub`);
+    cleanups.push(() => backend.close());
+    const path = join(await tmp(), "r.vct");
+    const op = { op: "create", path, name: "R", width: 10, height: 10, colorMode: "rgb" } as const;
+    await backend.send(op);
+    await hub1.close();
+    const hub2 = await startServer({ port: hub1.port, workspace: mk() });
+    cleanups.push(() => hub2.close());
+    await new Promise((r) => setTimeout(r, 50));
+    await backend.send({ op: "open", path, recover: false });
+  });
+
+  it("connectBackend rejects when the port accepts connections but never answers", async () => {
+    const sockets: Array<{ destroy(): void }> = [];
+    const srv = createServer((s) => sockets.push(s));
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => (sockets.forEach((s) => s.destroy()), srv.close(() => r()))));
+    const port = (srv.address() as { port: number }).port;
+    await expect(
+      connectBackend({ port, probeTimeoutMs: 100, retryDelayMs: 10, loadFonts: async () => fonts() }),
+    ).rejects.toThrow(/no es Vector/);
+  });
+
+  it("a local backend moves to the hub once one appears", async () => {
+    const probe = await startServer({ port: 0, workspace: new Workspace({ systemFonts: fonts() }) });
+    const port = probe.port;
+    await probe.close();
+    const backend = await connectBackend({ port, loadFonts: async () => fonts() });
+    expect(backend.kind).toBe("local");
+    const client = await connect(backend);
+    const dir = await tmp();
+    expect((await call(client, "create_document", { path: join(dir, "l.vct"), name: "L", width: 10, height: 10, colorMode: "rgb" })).isError).toBe(false);
+    const hubWorkspace = new Workspace({ systemFonts: fonts() });
+    const hub = await startServer({ port, workspace: hubWorkspace });
+    cleanups.push(() => hub.close());
+    const p = join(dir, "h.vct");
+    const r = await call(client, "create_document", { path: p, name: "H", width: 10, height: 10, colorMode: "rgb" });
+    expect(r.isError).toBe(false);
+    expect(hubWorkspace.isOpen(p)).toBe(true);
+    expect(backend.kind).toBe("hub");
   });
 });
 
