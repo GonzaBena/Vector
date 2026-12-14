@@ -34,10 +34,13 @@ export async function tmp(): Promise<string> {
   return dir;
 }
 
-/** A server with its own Workspace. `close()` may be called by the test too (it is idempotent). */
-export async function serve(port = 0): Promise<Server> {
+/**
+ * A server with its own Workspace, serving the built editor from `editorDir` if given. `close()` may
+ * be called by the test too (it is idempotent).
+ */
+export async function serve(port = 0, editorDir?: string): Promise<Server> {
   const workspace = new Workspace({ systemFonts: fonts, log: () => {} });
-  const server = await startServer({ port, workspace });
+  const server = await startServer({ port, workspace, ...(editorDir === undefined ? {} : { editorDir }) });
   cleanups.push(() => server.close());
   return server;
 }

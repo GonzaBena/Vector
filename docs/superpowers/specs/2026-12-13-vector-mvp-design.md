@@ -224,6 +224,24 @@ Reglas de autoridad sobre el documento:
 - El servidor sabe qué rutas tiene abiertas el editor porque el editor las registra al
   conectarse/abrir.
 
+> **Cambio del 2026-12-14 (plan 3a): la autoridad pasa al servidor.** Las reglas de arriba quedan
+> reemplazadas. El `Workspace` del servidor local es la autoridad sobre todo documento abierto:
+> tiene el documento, el historial de deshacer y el autosave. El editor y el MCP son clientes
+> iguales del hub: mandan operaciones (`commands`, `undo`, `save`…), se suscriben a una ruta y
+> reciben un evento por cada cambio; el editor entonces pide el estado (`state`). Durante un
+> arrastre el editor aplica los comandos localmente solo para la vista previa y los manda en una
+> sola operación al soltar (una entrada de deshacer). Las ediciones de Claude siguen siendo
+> visibles en vivo y deshacibles desde el editor (Ctrl+Z), porque el historial es uno solo.
+>
+> **Motivo:** con el editor como autoridad, el documento vivía en una pestaña del navegador: al
+> cerrarla o recargarla se perdía el estado en memoria, el hub tenía que reenviar cada operación
+> del MCP y esperar al editor (timeouts, registros, conflictos de `opened`), y había dos
+> implementaciones de las reglas operación → comandos (la del servidor y la que habría necesitado
+> el navegador). Con el servidor como autoridad hay un solo lugar que edita, guarda y autoguarda,
+> el MCP funciona igual con o sin editor abierto, y el editor se reconecta y recarga el estado sin
+> perder nada. Sigue valiendo que nunca se escribe en disco un documento abierto por fuera del
+> `Workspace`.
+
 ### Servidor MCP
 
 - Proceso Node por stdio, lanzado por el cliente de IA (Claude Code). Se conecta al hub

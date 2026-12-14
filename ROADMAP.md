@@ -10,7 +10,8 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 |---|---|---|
 | **Plan 1 — Núcleo** (`@vector/core`) | Modelo de documento, comandos + deshacer/rehacer, geometría, texto con fuentes embebidas, variables, formato `.vct`, exportación SVG y PDF CMYK | ✅ Terminado, en `main` (2026-12-13) |
 | **Plan 2 — Servidor + MCP** | Render a PNG; servidor local en Node (archivos, sirve el editor, puente WebSocket); servidor MCP para que la IA abra, edite y exporte; importar PDF como capa de referencia para calcar | ✅ Terminado (2026-12-14) |
-| **Plan 3 — Editor visual** | Herramientas (seleccionar, nodos, rectángulo, elipse, línea, pluma, texto, mano/zoom), panel de propiedades, capas, variables, atajos, copiar/pegar | ⏭️ Siguiente — plan por escribir |
+| **Plan 3a — Editor visual, base** (`@vector/editor`) | Editor en el navegador servido por `vector serve`: abrir/crear/guardar, rectángulo, elipse, línea, seleccionar/mover/escalar/rotar, propiedades, capas, atajos, ediciones de Claude en vivo y deshacibles | ✅ Terminado (2026-12-14) |
+| **Plan 3b — Editor visual, resto** | Nodos y pluma, texto, variables, snapping, portapapeles, importar/exportar desde la UI, preferencias, menús contextuales, más atajos | ⏭️ Siguiente — plan por escribir |
 | **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI | Sin plan |
 
 ## Plan 2 — qué entregó
@@ -26,36 +27,63 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
   - la prueba punta a punta usa Noto Sans 400 (la fuente de los fixtures) en vez de 700;
   - los menores diferidos de la revisión final del plan 2.
 
+## Plan 3a — qué entregó
+
+- **Autoridad en el servidor** (decisión del 2026-12-14, ver el diseño): el `Workspace` de
+  `vector serve` tiene el documento, el historial y el autosave; el editor y el MCP son clientes
+  iguales del hub, que manda operaciones y recibe un evento por cada cambio. Rutas canónicas
+  (`realpath`), versión del documento y operaciones `state` y `commands` (un arrastre o un campo =
+  una entrada de deshacer).
+- `@vector/core`: geometría de edición pura (hit-testing, selección por recuadro, mover, escalar,
+  rotar, duplicar, eliminar, orden, agrupar/desagrupar horneando la transformación).
+- `@vector/editor` (React + Vite, servido por `vector serve`): lienzo con zoom, mano y reglas;
+  herramientas Seleccionar, Rectángulo, Elipse, Línea, Mano y Zoom; barra de contexto (X, Y, An, Al,
+  Rot); panel de propiedades (radio, relleno y trazo en el modo del documento con selector de color,
+  opacidad); panel de capas (visibilidad, bloqueo, nombre, capas nuevas y eliminar); menús y atajos
+  del diseño (los de 3b visibles y deshabilitados); diálogos Nuevo, Abrir, Guardar como,
+  recuperación, `FILE_CHANGED`/`FILE_EXISTS`; reconexión sola con el servidor; aviso
+  "Claude editó «…» · Ctrl+Z deshace" cuando el MCP cambia el documento abierto.
+- Regla de selección: los objetos ocultos siguen seleccionados y editables (el clic, el recuadro y
+  Ctrl+A no los toman); los bloqueados nunca se seleccionan.
+- Prueba punta a punta (`packages/editor/e2e/editor.e2e.ts`, `pnpm --filter @vector/editor e2e`,
+  fuera de `pnpm test`): Chromium del sistema crea un documento, dibuja, mueve, colorea y guarda; un
+  cliente MCP crea una elipse que el editor muestra y que Ctrl+Z en el editor saca.
+
 ## Para retomar
 
-- **Próximo paso:** escribir el plan 3 (el editor visual) en `docs/superpowers/plans/`, partiendo del diseño.
-- **Pendientes para el plan 3:**
-  - sacar las reglas puras operación → comandos de `session.ts`/`protocol.ts` (que usa `node:path`)
-    a `@vector/core` o a un módulo compartido, antes de que el editor del navegador las necesite;
-  - el editor debe seguir las notas del protocolo del hub, en el docblock de
-    `packages/server/src/hub.ts` (`hello`, `opened`/`registered`/`conflict`, `closed`, timeouts);
-  - el editor debe respetar `force` y `overwrite` en `save` (el hub se los reenvía tal cual) y
-    mostrarle al usuario `FILE_CHANGED`/`FILE_EXISTS` en vez de tragárselos;
-  - normalizar rutas con `realpath`: hoy un symlink o una ruta escrita con otras mayúsculas
-    (en sistemas de archivos que no las distinguen) esquiva el registro del hub;
-  - un lock del documento entre procesos o un archivo de descubrimiento del hub (hoy dos procesos
-    sin servidor solo se enteran al guardar, con `FILE_CHANGED`);
-  - volver a local ante `HUB_UNAVAILABLE`, una vez que el re-registro del editor verifique el
-    archivo en disco (hasta entonces el cambio al hub es definitivo);
-  - el `maxPx` de 16384 del export PNG puede pedir ~1 GiB de RAM: bajar el tope o renderizar por
-    franjas;
-  - la entrada de deshacer `embedFonts` que crea `save`/`export` (ensucia el historial y el
+- **Próximo paso:** escribir el plan 3b (el resto del editor) en `docs/superpowers/plans/`,
+  partiendo del diseño y de los pendientes de abajo.
+- **Pendientes para el plan 3b:**
+  - lo marcado "3b" en los menús y herramientas: Nodos (selección directa, A), Pluma (P), Texto (T),
+    Importar (Ctrl+I), Exportar desde la UI (Ctrl+E), Cortar/Copiar/Pegar, Cuadrícula, Ajustar a
+    objetos (snapping), el panel de Variables y lo de Configuración (Atajos de teclado, Unidades,
+    Tema, Autoguardado, Servidor, Claude);
+  - Preferencias. De la mesa *Menús y configuración* del diseño se dejan afuera: otras unidades que
+    no sean mm, idioma inglés, autosave en la carpeta de la app y "pedir confirmación antes de cada
+    edición de Claude", porque contradicen decisiones del diseño o necesitan su propio diseño;
+  - reordenar capas y objetos arrastrando en el panel de capas;
+  - menús contextuales (clic derecho) en el lienzo, en los objetos y en el panel de capas (pedido
+    del usuario);
+  - atajos de teclado para desplazarse por el lienzo (mover la vista con teclas). Las flechas ya
+    mueven los objetos 0,5 mm (Shift: 5 mm); **confirmar con el usuario** si "desplazamientos"
+    también pide algo más para los objetos;
+  - el lock del documento entre procesos (o un archivo de descubrimiento del hub): dos procesos
+    sin servidor solo se enteran al guardar, con `FILE_CHANGED`;
+  - la entrada de deshacer `embedFonts` que crean `save`/`export` (ensucia el historial y el
     documento queda "sin guardar" si el guardado falla);
-  - los menores diferidos de la revisión final del plan 2:
-    [`docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md`](docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md);
-  - y los heredados del núcleo:
-    [`docs/superpowers/reviews/2026-12-13-vector-core-final-review.md`](docs/superpowers/reviews/2026-12-13-vector-core-final-review.md),
-    sección *Resolution*.
+  - de antes, siguen abiertos: volver a local ante `HUB_UNAVAILABLE`; el tope de 16384 px del export
+    PNG (~1 GiB de RAM); los menores diferidos de las revisiones finales del plan 2
+    ([`docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md`](docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md))
+    y del núcleo
+    ([`docs/superpowers/reviews/2026-12-13-vector-core-final-review.md`](docs/superpowers/reviews/2026-12-13-vector-core-final-review.md),
+    sección *Resolution*).
 - **Forma de trabajo:** el plan se ejecuta con subagentes, pero cada tarea arranca solo
   cuando el usuario lo dice. Paquetes siempre con **pnpm**.
 
 ## Cómo usarlo
 
+- **Editor:** `pnpm editor:build && pnpm vector serve` y abrir `http://127.0.0.1:7431` en Chromium.
+  Mientras se trabaja en el editor, `pnpm --filter @vector/editor dev` lo reconstruye solo.
 - **Servidor:** `pnpm vector serve [--port N]` (puerto por defecto 7431, o `VECTOR_PORT`). Sirve el
   editor y el hub WebSocket.
 - **MCP:** Claude Code toma `.mcp.json` solo al abrir el proyecto y pide aprobación la primera vez.
@@ -79,4 +107,5 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 pnpm install
 pnpm test        # toda la suite
 pnpm typecheck
+pnpm --filter @vector/editor e2e   # prueba punta a punta con /usr/bin/chromium (no entra en pnpm test)
 ```
