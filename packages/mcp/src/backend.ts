@@ -40,30 +40,42 @@ type Pending = {
 };
 
 const REQUEST_TIMEOUT_MS = 15_000;
+/** Operations that render, read big files or write: they may legitimately take long. */
+const LONG_REQUEST_TIMEOUT_MS = 120_000;
+const LONG_OPS = new Set<Operation["op"]>(["export", "renderPreview", "importPdf", "importImage", "save"]);
+
+/** How long the HubBackend waits for the hub's answer to `op`. */
+export function requestTimeoutMs(
+  op: Operation,
+  opts: { timeoutMs?: number; longTimeoutMs?: number } = {},
+): number {
+  return LONG_OPS.has(op.op) ? (opts.longTimeoutMs ?? LONG_REQUEST_TIMEOUT_MS) : (opts.timeoutMs ?? REQUEST_TIMEOUT_MS);
+}
 
 const fmtMs = (ms: number) => (ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`);
 
-/** Talks to the local hub over WebSocket. Never falls back to a local workspace (the editor is the authority). */
+/**
+ * Talks to the local hub over WebSocket. Never falls back to a local workspace (the editor is the
+ * authority). Its own failures (cannot connect, connection lost, no answer) are HUB_UNAVAILABLE;
+ * EDITOR_UNAVAILABLE only comes from the hub's responses.
+ */
 export class HubBackend implements Backend {
   readonly kind = "hub" as const;
   private ws: WebSocket | undefined;
   private connecting: Promise<WebSocket> | undefined;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
-  private readonly timeoutMs: number;
   private closed = false;
 
   constructor(
     private readonly url: string,
-    opts: { timeoutMs?: number } = {},
-  ) {
-    this.timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
-  }
+    private readonly opts: { timeoutMs?: number; longTimeoutMs?: number } = {},
+  ) {}
 
   private connect(): Promise<WebSocket> {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(this.url);
-      const fail = () => reject(new VectorError("EDITOR_UNAVAILABLE", "no se pudo conectar con el hub"));
+      const fail = () => reject(new VectorError("HUB_UNAVAILABLE", "no se pudo conectar con el hub"));
       ws.once("error", fail);
       ws.once("open", () => {
         ws.off("error", fail);
@@ -80,14 +92,14 @@ export class HubBackend implements Backend {
       ws.on("message", (data) => this.onMessage(ws, data.toString()));
       ws.on("close", () => {
         if (this.ws === ws) this.ws = undefined;
-        this.rejectAll(ws, new VectorError("EDITOR_UNAVAILABLE", "se perdió la conexión con el hub"));
+        this.rejectAll(ws, new VectorError("HUB_UNAVAILABLE", "se perdió la conexión con el hub"));
         fail();
       });
     });
   }
 
   private async socket(): Promise<WebSocket> {
-    if (this.closed) throw new VectorError("EDITOR_UNAVAILABLE", "el backend está cerrado");
+    if (this.closed) throw new VectorError("HUB_UNAVAILABLE", "el backend está cerrado");
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return this.ws;
     if (this.ws) {
       this.ws.terminate(); // replaced socket
@@ -128,24 +140,25 @@ export class HubBackend implements Backend {
   async send(op: Operation): Promise<OperationResult> {
     const ws = await this.socket();
     const id = this.nextId++;
+    const timeoutMs = requestTimeoutMs(op, this.opts);
     return new Promise<OperationResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new VectorError("EDITOR_UNAVAILABLE", `el hub no respondió en ${fmtMs(this.timeoutMs)}`));
-      }, this.timeoutMs);
+        reject(new VectorError("HUB_UNAVAILABLE", `el hub no respondió en ${fmtMs(timeoutMs)}`));
+      }, timeoutMs);
       this.pending.set(id, { ws, resolve, reject, timer });
       ws.send(JSON.stringify({ type: "request", id, operation: op }), (err) => {
         if (!err) return;
         clearTimeout(timer);
         this.pending.delete(id);
-        reject(new VectorError("EDITOR_UNAVAILABLE", "se perdió la conexión con el hub"));
+        reject(new VectorError("HUB_UNAVAILABLE", "se perdió la conexión con el hub"));
       });
     });
   }
 
   async close(): Promise<void> {
     this.closed = true;
-    this.rejectAll(undefined, new VectorError("EDITOR_UNAVAILABLE", "conexión cerrada"));
+    this.rejectAll(undefined, new VectorError("HUB_UNAVAILABLE", "conexión cerrada"));
     const ws = this.ws;
     this.ws = undefined;
     if (ws && ws.readyState !== WebSocket.CLOSED) {
@@ -245,7 +258,7 @@ export class AutoBackend implements Backend {
   }
 
   async send(op: Operation): Promise<OperationResult> {
-    if (this.closed) throw new VectorError("EDITOR_UNAVAILABLE", "el backend está cerrado");
+    if (this.closed) throw new VectorError("HUB_UNAVAILABLE", "el backend está cerrado");
     if (this.current.kind === "local") {
       this.switching ??= this.maybeSwitch().finally(() => {
         this.switching = undefined;

@@ -3,7 +3,7 @@ import { createServer } from "node:net";
 import { readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Workspace, startServer } from "@vector/server";
-import { AutoBackend, LocalBackend, HubBackend, connectBackend, type Backend } from "../src/backend";
+import { AutoBackend, LocalBackend, HubBackend, connectBackend, requestTimeoutMs, type Backend } from "../src/backend";
 import { call, cleanups, connect, fonts, freePort, json, runCleanups, tmp } from "./helpers";
 
 afterEach(runCleanups);
@@ -225,7 +225,7 @@ describe("backends", () => {
     expect(err.text).toMatch(/^FILE_NOT_FOUND/);
   });
 
-  it("HubBackend maps a closed hub to EDITOR_UNAVAILABLE and does not fall back", async () => {
+  it("HubBackend maps a closed hub to HUB_UNAVAILABLE and does not fall back", async () => {
     const workspace = new Workspace({ systemFonts: fonts() });
     const hub = await startServer({ port: 0, workspace });
     const backend = new HubBackend(`ws://127.0.0.1:${hub.port}/hub`);
@@ -233,22 +233,43 @@ describe("backends", () => {
     const path = join(await tmp(), "x.vct");
     await backend.send({ op: "create", path, name: "X", width: 10, height: 10, colorMode: "rgb" });
     await hub.close();
-    await expect(backend.send({ op: "summary", path })).rejects.toMatchObject({ code: "EDITOR_UNAVAILABLE" });
+    await expect(backend.send({ op: "summary", path })).rejects.toMatchObject({ code: "HUB_UNAVAILABLE" });
   });
 
-  it("HubBackend times out with EDITOR_UNAVAILABLE", async () => {
+  it("HubBackend times out with HUB_UNAVAILABLE; slow operations get the long timeout", async () => {
     const { WebSocketServer } = await import("ws");
     const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
     await new Promise((r) => wss.once("listening", r));
     cleanups.push(() => new Promise<void>((r) => wss.close(() => r())));
     const port = (wss.address() as { port: number }).port;
-    const backend = new HubBackend(`ws://127.0.0.1:${port}/hub`, { timeoutMs: 100 });
+    const backend = new HubBackend(`ws://127.0.0.1:${port}/hub`, { timeoutMs: 100, longTimeoutMs: 300 });
     cleanups.push(() => backend.close());
     const p = join(await tmp(), "t.vct");
     await expect(backend.send({ op: "summary", path: p })).rejects.toMatchObject({
-      code: "EDITOR_UNAVAILABLE",
+      code: "HUB_UNAVAILABLE",
       detail: "el hub no respondió en 100 ms",
     });
+    const started = Date.now();
+    await expect(backend.send({ op: "save", path: p })).rejects.toMatchObject({
+      code: "HUB_UNAVAILABLE",
+      detail: "el hub no respondió en 300 ms",
+    });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(280);
+  });
+
+  it("request timeouts: 15 s by default, 120 s for export, renderPreview, importPdf, importImage and save", () => {
+    const p = "/t.vct";
+    expect(requestTimeoutMs({ op: "summary", path: p })).toBe(15_000);
+    expect(requestTimeoutMs({ op: "createNode", path: p, node: { type: "rect" } })).toBe(15_000);
+    for (const op of [
+      { op: "export", path: p, format: "pdf", outPath: "/o.pdf" },
+      { op: "renderPreview", path: p },
+      { op: "importPdf", path: p, pdfPath: "/a.pdf" },
+      { op: "importImage", path: p, imagePath: "/a.png" },
+      { op: "save", path: p },
+    ] as const) {
+      expect(requestTimeoutMs(op), op.op).toBe(120_000);
+    }
   });
 });
 
@@ -278,16 +299,38 @@ describe("hub robustness", () => {
     expect(hub.count()).toBe(1);
   });
 
-  it("send after close rejects with EDITOR_UNAVAILABLE and does not reconnect", async () => {
+  it("send after close rejects with HUB_UNAVAILABLE and does not reconnect", async () => {
     const hub = await fakeHub();
     const backend = new HubBackend(`ws://127.0.0.1:${hub.port}/hub`);
     await backend.send({ op: "close", path: "/x.vct" });
     await backend.close();
     await expect(backend.send({ op: "close", path: "/x.vct" })).rejects.toMatchObject({
-      code: "EDITOR_UNAVAILABLE",
+      code: "HUB_UNAVAILABLE",
       detail: "el backend está cerrado",
     });
     expect(hub.count()).toBe(1);
+  });
+
+  it("a refused connection is HUB_UNAVAILABLE; EDITOR_UNAVAILABLE only when the hub itself says so", async () => {
+    const refused = new HubBackend(`ws://127.0.0.1:${await freePort()}/hub`);
+    cleanups.push(() => refused.close());
+    await expect(refused.send({ op: "summary", path: "/x.vct" })).rejects.toMatchObject({ code: "HUB_UNAVAILABLE" });
+
+    const { WebSocketServer } = await import("ws");
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise((r) => wss.once("listening", r));
+    wss.on("connection", (ws) =>
+      ws.on("message", (d) => {
+        const m = JSON.parse(d.toString());
+        if (m.type === "request") {
+          ws.send(JSON.stringify({ type: "response", id: m.id, ok: false, error: { code: "EDITOR_UNAVAILABLE", detail: "editor" } }));
+        }
+      }),
+    );
+    cleanups.push(() => new Promise<void>((r) => (wss.clients.forEach((c) => c.terminate()), wss.close(() => r()))));
+    const backend = new HubBackend(`ws://127.0.0.1:${(wss.address() as { port: number }).port}/hub`);
+    cleanups.push(() => backend.close());
+    await expect(backend.send({ op: "summary", path: "/x.vct" })).rejects.toMatchObject({ code: "EDITOR_UNAVAILABLE" });
   });
 
   it("a hub restart on the same port is recovered by a reconnect", async () => {
@@ -388,13 +431,13 @@ describe("AutoBackend switch", () => {
   it("send after close rejects", async () => {
     const auto = new AutoBackend(new LocalBackend(new Workspace({ systemFonts: fonts() })), await freePort(), () => undefined);
     await auto.close();
-    await expect(auto.send({ op: "summary", path: "/tmp/x.vct" })).rejects.toMatchObject({ code: "EDITOR_UNAVAILABLE" });
+    await expect(auto.send({ op: "summary", path: "/tmp/x.vct" })).rejects.toMatchObject({ code: "HUB_UNAVAILABLE" });
   });
 });
 
 describe("hint mapping", () => {
-  it("adds hints for BUSY and EDITOR_UNAVAILABLE and passes hub codes through", async () => {
-    const mk = (code: "BUSY" | "EDITOR_UNAVAILABLE" | "FILE_EXISTS"): Backend => ({
+  it("adds hints for BUSY, EDITOR_UNAVAILABLE and HUB_UNAVAILABLE and passes hub codes through", async () => {
+    const mk = (code: "BUSY" | "EDITOR_UNAVAILABLE" | "HUB_UNAVAILABLE" | "FILE_EXISTS"): Backend => ({
       kind: "local",
       send: async () => {
         const { VectorError } = await import("@vector/server");
@@ -409,6 +452,10 @@ describe("hint mapping", () => {
     const ed = await call(await connect(mk("EDITOR_UNAVAILABLE")), "get_document_summary", { path });
     expect(ed.text).toMatch(/^EDITOR_UNAVAILABLE: detalle/);
     expect(ed.text).toMatch(/editor/);
+    const hub = await call(await connect(mk("HUB_UNAVAILABLE")), "get_document_summary", { path });
+    expect(hub.text).toMatch(/^HUB_UNAVAILABLE: detalle/);
+    expect(hub.text).toContain("pnpm vector serve");
+    expect(hub.text).toContain("/mcp");
     const fe = await call(await connect(mk("FILE_EXISTS")), "get_document_summary", { path });
     expect(fe.isError).toBe(true);
     expect(fe.text).toBe("FILE_EXISTS: detalle");

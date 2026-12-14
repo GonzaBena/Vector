@@ -28,6 +28,7 @@ export type VectorErrorCode =
   | "NOTHING_TO_UNDO"
   | "NOTHING_TO_REDO"
   | "EDITOR_UNAVAILABLE"
+  | "HUB_UNAVAILABLE"
   | "HUB_UNKNOWN"
   | "EXPORT_FAILED"
   | "INVALID_DPI"
