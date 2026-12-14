@@ -334,6 +334,32 @@ describe("save", () => {
   });
 });
 
+describe("export guards", () => {
+  it("export onto the document's own path is INVALID_PATH and leaves the file untouched", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    const before = await readFile(p);
+    for (const format of ["pdf", "png", "svg"] as const) {
+      await rejects(w.handle({ op: "export", path: p, format, outPath: p }), "INVALID_PATH");
+    }
+    await rejects(w.handle({ op: "export", path: p, format: "pdf", outPath: `${p}.autosave` }), "INVALID_PATH");
+    expect(Buffer.compare(await readFile(p), before)).toBe(0);
+    expect(readVct(new Uint8Array(await readFile(p))).document.name).toBe("Caja");
+  });
+
+  it("export with an extension that does not match the format is INVALID_PATH and writes nothing", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    const e = await rejects(w.handle({ op: "export", path: p, format: "png", outPath: join(dir, "out.pdf") }), "INVALID_PATH");
+    expect(e.detail).toContain(".png");
+    expect(await exists(join(dir, "out.pdf"))).toBe(false);
+  });
+});
+
 describe("open and recovery", () => {
   it("after a crash: open recover:true has the node and starts dirty", async () => {
     const { p, id } = await crash();

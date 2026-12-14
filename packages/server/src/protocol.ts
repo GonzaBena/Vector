@@ -148,7 +148,7 @@ export const EditOperationSchema = [
   op("updateNode", { id, patch: z.record(z.string(), z.unknown()) }),
   op("deleteNode", { id }),
   op("groupNodes", { ids: z.array(id).min(1), clip: z.boolean().optional() }),
-  op("reorderNode", { id, parentId: id.optional(), index: int }),
+  op("reorderNode", { id, parentId: id.optional(), index: int.nonnegative() }),
   op("addVariable", { variable: z.record(z.string(), z.unknown()) }),
   op("setVariable", {
     name: z.string(),
@@ -201,7 +201,9 @@ export function parseOperation(input: unknown): Operation {
     // Normalize so "/a/./b.vct" and "/a/b.vct" are the same document.
     const out: Record<string, unknown> = { ...r.data };
     for (const k of PATH_KEYS) if (typeof out[k] === "string") out[k] = resolve(out[k]);
-    return out as Operation;
+    const parsed = out as Operation;
+    if (parsed.op === "export") checkOutPath(parsed.outPath, parsed.format);
+    return parsed;
   }
   const issues = r.error.issues;
   const pathIssue = issues.find((i) => {
@@ -213,6 +215,28 @@ export function parseOperation(input: unknown): Operation {
     "INVALID_OPERATION",
     condenseDetail(JSON.stringify(issues.map((i) => ({ path: i.path, message: i.message })))),
   );
+}
+
+/** Endings an export must never write over: documents, their autosaves and temporary files. */
+const PROTECTED_SUFFIXES = [".vct", ".autosave", ".discarded", ".tmp"];
+
+/**
+ * An export writes `outPath` blindly, so it must not be a document (possibly open in the editor),
+ * an autosave (unsaved work) or a tmp; and its extension must match `format`.
+ */
+function checkOutPath(outPath: string, format: "pdf" | "svg" | "png"): void {
+  const lower = outPath.toLowerCase();
+  const bad = PROTECTED_SUFFIXES.find((s) => lower.endsWith(s));
+  if (bad !== undefined) {
+    throwError(
+      "INVALID_PATH",
+      `outPath: no puede terminar en ${bad} (se pisaría un documento o sus datos de recuperación) / must not end in ${bad}`,
+    );
+  }
+  const ext = `.${format}`;
+  if (!lower.endsWith(ext)) {
+    throwError("INVALID_PATH", `outPath: para format "${format}" debe terminar en ${ext} / must end in ${ext}`);
+  }
 }
 
 function throwError(code: VectorErrorCode, detail: string): never {

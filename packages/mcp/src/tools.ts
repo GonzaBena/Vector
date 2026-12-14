@@ -192,11 +192,11 @@ export function registerTools(server: McpServer, backend: Backend): void {
   tool(
     "export",
     "export",
-    "Exporta el documento a pdf, svg o png en `outPath` (ruta absoluta).",
+    "Exporta el documento a pdf, svg o png en `outPath` (ruta absoluta). La extensión de `outPath` debe coincidir con `format` (.pdf, .svg o .png); nunca puede ser un .vct, .autosave, .discarded ni .tmp (falla con INVALID_PATH).",
     {
       path,
       format: z.string().describe("Formato: pdf, svg o png."),
-      outPath: z.string().describe("Ruta absoluta del archivo de salida."),
+      outPath: z.string().describe("Ruta absoluta del archivo de salida, con la extensión del formato (.pdf, .svg o .png)."),
       dpi: z.unknown().optional().describe("Resolución en dpi (número > 0)."),
       includeReferences: z.boolean().optional(),
     },

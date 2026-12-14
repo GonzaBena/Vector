@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { createServer } from "node:net";
-import { stat, utimes } from "node:fs/promises";
+import { readFile, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { Workspace, startServer } from "@vector/server";
 import { AutoBackend, LocalBackend, HubBackend, connectBackend, type Backend } from "../src/backend";
@@ -114,6 +114,19 @@ describe("tools (local backend)", () => {
     expect(again.text).toMatch(/^NOTHING_TO_UNDO/);
     const re = json(await call(client, "redo", { path }));
     expect(JSON.stringify(re.summary)).toContain(id);
+  });
+
+  it("export onto the .vct or with the wrong extension gives INVALID_PATH", async () => {
+    const { dir, path, client } = await setup();
+    const before = await readFile(path);
+    const own = await call(client, "export", { path, format: "pdf", outPath: path });
+    expect(own.isError).toBe(true);
+    expect(own.text).toMatch(/^INVALID_PATH: /);
+    expect(Buffer.compare(await readFile(path), before)).toBe(0);
+    const ext = await call(client, "export", { path, format: "svg", outPath: join(dir, "o.png") });
+    expect(ext.text).toMatch(/^INVALID_PATH: .*\.svg/);
+    const { tools } = await client.listTools();
+    expect(tools.find((t) => t.name === "export")!.description).toMatch(/extensión/);
   });
 
   it("export pdf writes the file", async () => {

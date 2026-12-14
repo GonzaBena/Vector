@@ -473,6 +473,30 @@ describe("protocol", () => {
     expect(parseOperation({ op: "export", path: "/a.vct", format: "png", outPath: "/o/x.png" })).toMatchObject({ op: "export" });
   });
 
+  it("export outPath: document and recovery files are refused (INVALID_PATH)", () => {
+    const exp = (outPath: string, format = "pdf") => () => parseOperation({ op: "export", path: "/a.vct", format, outPath });
+    for (const bad of ["/a.vct", "/o/b.VCT", "/a.vct.autosave", "/a.vct.autosave.discarded", "/x.pdf.tmp", "/x.PDF.TMP"]) {
+      expect(exp(bad), bad).toThrow(expect.objectContaining({ code: "INVALID_PATH" }));
+    }
+  });
+
+  it("export outPath: the extension must match the format (case-insensitive)", () => {
+    const exp = (format: string, outPath: string) => parseOperation({ op: "export", path: "/a.vct", format, outPath });
+    expect(() => exp("png", "/o/x.pdf")).toThrow(expect.objectContaining({ code: "INVALID_PATH", detail: expect.stringContaining(".png") }));
+    expect(() => exp("pdf", "/o/x")).toThrow(expect.objectContaining({ code: "INVALID_PATH", detail: expect.stringContaining(".pdf") }));
+    expect(() => exp("svg", "/o/x.svg.png")).toThrow(expect.objectContaining({ code: "INVALID_PATH" }));
+    expect(exp("pdf", "/o/X.PDF")).toMatchObject({ outPath: "/o/X.PDF" });
+    expect(exp("svg", "/o/x.Svg")).toMatchObject({ format: "svg" });
+    expect(exp("png", "/o/x.png")).toMatchObject({ format: "png" });
+  });
+
+  it("reorderNode rejects a negative index (INVALID_OPERATION)", () => {
+    expect(() => parseOperation({ op: "reorderNode", path: "/a.vct", id: "n", index: -1 })).toThrow(
+      expect.objectContaining({ code: "INVALID_OPERATION" }),
+    );
+    expect(parseOperation({ op: "reorderNode", path: "/a.vct", id: "n", index: 0 })).toMatchObject({ index: 0 });
+  });
+
   it("setVariable requires a value", () => {
     expect(() => parseOperation({ op: "setVariable", path: "/a.vct", name: "x" })).toThrow(
       expect.objectContaining({ code: "INVALID_OPERATION" }),
