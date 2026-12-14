@@ -104,14 +104,18 @@ export function registerObjectActions(r: ActionRegistry): void {
             const ids = live(doc, selection.ids);
             const groups = ungroupable(doc, ids);
             // Each ungroup shifts its siblings: build each one against the document the previous left.
+            // A group inside another selected one may stop being representable once the outer one
+            // is gone: it is then left as it is.
             const commands: Command[] = [];
+            const freed = new Map<string, string[]>();
             let d = doc;
             for (const g of groups) {
+              if (!canUngroup(d, g.id)) continue;
               const c = ungroupCommands(d, g.id);
               d = applyCommand(d, c).doc;
               commands.push(c);
+              freed.set(g.id, g.children.map((n) => n.id));
             }
-            const freed = new Map(groups.map((g) => [g.id, g.children.map((n) => n.id)]));
             next = ids.flatMap((id) => freed.get(id) ?? [id]);
             return commands;
           },

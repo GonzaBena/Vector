@@ -218,4 +218,26 @@ describe("Objeto menu", () => {
       "No se puede desagrupar: el grupo está estirado y su contenido rotado. Enderezá el grupo primero.",
     );
   });
+
+  it("Desagrupar a group and a group inside it: skips the inner one when ungrouping the outer made it unrepresentable", async () => {
+    const doc = createDocument();
+    const rect = createRect({ transform: { x: 0, y: 0, rotation: 30, scaleX: 1, scaleY: 1 } });
+    const b = createGroup([rect], { transform: { x: 5, y: 5, rotation: 90, scaleX: 1, scaleY: 1 } });
+    const a = createGroup([b], { transform: { x: 0, y: 0, rotation: 0, scaleX: 2, scaleY: 1 } });
+    doc.layers[0]!.children = [a];
+    const fake = new FakeDocStore(doc);
+    const selection = new Selection();
+    const registry = new ActionRegistry();
+    registerObjectActions(registry);
+    selection.set([a.id, b.id]);
+    await registry.get("object.ungroup")!.run({ store: fake as unknown as DocStore, view: new ViewState(), selection });
+    expect(fake.notices).toEqual([]);
+    expect(fake.execs).toHaveLength(1);
+    expect(findNode(fake.doc, a.id)).toBeNull();
+    const inner = findNode(fake.doc, b.id)!;
+    expect(inner.parent.id).toBe(fake.doc.layers[0]!.id);
+    expect(inner.node.type === "group" && inner.node.children.map((n) => n.id)).toEqual([rect.id]);
+    expect(findNode(fake.doc, rect.id)!.node.transform).toEqual(rect.transform);
+  });
 });
+
