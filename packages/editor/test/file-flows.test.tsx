@@ -1,0 +1,375 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { App } from "../src/App";
+import type { DirEntry, DirListing } from "../src/net/api";
+import { ApiError } from "../src/net/api";
+import { HubError } from "../src/net/hub-client";
+import { fakeStore } from "./fake-hub";
+
+const HOME = "/home/u";
+
+const vct = (name: string, openedBy?: "mcp" | "editor"): DirEntry => ({
+  name,
+  kind: "vct",
+  mtimeMs: Date.now(),
+  size: 1200,
+  ...(openedBy ? { openedBy } : {}),
+});
+const dir = (name: string): DirEntry => ({ name, kind: "dir", mtimeMs: 0, size: 0 });
+
+/** A fake `/api`: folders by absolute path. */
+function fakeApi(tree: Record<string, DirEntry[]>) {
+  return {
+    listDir: vi.fn(async (d?: string): Promise<DirListing> => {
+      const at = d ?? HOME;
+      const entries = tree[at];
+      if (entries === undefined) throw new ApiError("FILE_NOT_FOUND", at);
+      const parent = at === "/" ? null : at.slice(0, at.lastIndexOf("/")) || "/";
+      return { dir: at, parent, entries };
+    }),
+    health: vi.fn(async () => ({ version: "0.4.2" })),
+  };
+}
+
+const TREE = { [HOME]: [dir("cajas"), vct("caja.vct"), vct("a.vct", "mcp"), vct("b.vct", "editor")], [`${HOME}/cajas`]: [] };
+
+async function setup(opts: { open?: boolean; tree?: Record<string, DirEntry[]> } = {}) {
+  const { store, hub } = fakeStore();
+  const api = fakeApi(opts.tree ?? TREE);
+  render(<App store={store} api={api} />);
+  // The home folder (for the `~` in the title) arrives first.
+  await waitFor(() => expect(api.listDir).toHaveBeenCalled());
+  if (opts.open) {
+    await act(async () => {
+      await store.open(hub.path);
+    });
+  }
+  return { store, hub, api };
+}
+
+const key = (init: KeyboardEventInit) => fireEvent.keyDown(document.activeElement ?? document.body, init);
+const dialog = (name: string) => screen.findByRole("dialog", { name });
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("save", () => {
+  it("Ctrl+S that fails with FILE_CHANGED asks; Sobrescribir saves with force", async () => {
+    const { store } = await setup({ open: true });
+    const save = vi.spyOn(store, "save").mockRejectedValueOnce(new HubError("FILE_CHANGED")).mockResolvedValue();
+    key({ key: "s", code: "KeyS", ctrlKey: true });
+    const d = await dialog("El archivo cambió en disco");
+    expect(within(d).getByText("caja.vct")).toBeTruthy();
+    fireEvent.click(within(d).getByRole("button", { name: "Sobrescribir" }));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith({ force: true }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Guardar como to a name that exists asks; Reemplazar saves with overwrite", async () => {
+    const { store } = await setup({ open: true });
+    const save = vi.spyOn(store, "save").mockRejectedValueOnce(new HubError("FILE_EXISTS")).mockResolvedValue();
+    key({ key: "S", code: "KeyS", ctrlKey: true, shiftKey: true });
+    const d = await dialog("Guardar como");
+    await within(d).findByText("cajas");
+    fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "a" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Guardar" }));
+    const exists = await dialog("Ya existe un archivo con ese nombre");
+    expect(save).toHaveBeenLastCalledWith({ saveAs: `${HOME}/a.vct` });
+    fireEvent.click(within(exists).getByRole("button", { name: "Reemplazar" }));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith({ saveAs: `${HOME}/a.vct`, overwrite: true }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Elegir otro nombre goes back to Guardar como with the name", async () => {
+    const { store } = await setup({ open: true });
+    vi.spyOn(store, "save").mockRejectedValueOnce(new HubError("FILE_EXISTS"));
+    key({ key: "S", code: "KeyS", ctrlKey: true, shiftKey: true });
+    const d = await dialog("Guardar como");
+    await within(d).findByText("cajas");
+    fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "a" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Guardar" }));
+    fireEvent.click(within(await dialog("Ya existe un archivo con ese nombre")).getByRole("button", { name: "Elegir otro nombre" }));
+    const again = await dialog("Guardar como");
+    await within(again).findByText("cajas");
+    expect((within(again).getByLabelText("Nombre") as HTMLInputElement).value).toBe("a");
+  });
+
+  it("a failed save shows the error in Spanish", async () => {
+    const { store } = await setup({ open: true });
+    vi.spyOn(store, "save").mockRejectedValueOnce(new HubError("WRITE_FAILED", "EACCES"));
+    key({ key: "s", code: "KeyS", ctrlKey: true });
+    expect(await screen.findByText(/No se pudo escribir el archivo/)).toBeTruthy();
+  });
+});
+
+describe("recovery", () => {
+  it("pendingRecovery shows the dialog; Descartar opens with recover false", async () => {
+    const { store, hub } = await setup();
+    const request = hub.request.bind(hub);
+    vi.spyOn(hub, "request").mockImplementation((op: Record<string, unknown>) =>
+      op.op === "open" && op.recover === undefined ? Promise.reject(new HubError("RECOVERY_AVAILABLE")) : request(op),
+    );
+    await act(async () => {
+      await store.open(hub.path);
+    });
+    const d = await dialog("Hay cambios sin guardar");
+    expect(within(d).getByText("caja.vct.autosave.discarded")).toBeTruthy();
+    const open = vi.spyOn(store, "open");
+    fireEvent.click(within(d).getByRole("button", { name: "Descartar" }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(hub.path, false));
+    await waitFor(() => expect(store.getSnapshot().document).not.toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("close", () => {
+  it("Ctrl+W with unsaved changes asks; No guardar closes discarding", async () => {
+    const { store, hub } = await setup({ open: true });
+    act(() => hub.emit({ type: "changed", path: hub.path, version: 1, dirty: true, op: "commands", source: "editor" }));
+    await waitFor(() => expect(store.getSnapshot().dirty).toBe(true));
+    const close = vi.spyOn(store, "close");
+    key({ key: "w", code: "KeyW", ctrlKey: true });
+    const d = await dialog("¿Guardar los cambios?");
+    fireEvent.click(within(d).getByRole("button", { name: "No guardar" }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(store.getSnapshot().path).toBeNull());
+  });
+
+  it("Ctrl+W without changes closes at once", async () => {
+    const { store } = await setup({ open: true });
+    key({ key: "w", code: "KeyW", ctrlKey: true });
+    await waitFor(() => expect(store.getSnapshot().path).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opening another document with unsaved changes asks first", async () => {
+    const { store, hub } = await setup({ open: true });
+    act(() => hub.emit({ type: "changed", path: hub.path, version: 1, dirty: true, op: "commands", source: "editor" }));
+    await waitFor(() => expect(store.getSnapshot().dirty).toBe(true));
+    const open = vi.spyOn(store, "open");
+    const close = vi.spyOn(store, "close");
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    const d = await dialog("Abrir documento");
+    fireEvent.doubleClick(await within(d).findByText("a.vct"));
+    const ask = await dialog("¿Guardar los cambios?");
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancelar" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe("open dialog", () => {
+  it("marks documents open by Claude or the editor; double click on a folder lists it", async () => {
+    const { api } = await setup();
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    const d = await dialog("Abrir documento");
+    const a = await within(d).findByText("a.vct");
+    expect(a.closest("li")!.textContent).toContain("abierto por Claude");
+    expect(within(d).getByText("b.vct").closest("li")!.textContent).toContain("abierto");
+    expect(within(d).getByText("caja.vct").closest("li")!.textContent).not.toContain("abierto");
+    fireEvent.doubleClick(within(d).getByText("cajas"));
+    await waitFor(() => expect(api.listDir).toHaveBeenLastCalledWith(`${HOME}/cajas`));
+    await waitFor(() => expect((within(d).getByLabelText("Carpeta") as HTMLInputElement).value).toBe(`${HOME}/cajas`));
+    expect(localStorage.getItem("vector.lastDir")).toBe(`${HOME}/cajas`);
+  });
+
+  it("double click on a .vct opens it and adds it to the recent list; Esc cancels", async () => {
+    const { store } = await setup();
+    const open = vi.spyOn(store, "open").mockResolvedValue();
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    let d = await dialog("Abrir documento");
+    fireEvent.keyDown(d, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    d = await dialog("Abrir documento");
+    fireEvent.doubleClick(await within(d).findByText("caja.vct"));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(`${HOME}/caja.vct`));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("while a dialog is open the editor's shortcuts don't fire", async () => {
+    const { store } = await setup({ open: true });
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    const d = await dialog("Abrir documento");
+    await within(d).findByText("cajas");
+    const undo = vi.spyOn(store, "undo");
+    fireEvent.keyDown(d, { key: "z", code: "KeyZ", ctrlKey: true });
+    fireEvent.keyDown(d, { key: "m", code: "KeyM" });
+    expect(undo).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Seleccionar (V)" }).getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
+describe("new dialog", () => {
+  it("a width of 0 disables Crear and marks the field", async () => {
+    await setup();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    await within(d).findByText("cajas");
+    const crear = within(d).getByRole("button", { name: "Crear" }) as HTMLButtonElement;
+    expect(crear.disabled).toBe(false);
+    const ancho = within(d).getByLabelText("Ancho");
+    fireEvent.change(ancho, { target: { value: "0" } });
+    expect(crear.disabled).toBe(true);
+    expect(ancho.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("Crear creates <folder>/<name>.vct with the size and color mode", async () => {
+    const { store } = await setup();
+    const create = vi.spyOn(store, "create").mockResolvedValue();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    await within(d).findByText("cajas");
+    expect((within(d).getByLabelText("Ancho") as HTMLInputElement).value).toBe("297 mm");
+    expect((within(d).getByLabelText("Alto") as HTMLInputElement).value).toBe("210 mm");
+    expect(within(d).getByRole("button", { name: "CMYK" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "caja-08" } });
+    fireEvent.change(within(d).getByLabelText("Alto"), { target: { value: "100,5" } });
+    fireEvent.click(within(d).getByRole("button", { name: "RGB" }));
+    fireEvent.click(within(d).getByRole("button", { name: "Crear" }));
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith({ path: `${HOME}/caja-08.vct`, name: "caja-08", width: 297, height: 100.5, colorMode: "rgb" }),
+    );
+  });
+
+  it("a name that exists in the folder disables Crear", async () => {
+    await setup();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    await within(d).findByText("cajas");
+    fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "caja" } });
+    expect((within(d).getByRole("button", { name: "Crear" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(d).getByLabelText("Nombre").getAttribute("aria-invalid")).toBe("true");
+  });
+});
+
+describe("recent documents", () => {
+  it("a recent that no longer exists is reported and removed", async () => {
+    localStorage.setItem("vector.recent", JSON.stringify([`${HOME}/ya-no.vct`, `${HOME}/caja.vct`]));
+    const { store } = await setup();
+    const open = vi.spyOn(store, "open");
+    const empty = screen.getByRole("list", { name: "Recientes" });
+    fireEvent.click(within(empty).getByRole("button", { name: /ya-no\.vct/ }));
+    expect(await screen.findByText(/ya-no\.vct.*ya no existe/)).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem("vector.recent")!)).toEqual([`${HOME}/caja.vct`]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("opening a document puts it first in vector.recent (at most 8)", async () => {
+    localStorage.setItem("vector.recent", JSON.stringify(Array.from({ length: 8 }, (_, i) => `/x/${i}.vct`)));
+    const { store } = await setup();
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    const d = await dialog("Abrir documento");
+    fireEvent.doubleClick(await within(d).findByText("caja.vct"));
+    await waitFor(() => expect(store.getSnapshot().document).not.toBeNull());
+    const recent = JSON.parse(localStorage.getItem("vector.recent")!) as string[];
+    expect(recent).toHaveLength(8);
+    expect(recent[0]).toBe(`${HOME}/caja.vct`);
+  });
+});
+
+describe("menu bar", () => {
+  it("Alt+A opens Archivo; arrows move, Enter runs, Esc closes", async () => {
+    await setup();
+    key({ key: "a", code: "KeyA", altKey: true });
+    expect(screen.getByRole("menu", { name: "Archivo" })).toBeTruthy();
+    expect(document.activeElement!.textContent).toContain("Nuevo…");
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(document.activeElement!.textContent).toContain("Abrir…");
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(screen.getByRole("menu", { name: "Editar" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+    expect(screen.getByRole("menu", { name: "Archivo" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    key({ key: "a", code: "KeyA", altKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(await dialog("Abrir documento")).toBeTruthy();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("Archivo has the design's separators", async () => {
+    await setup();
+    fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
+    const menu = screen.getByRole("menu", { name: "Archivo" });
+    const seq = Array.from(menu.children).map((c) => (c.getAttribute("role") === "separator" ? "|" : c.textContent!.split(/Ctrl|▸/)[0]));
+    expect(seq).toEqual(["Nuevo…", "Abrir…", "Abrir reciente", "|", "Guardar", "Guardar como…", "|", "Importar…3b", "Exportar…3b", "|", "Cerrar documento"]);
+  });
+
+  it("shows the document's name, unsaved mark and folder with ~; the tab title follows", async () => {
+    const { hub } = await setup({ open: true });
+    const bar = screen.getByRole("banner");
+    expect(bar.textContent).toContain("caja.vct");
+    expect(bar.textContent).not.toContain("sin guardar");
+    expect(document.title).toBe("caja.vct — Vector");
+    act(() => hub.emit({ type: "changed", path: hub.path, version: 1, dirty: true, op: "commands", source: "editor" }));
+    await waitFor(() => expect(bar.textContent).toContain("sin guardar"));
+    expect(document.title).toBe("• caja.vct — Vector");
+  });
+});
+
+describe("help", () => {
+  it("Acerca de Vector shows the server's version", async () => {
+    await setup();
+    fireEvent.click(screen.getByRole("button", { name: "Ayuda" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Acerca de Vector/ }));
+    const d = await dialog("Acerca de Vector");
+    expect(await within(d).findByText(/0\.4\.2/)).toBeTruthy();
+  });
+
+  it("Atajos de teclado lists the registry's shortcuts", async () => {
+    await setup();
+    fireEvent.click(screen.getByRole("button", { name: "Ayuda" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Atajos de teclado/ }));
+    const d = await dialog("Atajos de teclado");
+    const row = within(d).getByText("Guardar como…").closest("tr")!;
+    expect(row.textContent).toContain("Ctrl+Shift+S");
+    expect(within(d).getByText("Rectángulo").closest("tr")!.textContent).toContain("M");
+  });
+});
+
+describe("paths", () => {
+  it("abbreviates the home folder with ~", async () => {
+    const { tildePath } = await import("../src/actions/file");
+    expect(tildePath("/home/u/Funko/cajas", "/home/u")).toBe("~/Funko/cajas");
+    expect(tildePath("/home/u", "/home/u")).toBe("~");
+    expect(tildePath("/home/uu/x", "/home/u")).toBe("/home/uu/x");
+    expect(tildePath("/tmp/x", null)).toBe("/tmp/x");
+  });
+});
+
+describe("submenus", () => {
+  it("Abrir reciente lists the recent documents with ~; picking one opens it", async () => {
+    localStorage.setItem("vector.recent", JSON.stringify([`${HOME}/caja.vct`]));
+    const { store, api } = await setup();
+    await waitFor(() => expect(api.listDir).toHaveBeenCalledTimes(1));
+    const open = vi.spyOn(store, "open").mockResolvedValue();
+    fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Abrir reciente/ }));
+    const sub = screen.getByRole("menu", { name: "Abrir reciente" });
+    fireEvent.click(within(sub).getByRole("menuitem", { name: "~/caja.vct" }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(`${HOME}/caja.vct`));
+  });
+
+  it("Configuración › Modo de color asks like the panel, then converts", async () => {
+    const { store } = await setup({ open: true });
+    const exec = vi.spyOn(store, "exec").mockResolvedValue();
+    fireEvent.click(screen.getByRole("button", { name: "Configuración" }));
+    const item = screen.getByRole("menuitem", { name: /Modo de color/ });
+    expect(item.textContent).toContain("RGB ▸");
+    fireEvent.keyDown(item, { key: "ArrowRight" });
+    const sub = screen.getByRole("menu", { name: "Modo de color" });
+    expect(document.activeElement!.textContent).toContain("RGB");
+    fireEvent.click(within(sub).getByRole("menuitem", { name: /CMYK/ }));
+    const d = await dialog("Cambiar el modo de color a CMYK");
+    expect(d.textContent).toContain("Podés deshacer el cambio con Ctrl+Z");
+    fireEvent.click(within(d).getByRole("button", { name: "Convertir" }));
+    await waitFor(() => expect(exec).toHaveBeenCalledWith([expect.objectContaining({})], "Modo de color"));
+  });
+});

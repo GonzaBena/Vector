@@ -64,6 +64,19 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
   ],
 };
 
+/** The actions that start a new group in their menu: a separator goes before them (as in the design). */
+export const MENU_SEPARATORS: ReadonlySet<string> = new Set([
+  "file.save",
+  "file.import",
+  "file.close",
+  "edit.cut",
+  "edit.selectAll",
+  "view.rulers",
+  "view.panel",
+  "settings.units",
+  "settings.autosave",
+]);
+
 export function placeholderRegistry(): ActionRegistry {
   const r = new ActionRegistry();
   for (const [menu, entries] of Object.entries(MENU_ENTRIES) as [ActionMenu, Entry[]][]) {

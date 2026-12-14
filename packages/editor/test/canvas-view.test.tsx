@@ -57,13 +57,13 @@ const tool = (name: string) => screen.getByRole("button", { name }).getAttribute
 describe("canvas", () => {
   it("without a document shows the empty state and no canvas", () => {
     render(<App store={fakeStore().store} />);
-    expect(screen.getByText("Abrí o creá un documento desde Archivo")).toBeTruthy();
+    expect(screen.getByText("Abrí o creá un documento")).toBeTruthy();
     expect(document.querySelector("canvas")).toBeNull();
   });
 
   it("with a document draws it on a canvas and fits the page; the status bar shows page, zoom", async () => {
     await openApp();
-    expect(screen.queryByText("Abrí o creá un documento desde Archivo")).toBeNull();
+    expect(screen.queryByText("Abrí o creá un documento")).toBeNull();
     expect(screen.getByLabelText("Lienzo")).toBeTruthy();
     const status = screen.getByRole("contentinfo").textContent!;
     expect(status).toContain("210 × 297 mm · RGB");

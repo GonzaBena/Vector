@@ -1,0 +1,45 @@
+import { useSyncExternalStore } from "react";
+import { baseName, dirName, stem, type FileFlows } from "../../actions/file";
+import type { ActionRegistry } from "../../actions/registry";
+import { ColorModeDialog } from "./ColorModeDialog";
+import { FileChangedDialog } from "./FileChangedDialog";
+import { FileExistsDialog } from "./FileExistsDialog";
+import { AboutDialog, ShortcutsDialog } from "./HelpDialogs";
+import { NewDialog } from "./NewDialog";
+import { OpenDialog } from "./OpenDialog";
+import { RecoveryDialog } from "./RecoveryDialog";
+import { SaveAsDialog } from "./SaveAsDialog";
+import { UnsavedCloseDialog } from "./UnsavedCloseDialog";
+
+/** The dialog `flows` has up, if any (one at a time). */
+export function FileDialogs({ flows, registry }: { flows: FileFlows; registry: ActionRegistry }) {
+  const { dialog: d } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  if (d === null) return null;
+  switch (d.kind) {
+    case "open":
+      return <OpenDialog flows={flows} />;
+    case "new":
+      return <NewDialog flows={flows} />;
+    case "saveAs": {
+      const path = flows.store.getSnapshot().path;
+      const dir = d.dir ?? (path === null ? undefined : dirName(path));
+      const name = d.name ?? (path === null ? undefined : stem(baseName(path)));
+      // A new key per request: coming back from "Ya existe" starts over with the name typed.
+      return <SaveAsDialog key={`${dir}/${name}`} flows={flows} {...(dir === undefined ? {} : { dir })} {...(name === undefined ? {} : { name })} />;
+    }
+    case "fileChanged":
+      return <FileChangedDialog flows={flows} path={d.path} />;
+    case "fileExists":
+      return <FileExistsDialog flows={flows} target={d.target} />;
+    case "recovery":
+      return <RecoveryDialog key={d.path} flows={flows} path={d.path} />;
+    case "unsaved":
+      return <UnsavedCloseDialog flows={flows} path={d.path} />;
+    case "colorMode":
+      return <ColorModeDialog flows={flows} mode={d.mode} />;
+    case "shortcuts":
+      return <ShortcutsDialog flows={flows} registry={registry} />;
+    case "about":
+      return <AboutDialog flows={flows} />;
+  }
+}

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
-  colorModeCommands,
   defaultStyle,
   findNode,
   isSelectable,
@@ -12,6 +11,7 @@ import {
   type Stroke,
   type VectorDocument,
 } from "@vector/core";
+import { colorModeWarning, convertColorMode } from "../actions/settings";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { execEdit } from "../edit/run-edit";
@@ -285,7 +285,7 @@ function DocumentProps({ doc, store }: { doc: VectorDocument; store: DocStore })
   const [asking, setAsking] = useState<ColorMode | null>(null);
   const convert = (mode: ColorMode) => {
     setAsking(null);
-    void execEdit(store, (d) => (d.colorMode === mode ? [] : [colorModeCommands(d, mode)]), "Modo de color");
+    void convertColorMode(store, mode);
   };
   const modeButton = (mode: ColorMode, label: string) => (
     <button
@@ -318,10 +318,7 @@ function DocumentProps({ doc, store }: { doc: VectorDocument; store: DocStore })
         </div>
         {asking !== null && (
           <div role="alertdialog" aria-label="Cambiar el modo de color" className="confirm">
-            <p>
-              Los colores se convierten a {asking === "cmyk" ? "CMYK" : "RGB"} de forma aproximada. Podés deshacer el
-              cambio con Ctrl+Z.
-            </p>
+            <p>{colorModeWarning(asking)}</p>
             <div className="confirm-actions">
               <button type="button" className="btn" onClick={() => setAsking(null)}>
                 Cancelar

@@ -29,6 +29,20 @@ export function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+/** The editor's wording for the errors the file flows can hit (the rest show their code). */
+const ERROR_TEXT: Record<string, string> = {
+  FILE_NOT_FOUND: "No se encontró el archivo",
+  FILE_EXISTS: "Ya existe un archivo con ese nombre",
+  FILE_CHANGED: "El archivo cambió en disco",
+  NOT_OPEN: "El documento ya no está abierto en el servidor",
+  INVALID_VCT: "El archivo no es un documento .vct válido",
+  INVALID_PATH: "La ruta no es válida",
+  WRITE_FAILED: "No se pudo escribir el archivo",
+  BUSY: "El servidor está ocupado; probá de nuevo",
+  HUB_UNAVAILABLE: "No hay conexión con el servidor",
+  NETWORK: "No hay conexión con el servidor",
+};
+
 function text(n: Notice): string {
   switch (n.kind) {
     case "ai-edit":
@@ -37,6 +51,7 @@ function text(n: Notice): string {
       return `Guardado · ${baseName(n.path)} · ${formatBytes(n.bytes)}`;
     case "error":
       if (n.message !== undefined) return n.message;
+      if (ERROR_TEXT[n.code] !== undefined) return n.detail === undefined ? ERROR_TEXT[n.code]! : `${ERROR_TEXT[n.code]!} · ${n.detail}`;
       return n.detail === undefined ? `Error: ${n.code}` : `Error: ${n.code} · ${n.detail}`;
     case "autosave-failed":
       return `No se pudo autoguardar: ${n.detail}`;

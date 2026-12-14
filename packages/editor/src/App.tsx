@@ -1,14 +1,21 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { registerEditActions } from "./actions/edit";
+import { baseName, FileFlows, registerFileActions } from "./actions/file";
+import { registerHelpActions } from "./actions/help";
 import { placeholderRegistry } from "./actions/placeholders";
 import type { ActionContext, ActionRegistry, EditorState } from "./actions/registry";
+import { registerSettingsActions } from "./actions/settings";
 import { registerViewActions } from "./actions/view";
 import type { DocStore } from "./doc/doc-store";
 import { DocStoreContext, useDocSnapshot } from "./doc/store-context";
 import { Selection } from "./edit/selection";
+import { serverApi, type FileApi } from "./net/api";
 import { measureFrame, type MeasureText } from "./tools/types";
 import { CanvasView } from "./ui/CanvasView";
 import { ContextBar } from "./ui/ContextBar";
+import { modalOpen } from "./ui/dialogs/Dialog";
+import { FileDialogs } from "./ui/dialogs/FileDialogs";
+import { EmptyState } from "./ui/EmptyState";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
@@ -19,32 +26,41 @@ import { ViewContext, ViewState } from "./view/view-state";
 
 /**
  * `store`: the document store. App never opens a connection itself: main.tsx builds the store
- * (`connectStore(location.host)`) and tests pass a fake one.
+ * (`connectStore(location.host)`) and tests pass a fake one. `api`: the server's `/api` (folder
+ * listings, version); tests pass a fake.
  */
-type Props = { registry?: ActionRegistry; store: DocStore };
+type Props = { registry?: ActionRegistry; store: DocStore; api?: FileApi };
 
 /** The design's menu entries with the actions implemented so far. */
-export function defaultRegistry(): ActionRegistry {
+export function defaultRegistry(flows: FileFlows): ActionRegistry {
   const r = placeholderRegistry();
+  registerFileActions(r, flows);
   registerViewActions(r);
   registerEditActions(r);
+  registerSettingsActions(r, flows);
+  registerHelpActions(r, flows);
   return r;
 }
 
 /** The editor's layout, as in the design: menus, context bar, tools, canvas, side panel, status. */
-export function App({ registry, store }: Props) {
+export function App({ registry, store, api = serverApi }: Props) {
   const [view] = useState(() => new ViewState());
+  const [flows] = useState(() => new FileFlows(store, api));
+  useEffect(() => flows.start(), [flows]);
   return (
     <DocStoreContext.Provider value={store}>
       <ViewContext.Provider value={view}>
-        <Layout registry={registry} store={store} view={view} />
+        <Layout registry={registry} store={store} view={view} flows={flows} />
       </ViewContext.Provider>
     </DocStoreContext.Provider>
   );
 }
 
-function Layout({ registry, store, view }: { registry: ActionRegistry | undefined; store: DocStore; view: ViewState }) {
-  const actions = useMemo(() => registry ?? defaultRegistry(), [registry]);
+type LayoutProps = { registry: ActionRegistry | undefined; store: DocStore; view: ViewState; flows: FileFlows };
+
+function Layout({ registry, store, view, flows }: LayoutProps) {
+  const actions = useMemo(() => registry ?? defaultRegistry(flows), [registry, flows]);
+  const { home } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const [selection] = useState(() => new Selection());
   // The canvas publishes its text measurer here (it has the fonts); the context bar reads it.
   const [measure] = useState<{ current: MeasureText }>(() => ({ current: measureFrame }));
@@ -73,7 +89,7 @@ function Layout({ registry, store, view }: { registry: ActionRegistry | undefine
   stateRef.current = state;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || modalOpen()) return;
       const a = actions.byShortcut(e);
       if (a === undefined || a.plan3b) return;
       e.preventDefault();
@@ -83,14 +99,19 @@ function Layout({ registry, store, view }: { registry: ActionRegistry | undefine
     return () => window.removeEventListener("keydown", onKey);
   }, [actions, ctx]);
 
+  // The tab's title: `• caja.vct — Vector` (the dot while there are unsaved changes).
+  useEffect(() => {
+    document.title = doc.path === null ? "Vector" : `${doc.dirty ? "• " : ""}${baseName(doc.path)} — Vector`;
+  }, [doc.path, doc.dirty]);
+
   return (
     <div className="app">
-      <MenuBar registry={actions} state={state} ctx={ctx} aiEdit={aiEdit} />
+      <MenuBar registry={actions} state={state} ctx={ctx} aiEdit={aiEdit} home={home} />
       <ContextBar selection={selection} measure={measure} />
       <div className="app-body">
         <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} />
         <main className="canvas-area">
-          <CanvasView selection={selection} measure={measure} />
+          <CanvasView selection={selection} measure={measure} empty={<EmptyState flows={flows} />} />
           <Toasts />
         </main>
         {viewSnap.panel && (
@@ -109,6 +130,7 @@ function Layout({ registry, store, view }: { registry: ActionRegistry | undefine
         )}
       </div>
       <StatusBar port={location.port} />
+      <FileDialogs flows={flows} registry={actions} />
     </div>
   );
 }

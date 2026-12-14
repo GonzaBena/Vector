@@ -21,12 +21,15 @@ export interface EditorState {
   selection: readonly string[];
 }
 
-/** What `run` gets. Later tasks add fields (dialogs…). */
+/** What `run` gets. Later tasks add fields. */
 export interface ActionContext {
   store: DocStore;
   view: ViewState;
   selection: Selection;
 }
+
+/** An entry of an action's submenu ("Abrir reciente", "Modo de color"). */
+export type SubmenuItem = { id: string; label: string; checked?: boolean; disabled?: boolean; run(ctx: ActionContext): void };
 
 export type Action = {
   id: string;
@@ -38,16 +41,21 @@ export type Action = {
   plan3b?: boolean;
   enabled(s: EditorState): boolean;
   checked?(s: EditorState): boolean;
+  /** Shown before the submenu arrow (the current value: "CMYK"). */
+  hint?(s: EditorState): string;
+  /** A submenu instead of running: the menu opens it (`run` is not called from the menu). */
+  submenu?(s: EditorState): SubmenuItem[];
   run(ctx: ActionContext): void | Promise<void>;
 };
 
-export const MENUS: { id: ActionMenu; label: string }[] = [
-  { id: "archivo", label: "Archivo" },
-  { id: "editar", label: "Editar" },
-  { id: "ver", label: "Ver" },
-  { id: "objeto", label: "Objeto" },
-  { id: "configuracion", label: "Configuración" },
-  { id: "ayuda", label: "Ayuda" },
+/** `key`: the underlined letter that opens the menu with Alt. */
+export const MENUS: { id: ActionMenu; label: string; key: string }[] = [
+  { id: "archivo", label: "Archivo", key: "A" },
+  { id: "editar", label: "Editar", key: "E" },
+  { id: "ver", label: "Ver", key: "V" },
+  { id: "objeto", label: "Objeto", key: "O" },
+  { id: "configuracion", label: "Configuración", key: "C" },
+  { id: "ayuda", label: "Ayuda", key: "U" },
 ];
 
 type Combo = { ctrl: boolean; shift: boolean; alt: boolean; key: string };
@@ -130,6 +138,11 @@ export class ActionRegistry {
 
   get(id: string): Action | undefined {
     return this.actions.find((a) => a.id === id);
+  }
+
+  /** Every action, in registration order. */
+  all(): Action[] {
+    return [...this.actions];
   }
 
   list(menu: ActionMenu): Action[] {

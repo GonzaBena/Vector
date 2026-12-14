@@ -59,3 +59,12 @@ export async function fetchAsset(path: string, id: string): Promise<Uint8Array> 
 export async function fetchReference(path: string, asset: string, page: number, dpi: number): Promise<Blob> {
   return (await get("/api/doc/reference", { path, asset, page, dpi })).blob();
 }
+
+/** The server's `/health`: its name and version. */
+export async function health(): Promise<{ version: string }> {
+  return (await (await get("/health", {})).json()) as { version: string };
+}
+
+/** What the file dialogs ask the server (tests pass a fake). */
+export type FileApi = { listDir: typeof listDir; health: typeof health };
+export const serverApi: FileApi = { listDir, health };

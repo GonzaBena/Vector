@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { interpolate, layoutText, selectionBox, type Box, type TextNode } from "@vector/core";
 import { inTextField } from "../actions/registry";
 import { AssetCache } from "../doc/assets";
@@ -10,17 +10,21 @@ import { selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
 import { measureFrame, type CanvasToolId, type MeasureText, type Overlay, type Tool, type ToolContext, type ToolPointer } from "../tools/types";
 import { zoomTool } from "../tools/zoom";
+import { modalOpen } from "./dialogs/Dialog";
 import { drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
 import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
 
-/** `measure`: where the canvas publishes its text measurer (it has the document's fonts). */
-type Props = { selection: Selection; measure?: { current: MeasureText } };
+/**
+ * `measure`: where the canvas publishes its text measurer (it has the document's fonts).
+ * `empty`: what the area shows without a document (App passes Nuevo, Abrir and the recent list).
+ */
+type Props = { selection: Selection; measure?: { current: MeasureText }; empty?: ReactNode };
 
 /** The canvas area's content: the document with its rulers, or the empty state. */
-export function CanvasView({ selection, measure }: Props) {
+export function CanvasView({ selection, measure, empty }: Props) {
   const { path, document } = useDocSnapshot();
   if (path === null || document === null) {
-    return <div className="canvas-empty">Abrí o creá un documento desde Archivo</div>;
+    return <div className="canvas-empty">{empty ?? "Abrí o creá un documento desde Archivo"}</div>;
   }
   // A new document gets a new surface: fresh assets, fitted page.
   return <Surface key={path} path={path} selection={selection} measure={measure} />;
@@ -320,7 +324,7 @@ function mountSurface(m: Mount): () => void {
   // Keys go to the tool before the shortcuts (capture phase): a tool that uses one prevents its
   // default, and App's shortcut handler skips prevented events. Space held = temporary hand.
   const onKeyDown = (e: KeyboardEvent) => {
-    if (inTextField(e.target)) return;
+    if (inTextField(e.target) || modalOpen()) return;
     if (e.code === "Space") {
       e.preventDefault();
       if (!spaceHeld) {
