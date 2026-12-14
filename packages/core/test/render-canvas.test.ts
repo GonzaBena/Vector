@@ -143,14 +143,14 @@ describe("renderToContext", () => {
       });
 
     /** A target context scaled like a caller would, plus a factory of recording layers. */
-    function renderLayered(children: SceneNode[]) {
+    function renderLayered(children: SceneNode[], size = { width: 300, height: 200 }) {
       const target = new RecordingContext();
       target.ctx.transform(2, 0, 0, 2, 5, 7);
       const layers: { rec: RecordingContext; image: object; clears: number }[] = [];
       const layer = () => {
         const l = { rec: new RecordingContext(), image: { layer: layers.length }, clears: 0 };
         layers.push(l);
-        return { ctx: l.rec.ctx, image: l.image, width: 300, height: 200, clear: () => void l.clears++ };
+        return { ctx: l.rec.ctx, image: l.image, ...size, clear: () => void l.clears++ };
       };
       renderToContext(target.ctx, docWith(children), { fonts: lib, images: new Map([["img", IMG]]), layer });
       expect(target.balanced()).toBe(true);
@@ -224,6 +224,13 @@ describe("renderToContext", () => {
         [layers[1]!.image, 0, 0, 300, 200],
         [layers[1]!.image, 0, 0, 300, 200],
       ]);
+    });
+
+    it("a 0×0 layer draws nothing and composites nothing (drawImage would throw)", () => {
+      const { target, layers } = renderLayered([framed(0.5)], { width: 0, height: 0 });
+      expect(layers).toHaveLength(1);
+      expect(layers[0]!.rec.callsOf("fill")).toHaveLength(0);
+      expect(target.callsOf("drawImage")).toHaveLength(0);
     });
 
     it("a clipping group still clips inside its layer", () => {

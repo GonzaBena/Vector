@@ -166,6 +166,8 @@ function renderNode(node: SceneNode, ctx: Ctx, opacity: number): void {
 function isolate(node: SceneNode, ctx: Ctx, own: number): void {
   if (own <= 0) return;
   const layer = (ctx.layers[ctx.level] ??= ctx.opts.layer!());
+  // A 0-sized target shows nothing, and drawImage of a 0-sized surface throws InvalidStateError.
+  if (layer.width === 0 || layer.height === 0) return;
   layer.clear();
   const t = ctx.g.getTransform();
   const inner: Ctx = { ...ctx, g: layer.ctx, depth: 0, level: ctx.level + 1 };
