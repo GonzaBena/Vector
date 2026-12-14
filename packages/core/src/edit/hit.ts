@@ -1,0 +1,163 @@
+import { nodeBounds, nodeWorldMatrix, type Box } from "../geometry/bounds";
+import { applyToPoint } from "../geometry/matrix";
+import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
+import type { Point, SceneNode, TextNode, VectorDocument } from "../model/types";
+import { findNode } from "../model/tree";
+
+type Measure = (n: TextNode) => Box;
+type Poly = Point[];
+
+const STEPS = 16;
+
+/** Flattens world-space subpaths into polylines; cubics become 16 segments. */
+function flatten(subpaths: Subpath[]): { pts: Poly; closed: boolean }[] {
+  const out: { pts: Poly; closed: boolean }[] = [];
+  for (const sub of subpaths) {
+    const pts: Poly = [];
+    let closed = false;
+    let cx = 0;
+    let cy = 0;
+    for (const seg of sub) {
+      if (seg.type === "Z") {
+        closed = true;
+        continue;
+      }
+      if (seg.type === "C") {
+        for (let i = 1; i <= STEPS; i++) {
+          const t = i / STEPS;
+          const u = 1 - t;
+          pts.push({
+            x: u * u * u * cx + 3 * u * u * t * seg.x1 + 3 * u * t * t * seg.x2 + t * t * t * seg.x,
+            y: u * u * u * cy + 3 * u * u * t * seg.y1 + 3 * u * t * t * seg.y2 + t * t * t * seg.y,
+          });
+        }
+      } else pts.push({ x: seg.x, y: seg.y });
+      cx = seg.x;
+      cy = seg.y;
+    }
+    if (pts.length) out.push({ pts, closed });
+  }
+  return out;
+}
+
+/** Nonzero winding of p over all polylines (each implicitly closed). */
+function insideNonzero(polys: Poly[], p: Point): boolean {
+  let wn = 0;
+  for (const pts of polys) {
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i]!;
+      const b = pts[(i + 1) % pts.length]!;
+      const cross = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+      if (a.y <= p.y) {
+        if (b.y > p.y && cross > 0) wn++;
+      } else if (b.y <= p.y && cross < 0) wn--;
+    }
+  }
+  return wn !== 0;
+}
+
+function distToSegment(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function distToOutline(lines: { pts: Poly; closed: boolean }[], p: Point): number {
+  let best = Infinity;
+  for (const { pts, closed } of lines) {
+    if (pts.length === 1) best = Math.min(best, Math.hypot(p.x - pts[0]!.x, p.y - pts[0]!.y));
+    const n = closed ? pts.length : pts.length - 1;
+    for (let i = 0; i < n; i++) best = Math.min(best, distToSegment(p, pts[i]!, pts[(i + 1) % pts.length]!));
+  }
+  return best;
+}
+
+
+function textHit(doc: VectorDocument, node: TextNode, p: Point, measureText?: Measure): boolean {
+  const b = measureText ? measureText(node) : { x: 0, y: 0, width: node.width, height: node.height };
+  const world = nodeWorldMatrix(doc, node.id);
+  const corners: Poly = [
+    { x: b.x, y: b.y }, { x: b.x + b.width, y: b.y },
+    { x: b.x + b.width, y: b.y + b.height }, { x: b.x, y: b.y + b.height },
+  ].map((c) => applyToPoint(world, c));
+  return insideNonzero([corners], p);
+}
+
+function leafHit(doc: VectorDocument, node: Exclude<SceneNode, { type: "group" | "text" }>, p: Point, tol: number): boolean {
+  const world = flatten(transformSubpaths(nodeToSubpaths(node), nodeWorldMatrix(doc, node.id)));
+  const { fill, stroke } = node.style;
+  const solid = node.type === "image" || node.type === "reference";
+  if ((fill || solid) && insideNonzero(world.map((l) => l.pts), p)) return true;
+  if (solid) return false;
+  return distToOutline(world, p) <= tol + (stroke ? stroke.width / 2 : 0);
+}
+
+function nodeHit(doc: VectorDocument, node: SceneNode, p: Point, tol: number, measureText?: Measure): boolean {
+  if (!node.visible) return false;
+  switch (node.type) {
+    case "text":
+      return textHit(doc, node, p, measureText);
+    case "group": {
+      const [first, ...rest] = node.children;
+      if (node.clip) {
+        if (!first || !maskHit(doc, first, p, measureText)) return false;
+        return rest.some((c) => nodeHit(doc, c, p, tol, measureText));
+      }
+      return node.children.some((c) => nodeHit(doc, c, p, tol, measureText));
+    }
+    default:
+      return leafHit(doc, node, p, tol);
+  }
+}
+
+/** Inside the mask's area (its fill region, regardless of style). */
+function maskHit(doc: VectorDocument, mask: SceneNode, p: Point, measureText?: Measure): boolean {
+  if (mask.type === "text") return textHit(doc, mask, p, measureText);
+  if (mask.type === "group") return mask.children.some((c) => maskHit(doc, c, p, measureText));
+  const polys = flatten(transformSubpaths(nodeToSubpaths(mask), nodeWorldMatrix(doc, mask.id)));
+  return insideNonzero(polys.map((l) => l.pts), p);
+}
+
+/** False when the node or any ancestor (group or layer) is hidden or locked. */
+export function isSelectable(doc: VectorDocument, id: string): boolean {
+  let found = findNode(doc, id);
+  if (!found) return false;
+  for (;;) {
+    if (!found.node.visible || found.node.locked) return false;
+    const parent = found.parent;
+    if (!parent.visible || parent.locked) return false;
+    const up = findNode(doc, parent.id);
+    if (!up) return true; // parent is a layer
+    found = up;
+  }
+}
+
+/** Top-level (layer child) id of the topmost selectable object under p. */
+export function hitTest(doc: VectorDocument, p: Point, tolerance: number, measureText?: Measure): string | null {
+  for (let l = doc.layers.length - 1; l >= 0; l--) {
+    const layer = doc.layers[l]!;
+    if (!layer.visible || layer.locked) continue;
+    for (let i = layer.children.length - 1; i >= 0; i--) {
+      const node = layer.children[i]!;
+      if (node.locked) continue;
+      if (nodeHit(doc, node, p, tolerance, measureText)) return node.id;
+    }
+  }
+  return null;
+}
+
+/** Top-level selectable ids whose bounds lie entirely inside box, in document order. */
+export function nodesInBox(doc: VectorDocument, box: Box, measureText?: Measure): string[] {
+  const out: string[] = [];
+  for (const layer of doc.layers) {
+    for (const node of layer.children) {
+      if (!isSelectable(doc, node.id)) continue;
+      const b = nodeBounds(doc, node.id, measureText);
+      if (!b) continue;
+      if (b.x >= box.x && b.y >= box.y && b.x + b.width <= box.x + box.width && b.y + b.height <= box.y + box.height) out.push(node.id);
+    }
+  }
+  return out;
+}
