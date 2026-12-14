@@ -27,7 +27,8 @@ export type CommandErrorCode =
   | "ASSET_NOT_FOUND"
   | "ASSET_IN_USE"
   | "INVALID_VALUE"
-  | "DUPLICATE_ID";
+  | "DUPLICATE_ID"
+  | "INVALID_COMMAND";
 
 export class CommandError extends Error {
   readonly code: CommandErrorCode;

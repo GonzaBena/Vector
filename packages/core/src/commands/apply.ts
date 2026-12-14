@@ -10,6 +10,7 @@ import { isValidAssetPath } from "../model/asset-path";
 import { findContainer, findNode, insertNodeIn, removeNodeIn, updateNodeIn } from "../model/tree";
 import type { Layer, SceneNode, Variable, VectorDocument } from "../model/types";
 import { CommandError, type Command } from "./types";
+import { validateCommand } from "./schema";
 
 export type ApplyResult = { doc: VectorDocument; inverse: Command };
 type Of<T extends Command["type"]> = Extract<Command, { type: T }>;
@@ -223,10 +224,10 @@ const LayerPatchSchema = LayerSchema.pick({ name: true, visible: true, locked: t
 
 function updateLayer(doc: VectorDocument, cmd: Of<"updateLayer">): ApplyResult {
   const i = layerIndex(doc, cmd.id);
-  const { next, prev } = patchObject(doc.layers[i]!, cmd.patch, LayerSchema.shape as unknown as Shape);
-  validate(LayerPatchSchema, cmd.patch);
-  validate(LayerSchema, next);
+  const patch = parseStrict(LayerPatchSchema, cmd.patch);
+  const { next, prev } = patchObject(doc.layers[i]!, patch, LayerSchema.shape as unknown as Shape);
   const layers = doc.layers.slice();
+  validate(LayerSchema, next);
   layers[i] = next as Layer;
   return {
     doc: { ...doc, layers },
@@ -323,9 +324,9 @@ const DocumentPatchSchema = DocumentSchema.pick({
   .strict();
 
 function updateDocument(doc: VectorDocument, cmd: Of<"updateDocument">): ApplyResult {
-  const { next, prev } = patchObject(doc, cmd.patch, DocumentSchema.shape as unknown as Shape);
-  validate(DocumentPatchSchema, cmd.patch);
-  validate(DocumentSchema, next);
+  const patch = parseStrict(DocumentPatchSchema, cmd.patch);
+  const { next, prev } = patchObject(doc, patch, DocumentSchema.shape as unknown as Shape);
+  validate(DocumentSchema, next); // structural sharing preserved: only the parsed patch is stored
   return {
     doc: next as VectorDocument,
     inverse: { type: "updateDocument", patch: prev as Of<"updateDocument">["patch"] },
@@ -339,7 +340,7 @@ function batch(doc: VectorDocument, cmd: Of<"batch">): ApplyResult {
   const inverses: Command[] = [];
   // Atomic for free: the input is never mutated, so a throw leaves the caller's doc untouched.
   for (const sub of cmd.commands) {
-    const r = applyCommand(current, sub);
+    const r = applyValidated(current, sub);
     current = r.doc;
     inverses.push(r.inverse);
   }
@@ -350,6 +351,11 @@ function batch(doc: VectorDocument, cmd: Of<"batch">): ApplyResult {
 
 /** Applies a command without mutating `doc`; returns the new document and the command that undoes it. */
 export function applyCommand(doc: VectorDocument, cmd: Command): ApplyResult {
+  return applyValidated(doc, validateCommand(cmd));
+}
+
+// Batch children were covered by the recursive schema, so they skip re-validation.
+function applyValidated(doc: VectorDocument, cmd: Command): ApplyResult {
   switch (cmd.type) {
     case "createNode":
       return createNode(doc, cmd);

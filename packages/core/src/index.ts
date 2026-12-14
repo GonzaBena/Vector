@@ -7,6 +7,8 @@ export * from "./util/base64";
 export * from "./model/tree";
 export * from "./commands/types";
 export * from "./commands/apply";
+export { CommandSchema, validateCommand } from "./commands/schema";
+export { summarizeDocument, type DocumentSummary, type SummaryNode } from "./summary";
 export * from "./commands/history";
 export * from "./commands/helpers";
 export * from "./geometry/matrix";

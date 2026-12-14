@@ -156,7 +156,7 @@ describe("commands", () => {
       code("VARIABLE_EXISTS"),
     );
     expect(() => applyCommand(doc, { type: "addVariable", variable: { name: "Bad", type: "number", value: 2 } })).toThrow(
-      code("INVALID_VALUE"),
+      code("INVALID_COMMAND"),
     );
   });
 
