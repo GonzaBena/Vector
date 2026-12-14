@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { MENUS, shortcutLabel, type ActionMenu, type ActionRegistry, type EditorState } from "../actions/registry";
+import {
+  MENUS,
+  shortcutLabel,
+  type ActionContext,
+  type ActionMenu,
+  type ActionRegistry,
+  type EditorState,
+} from "../actions/registry";
 
-type Props = { registry: ActionRegistry; state: EditorState };
+/** `aiEdit`: the label of the last edit Claude made, shown in the pill (none: no pill). */
+type Props = { registry: ActionRegistry; state: EditorState; ctx: ActionContext; aiEdit?: string | null };
 
 const LOGO = (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4c8dff" strokeWidth="2.2" aria-hidden="true">
@@ -10,7 +18,7 @@ const LOGO = (
 );
 
 /** Top bar: logo, menus (listing the registry's actions), undo/redo, document title, AI notice, zoom. */
-export function MenuBar({ registry, state }: Props) {
+export function MenuBar({ registry, state, ctx, aiEdit }: Props) {
   const [open, setOpen] = useState<ActionMenu | null>(null);
   const navRef = useRef<HTMLElement>(null);
 
@@ -62,7 +70,7 @@ export function MenuBar({ registry, state }: Props) {
                       disabled={!enabled}
                       onClick={() => {
                         setOpen(null);
-                        void a.run({});
+                        void a.run(ctx);
                       }}
                     >
                       <span>{a.checked?.(state) ? "✓" : ""}</span>
@@ -100,12 +108,14 @@ export function MenuBar({ registry, state }: Props) {
         </span>
         <span className="doc-dir">~/Funko/cajas/</span>
       </div>
-      <div className="ai-pill">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
-        </svg>
-        Claude editó «Cambiar fondo a CMYK 0 80 95 0» · Ctrl+Z deshace
-      </div>
+      {aiEdit != null && (
+        <div className="ai-pill">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
+          </svg>
+          Claude editó «{aiEdit}» · Ctrl+Z deshace
+        </div>
+      )}
       <button type="button" className="btn">
         − 100% +
       </button>

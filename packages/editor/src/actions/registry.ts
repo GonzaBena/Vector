@@ -7,13 +7,19 @@
  * `", "` (`"Supr, Retroceso"`); menus show the first one.
  */
 
+import type { DocSnapshot, DocStore } from "../doc/doc-store";
+
 export type ActionMenu = "archivo" | "editar" | "ver" | "objeto" | "configuracion" | "ayuda";
 
-/** What `enabled`/`checked` look at. Later tasks add fields (document, selection, view…). */
-export interface EditorState {}
+/** What `enabled`/`checked` look at. Later tasks add fields (selection, view…). */
+export interface EditorState {
+  doc: DocSnapshot;
+}
 
-/** What `run` gets. Later tasks add fields (store, dialogs, viewport…). */
-export interface ActionContext {}
+/** What `run` gets. Later tasks add fields (dialogs, viewport…). */
+export interface ActionContext {
+  store: DocStore;
+}
 
 export type Action = {
   id: string;

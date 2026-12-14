@@ -1,0 +1,127 @@
+import { useEffect, useRef, useState } from "react";
+import type { Notice } from "../doc/doc-store";
+import { HubError } from "../net/hub-client";
+import { useDocSnapshot, useDocStore } from "../doc/store-context";
+
+/** How long each kind stays on screen. */
+const LIFETIME_MS: Record<Notice["kind"], number> = {
+  "ai-edit": 8000,
+  saved: 4000,
+  error: 8000,
+  "autosave-failed": 10000,
+  closed: 6000,
+};
+const MAX_TOASTS = 4;
+
+const SPARK = (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+    <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
+  </svg>
+);
+
+const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+/** `1,2 MB`, `980 KB` (as in the design). */
+export function formatBytes(bytes: number): string {
+  const fmt = (n: number) => new Intl.NumberFormat("es", { maximumFractionDigits: 1 }).format(n);
+  if (bytes >= 1_000_000) return `${fmt(bytes / 1_000_000)} MB`;
+  if (bytes >= 1000) return `${fmt(Math.round(bytes / 1000))} KB`;
+  return `${bytes} B`;
+}
+
+function text(n: Notice): string {
+  switch (n.kind) {
+    case "ai-edit":
+      return `Claude editó «${n.label}»`;
+    case "saved":
+      return `Guardado · ${baseName(n.path)} · ${formatBytes(n.bytes)}`;
+    case "error":
+      return n.detail === undefined ? `Error: ${n.code}` : `Error: ${n.code} · ${n.detail}`;
+    case "autosave-failed":
+      return `No se pudo autoguardar: ${n.detail}`;
+    case "closed":
+      return "Se cerró el documento";
+  }
+}
+
+const TONE: Record<Notice["kind"], string> = {
+  "ai-edit": "info",
+  saved: "ok",
+  error: "bad",
+  "autosave-failed": "bad",
+  closed: "info",
+};
+
+/** The label of the last AI edit, for the top bar's pill (null until there is one). */
+export function useLastAiEdit(): string | null {
+  const store = useDocStore();
+  const [label, setLabel] = useState<string | null>(null);
+  useEffect(
+    () =>
+      store.onNotice((n) => {
+        if (n.kind === "ai-edit") setLabel(n.label);
+      }),
+    [store],
+  );
+  return label;
+}
+
+type Toast = { id: number; notice: Notice };
+
+/** The store's notices at the top right of the canvas; a lost connection stays while it lasts. */
+export function Toasts() {
+  const store = useDocStore();
+  const { connection } = useDocSnapshot();
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const seq = useRef(0);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+
+  const dismiss = (id: number) => setToasts((ts) => ts.filter((x) => x.id !== id));
+  const push = useRef((notice: Notice) => {
+    const id = ++seq.current;
+    setToasts((ts) => [...ts, { id, notice }].slice(-MAX_TOASTS));
+    const t = setTimeout(() => {
+      timers.current.delete(t);
+      dismiss(id);
+    }, LIFETIME_MS[notice.kind]);
+    timers.current.add(t);
+  }).current;
+
+  useEffect(() => store.onNotice(push), [store, push]);
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const t of pending) clearTimeout(t);
+      pending.clear();
+    };
+  }, []);
+
+  const undo = (id: number) => {
+    dismiss(id);
+    store.undo().catch((e: unknown) => {
+      const code = e instanceof HubError ? e.code : "HUB_UNKNOWN";
+      push({ kind: "error", code });
+    });
+  };
+
+  return (
+    <div className="toasts">
+      {connection === "closed" && (
+        <div role="alert" className="toast bad">
+          Se perdió la conexión con el servidor. Reintentando… (los cambios no se pierden: están en el autoguardado)
+        </div>
+      )}
+      {toasts.map(({ id, notice }) => (
+        <div key={id} role={TONE[notice.kind] === "bad" ? "alert" : "status"} className={`toast ${TONE[notice.kind]}`}>
+          {notice.kind === "ai-edit" && SPARK}
+          {text(notice)}
+          {notice.kind === "ai-edit" && (
+            <button type="button" className="btn" onClick={() => undo(id)}>
+              Deshacer
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
