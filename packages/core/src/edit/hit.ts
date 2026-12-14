@@ -123,8 +123,10 @@ function maskHit(doc: VectorDocument, mask: SceneNode, p: Point, measureText?: M
 /** Within tolerance (plus half the stroke width) of the mask's contour, inside or outside. */
 function maskOutlineHit(doc: VectorDocument, mask: SceneNode, p: Point, tol: number): boolean {
   if (mask.type === "text" || mask.type === "group") return false;
-  const lines = flatten(transformSubpaths(nodeToSubpaths(mask), nodeWorldMatrix(doc, mask.id)));
-  return distToOutline(lines, p) <= tol + (mask.style.stroke ? mask.style.stroke.width / 2 : 0);
+  const m = nodeWorldMatrix(doc, mask.id);
+  const scale = (Math.hypot(m[0], m[1]) + Math.hypot(m[2], m[3])) / 2; // stroke width is local, distance is page space
+  const lines = flatten(transformSubpaths(nodeToSubpaths(mask), m));
+  return distToOutline(lines, p) <= tol + (mask.style.stroke ? (mask.style.stroke.width * scale) / 2 : 0);
 }
 
 /**
@@ -182,14 +184,14 @@ export function hitTest(
     const g = scopeGroup(doc, opts.scope);
     if (!g) return null;
     const [first] = g.children;
-    if (g.clip && first && !first.locked) {
-      if (maskOutlineHit(doc, first, p, tolerance)) return first.id;
+    if (g.clip && first) {
+      if (!first.locked && maskOutlineHit(doc, first, p, tolerance)) return first.id;
       const inside = maskHit(doc, first, p, measureText);
       for (let i = g.children.length - 1; i > 0 && inside; i--) {
         const node = g.children[i]!;
         if (!node.locked && nodeHit(doc, node, p, tolerance, measureText)) return node.id;
       }
-      return inside ? first.id : null;
+      return inside && !first.locked ? first.id : null;
     }
     for (let i = g.children.length - 1; i >= 0; i--) {
       const node = g.children[i]!;

@@ -186,4 +186,13 @@ describe("hitTest with scope on a clipping group", () => {
     img.transform = tr({ x: 500 });
     expect(hitTest(doc, { x: 10, y: 5 }, 1, undefined, { scope: g.id })).toBe(mask.id);
   });
+  it("a locked mask still clips and is never returned", () => {
+    const { mask, img, g, doc } = setup();
+    mask.locked = true;
+    expect(hitTest(doc, { x: 50, y: 50 }, 1, undefined, { scope: g.id })).toBeNull();
+    expect(hitTest(doc, { x: 10, y: 5 }, 1, undefined, { scope: g.id })).toBe(img.id);
+    expect(hitTest(doc, { x: 19.5, y: 5 }, 1, undefined, { scope: g.id })).not.toBe(mask.id);
+    img.transform = tr({ x: 500 });
+    expect(hitTest(doc, { x: 10, y: 5 }, 1, undefined, { scope: g.id })).toBeNull();
+  });
 });
