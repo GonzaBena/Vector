@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { HubClient, HubError } from "../src/net/hub-client";
@@ -119,5 +119,58 @@ describe("HubClient", () => {
     await new Promise((r) => setTimeout(r, 100)); // several retry periods: none must happen
     expect(statuses).toEqual([]);
     expect(hub.status).toBe("closed");
+  });
+
+  it("renewal acks after a reconnect match in order: unsubscribing the second before its ack drops it for good", async () => {
+    /** A socket the test drives: records what is sent, opens, answers and drops on demand. */
+    class FakeSocket {
+      static all: FakeSocket[] = [];
+      sent: Record<string, unknown>[] = [];
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        FakeSocket.all.push(this);
+      }
+      send(text: string) {
+        this.sent.push(JSON.parse(text) as Record<string, unknown>);
+      }
+      close() {}
+      receive(msg: object) {
+        this.onmessage?.({ data: JSON.stringify(msg) });
+      }
+      subscribes = () => this.sent.filter((m) => m.type === "subscribe").map((m) => m.path);
+    }
+    vi.stubGlobal("WebSocket", FakeSocket);
+    onCleanup(() => vi.unstubAllGlobals());
+    const hub = client("ws://fake", { minDelayMs: 1, maxDelayMs: 1 });
+    const a = "/docs/a.vct";
+    const b = "/docs/b.vct";
+
+    let ws = FakeSocket.all.at(-1)!;
+    ws.onopen!();
+    const subs = [hub.subscribe(a), hub.subscribe(b)];
+    ws.receive({ type: "subscribed", path: a });
+    ws.receive({ type: "subscribed", path: b });
+    await Promise.all(subs);
+
+    // Drop and reconnect: both are renewed, in order.
+    ws.onclose!();
+    await until(() => FakeSocket.all.length === 2);
+    ws = FakeSocket.all.at(-1)!;
+    ws.onopen!();
+    expect(ws.subscribes()).toEqual([a, b]);
+    // The second is closed before the hub acknowledges the renewals.
+    hub.unsubscribe(b);
+    ws.receive({ type: "subscribed", path: a });
+    ws.receive({ type: "subscribed", path: b });
+
+    // At the next reconnection only `a` is renewed.
+    ws.onclose!();
+    await until(() => FakeSocket.all.length === 3);
+    ws = FakeSocket.all.at(-1)!;
+    ws.onopen!();
+    expect(ws.subscribes()).toEqual([a]);
   });
 });

@@ -137,10 +137,8 @@ export class HubClient {
     ws.onopen = () => {
       this.delay = this.minDelay;
       ws.send(JSON.stringify({ type: "hello", role: "editor" }));
-      // Renewals go first: they were sent before the drop, the outbox after.
-      for (const path of this.subscriptions) {
-        this.subscribeQueue.unshift({ path, resolve: () => {}, reject: () => {} });
-      }
+      // Renewals go first, in the order they are sent: the outbox goes after them.
+      this.subscribeQueue.unshift(...[...this.subscriptions].map((path) => ({ path, resolve() {}, reject() {} })));
       const renew = [...this.subscriptions].map((path) => JSON.stringify({ type: "subscribe", path }));
       for (const m of [...renew, ...this.outbox]) ws.send(m);
       this.outbox = [];
