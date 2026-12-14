@@ -77,6 +77,30 @@ describe("ActionRegistry", () => {
     }
   });
 
+  it("arrows, Home, End and PageUp/PageDown stay with a focused slider (range input or role=slider)", () => {
+    const r = new ActionRegistry();
+    r.register(action("izq", "ArrowLeft"));
+    r.register(action("izq-lejos", "Shift+ArrowLeft"));
+    r.register(action("inicio", "Home"));
+    r.register(action("pagina", "PageDown"));
+    r.register(action("deshacer", "Ctrl+Z"));
+    const range = document.body.appendChild(document.createElement("input"));
+    range.type = "range";
+    const knob = document.body.appendChild(document.createElement("div"));
+    knob.setAttribute("role", "slider");
+    knob.tabIndex = 0;
+    for (const target of [range, knob]) {
+      expect(r.byShortcut(keydown({ key: "ArrowLeft" }, target))).toBeUndefined();
+      expect(r.byShortcut(keydown({ key: "ArrowLeft", shiftKey: true }, target))).toBeUndefined();
+      expect(r.byShortcut(keydown({ key: "Home" }, target))).toBeUndefined();
+      expect(r.byShortcut(keydown({ key: "PageDown" }, target))).toBeUndefined();
+      // Ctrl combinations still reach the editor.
+      expect(r.byShortcut(keydown({ key: "z", code: "KeyZ", ctrlKey: true }, target))?.id).toBe("deshacer");
+    }
+    expect(r.byShortcut(keydown({ key: "ArrowLeft" }))?.id).toBe("izq");
+    expect(r.byShortcut(keydown({ key: "Home" }))?.id).toBe("inicio");
+  });
+
   it("Supr/Retroceso are alternatives; neither fires inside a text field", () => {
     const r = new ActionRegistry();
     r.register(action("eliminar", "Supr, Retroceso"));

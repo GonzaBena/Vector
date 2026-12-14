@@ -113,6 +113,15 @@ export function inTextField(target: EventTarget | null): boolean {
   return !["button", "checkbox", "radio", "range", "color", "file", "submit", "reset"].includes(target.type);
 }
 
+/** Whether `target` is a slider (a range input or role="slider"): it steps with the keys of SLIDER_KEYS. */
+function onSlider(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (target instanceof HTMLInputElement && target.type === "range") || target.getAttribute("role") === "slider";
+}
+
+/** The keys a focused slider steps with: without Ctrl or Alt they go to it, not to the editor. */
+const SLIDER_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+
 /** Shortcuts the text field keeps for itself (select all, text undo/redo, clipboard). */
 const TEXT_EDITING = new Set(["Ctrl+A", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y", "Ctrl+C", "Ctrl+X", "Ctrl+V"]);
 
@@ -158,6 +167,7 @@ export class ActionRegistry {
   byShortcut(e: KeyboardEvent): Action | undefined {
     const ctrl = e.ctrlKey || e.metaKey;
     const typing = inTextField(e.target);
+    if (!ctrl && !e.altKey && SLIDER_KEYS.has(e.key) && onSlider(e.target)) return undefined;
     const find = (key: string | undefined) => {
       if (key === undefined) return undefined;
       for (const a of this.actions) {
