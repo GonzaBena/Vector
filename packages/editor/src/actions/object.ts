@@ -51,7 +51,7 @@ const ORDER: [id: string, label: string, shortcut: string, where: Order][] = [
   ["object.back", "Al fondo", "Ctrl+Shift+[", "back"],
 ];
 
-/** The Objeto menu: group, ungroup, stacking order, lock and hide, over the selection. */
+/** The Objeto menu: group, ungroup, stacking order, lock, hide and show, over the selection. */
 export function registerObjectActions(r: ActionRegistry): void {
   const actions: Action[] = [
     {
@@ -149,19 +149,44 @@ export function registerObjectActions(r: ActionRegistry): void {
       run: ({ store, selection }) =>
         execEdit(store, (doc) => patchAll(doc, selection, { locked: true }), "Bloqueo").then(() => undefined),
     },
+    // Ocultar and Mostrar touch only the objects they change: with nothing to change they are
+    // disabled, and a step never holds a no-op (no empty undo step).
     {
       id: "object.hide",
       label: "Ocultar",
       menu: "objeto",
-      enabled: (s) => (selected(s)?.ids.length ?? 0) > 0,
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && withVisibility(x.doc, x.ids, true).length > 0;
+      },
       run: ({ store, selection }) =>
-        execEdit(store, (doc) => patchAll(doc, selection, { visible: false }), "Visibilidad").then(() => undefined),
+        execEdit(store, (doc) => setVisible(doc, selection, false), "Visibilidad").then(() => undefined),
+    },
+    {
+      id: "object.show",
+      label: "Mostrar",
+      menu: "objeto",
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && withVisibility(x.doc, x.ids, false).length > 0;
+      },
+      run: ({ store, selection }) =>
+        execEdit(store, (doc) => setVisible(doc, selection, true), "Visibilidad").then(() => undefined),
     },
   ];
   for (const a of actions) r.register(a);
 }
 
-/** `patch` on every selected object still selectable in `doc`. */
+/** `patch` on every selected object still editable in `doc` (deleted or locked ones are skipped; hidden ones are kept). */
 function patchAll(doc: VectorDocument, selection: Selection, patch: Record<string, unknown>): Command[] {
   return live(doc, selection.ids).map((id): Command => ({ type: "updateNode", id, patch }));
+}
+
+/** The ids whose own `visible` is `visible`. */
+const withVisibility = (doc: VectorDocument, ids: string[], visible: boolean) =>
+  ids.filter((id) => findNode(doc, id)?.node.visible === visible);
+
+/** Shows or hides the selected objects still editable in `doc` that are not so already. */
+function setVisible(doc: VectorDocument, selection: Selection, visible: boolean): Command[] {
+  return withVisibility(doc, live(doc, selection.ids), !visible).map((id): Command => ({ type: "updateNode", id, patch: { visible } }));
 }

@@ -55,6 +55,7 @@ describe("Objeto menu", () => {
       ["Al fondo", "Ctrl+Shift+["],
       ["Bloquear", undefined],
       ["Ocultar", undefined],
+      ["Mostrar", undefined],
     ]);
   });
 
@@ -139,6 +140,37 @@ describe("Objeto menu", () => {
     await run("object.hide");
     expect(fake.execs[1]).toEqual({ label: "Visibilidad", commands: [{ type: "updateNode", id: c.id, patch: { visible: false } }] });
     expect(findNode(fake.doc, c.id)!.node.visible).toBe(false);
+  });
+
+  it("Ocultar and Mostrar change only the objects that differ; with nothing to change each is disabled", async () => {
+    const { fake, selection, a, b, action, state, run } = setup();
+    selection.set([a.id]);
+    expect(action("object.show").enabled(state())).toBe(false);
+    await run("object.hide");
+    // a is hidden: Ocultar has nothing left to do, Mostrar does.
+    expect(action("object.hide").enabled(state())).toBe(false);
+    expect(action("object.show").enabled(state())).toBe(true);
+    selection.set([a.id, b.id]);
+    await run("object.hide");
+    expect(fake.execs[1]).toEqual({ label: "Visibilidad", commands: [{ type: "updateNode", id: b.id, patch: { visible: false } }] });
+    await run("object.show");
+    expect(fake.execs[2]).toEqual({
+      label: "Visibilidad",
+      commands: [
+        { type: "updateNode", id: a.id, patch: { visible: true } },
+        { type: "updateNode", id: b.id, patch: { visible: true } },
+      ],
+    });
+    expect(selection.ids).toEqual([a.id, b.id]);
+    expect(action("object.show").enabled(state())).toBe(false);
+  });
+
+  it("Ocultar on an already hidden selection sends no step", async () => {
+    const { fake, selection, a, action } = setup();
+    selection.set([a.id]);
+    await action("object.hide").run({ store: fake as never, view: new ViewState(), selection });
+    await action("object.hide").run({ store: fake as never, view: new ViewState(), selection });
+    expect(fake.execs).toHaveLength(1);
   });
 
   it("nothing selected: every entry is disabled", () => {

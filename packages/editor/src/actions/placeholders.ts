@@ -47,6 +47,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["object.back", "Al fondo", "Ctrl+Shift+["],
     ["object.lock", "Bloquear"],
     ["object.hide", "Ocultar"],
+    ["object.show", "Mostrar"],
   ],
   configuracion: [
     ["settings.preferences", "Preferencias…", "Ctrl+,", { plan3b: true }],
