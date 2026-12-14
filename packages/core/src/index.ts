@@ -28,3 +28,4 @@ export { renderToContext, type RenderLayer, type RenderOptions } from "./render/
 export * from "./edit/hit";
 export * from "./edit/transform";
 export * from "./edit/structure";
+export * from "./edit/path";
