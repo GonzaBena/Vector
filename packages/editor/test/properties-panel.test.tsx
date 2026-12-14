@@ -59,6 +59,16 @@ const typeIn = (field: HTMLElement, data: string) =>
   fireEvent(field, new InputEvent("beforeinput", { data, inputType: "insertText", bubbles: true, cancelable: true }));
 
 describe("properties panel", () => {
+  it("a hidden selected rect still shows its fields and edits them", async () => {
+    const rect = createRect({ width: 20, height: 10, visible: false });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    const radius = group("Radio de esquinas");
+    await type(input("Superior izquierda", radius), "2");
+    expect(store.execs).toEqual([
+      { label: "Radio", commands: [{ type: "updateNode", id: rect.id, patch: { radius: [2, 2, 2, 2] } }] },
+    ]);
+  });
+
   it("radius: 8 in the linked corners of a 20×10 rect sends radius [5,5,5,5] (half the short side)", async () => {
     const rect = createRect({ width: 20, height: 10 });
     const { store } = setup(docWith([rect]), [rect.id]);
@@ -114,6 +124,15 @@ describe("properties panel", () => {
     expect(node.width).toBe(3);
     expect(node.height).toBe(10);
     expect(node.transform).toMatchObject({ x: 5, y: 5 });
+  });
+
+  it("context bar: X moves a hidden selected rect", async () => {
+    const rect = createRect({ width: 20, height: 10, transform: at(5, 5), visible: false });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    await type(input("X"), "12,5");
+    expect(store.execs).toEqual([
+      { label: "Mover", commands: [{ type: "updateNode", id: rect.id, patch: { transform: { x: 12.5, y: 5 } } }] },
+    ]);
   });
 
   it("context bar: X moves (Mover), Al resizes keeping nw (Escalar), Rot rotates around the center (Rotar)", async () => {

@@ -3,7 +3,7 @@ import {
   canUngroup,
   findNode,
   groupCommands,
-  isSelectable,
+  isEditable,
   orderCommands,
   ungroupCommands,
   type Command,
@@ -16,8 +16,8 @@ import type { Action, ActionRegistry, EditorState } from "./registry";
 
 type Order = Parameters<typeof orderCommands>[2];
 
-/** The selected ids still selectable in `doc` (the selection may lag a document change). */
-const live = (doc: VectorDocument, ids: readonly string[]) => ids.filter((id) => isSelectable(doc, id));
+/** The selected ids still editable in `doc` (the selection may lag a document change). */
+const live = (doc: VectorDocument, ids: readonly string[]) => ids.filter((id) => isEditable(doc, id));
 
 /** The state's document and live selection; null without a document. */
 function selected(s: EditorState): { doc: VectorDocument; ids: string[] } | null {
@@ -121,7 +121,7 @@ export function registerObjectActions(r: ActionRegistry): void {
           },
           "Desagrupar",
         ).then((done) => {
-          // A freed child that is hidden or locked never enters the selection.
+          // A freed child that is locked never enters the selection (a hidden one does).
           const doc = store.getSnapshot().document;
           if (done && doc !== null) selection.set(live(doc, next));
         });

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createDocument, createEllipse, createGroup, createReference, createRect } from "../src/model/factory";
 import type { SceneNode, VectorDocument } from "../src/model/types";
-import { hitTest, isSelectable, nodesInBox } from "../src/edit/hit";
+import { hitTest, isEditable, isSelectable, nodesInBox } from "../src/edit/hit";
 
 const tr = (o: Partial<{ x: number; y: number; rotation: number }>) => ({ x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, ...o });
 const stroke = { color: { mode: "rgb", r: 0, g: 0, b: 0 }, width: 1, cap: "butt", join: "miter", dash: [] } as never;
@@ -93,6 +93,26 @@ describe("selectability", () => {
     const doc = docWith(g, ok);
     expect(isSelectable(doc, ok.id)).toBe(true);
     expect(isSelectable(doc, r.id)).toBe(false);
+  });
+});
+
+describe("isEditable", () => {
+  it("true for hidden nodes (self, group ancestor, layer); false for locked ones (self, ancestor, layer)", () => {
+    const hidden = filled({ visible: false });
+    const inHiddenGroup = filled();
+    const hiddenGroup = createGroup([inHiddenGroup], { visible: false });
+    const locked = filled({ locked: true });
+    const inLockedGroup = filled();
+    const lockedGroup = createGroup([inLockedGroup], { locked: true });
+    const doc = docWith(hidden, hiddenGroup, locked, lockedGroup);
+    const inHiddenLayer = filled();
+    const inLockedLayer = filled();
+    doc.layers.push({ ...doc.layers[0]!, id: "H", visible: false, children: [inHiddenLayer] });
+    doc.layers.push({ ...doc.layers[0]!, id: "K", locked: true, children: [inLockedLayer] });
+    for (const id of [hidden.id, inHiddenGroup.id, hiddenGroup.id, inHiddenLayer.id]) expect(isEditable(doc, id)).toBe(true);
+    for (const id of [locked.id, inLockedGroup.id, lockedGroup.id, inLockedLayer.id, "nope"]) expect(isEditable(doc, id)).toBe(false);
+    // canvas picking still skips the hidden ones
+    for (const id of [hidden.id, inHiddenGroup.id, inHiddenLayer.id]) expect(isSelectable(doc, id)).toBe(false);
   });
 });
 

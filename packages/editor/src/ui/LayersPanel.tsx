@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEven
 import {
   createLayer,
   findNode,
-  isSelectable,
+  isEditable,
   type Command,
   type Layer,
   type SceneNode,
@@ -132,7 +132,7 @@ export function LayersPanel({ selection }: Props) {
       selection.chooseLayer(row.id);
       return;
     }
-    if (!isSelectable(doc, row.id)) return;
+    if (!isEditable(doc, row.id)) return;
     if (e.shiftKey) selection.toggle(row.id);
     else selection.set([row.id]);
   };

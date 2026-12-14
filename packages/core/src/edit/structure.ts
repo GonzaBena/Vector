@@ -2,7 +2,7 @@ import type { Command } from "../commands/types";
 import { newId } from "../model/id";
 import type { Found } from "../model/tree";
 import type { SceneNode, VectorDocument } from "../model/types";
-import { isSelectable } from "./hit";
+import { isEditable } from "./hit";
 import { pageDeltaIn, parentMatrix, topmost } from "./common";
 
 const DUPLICATE_OFFSET = 5; // mm, right and down in page space
@@ -34,9 +34,9 @@ export function duplicateCommands(doc: VectorDocument, ids: string[]): { command
   return { commands, newIds: copies.map((c) => c.copy.id) };
 }
 
-/** Deletes the selectable objects among `ids` (hidden or locked ones, or inside such, are kept). */
+/** Deletes the editable objects among `ids` (locked ones, or inside a locked group or layer, are kept). */
 export function deleteCommands(doc: VectorDocument, ids: string[]): Command[] {
-  return topmost(doc, ids.filter((id) => isSelectable(doc, id))).map((f) => ({ type: "deleteNode", id: f.node.id }));
+  return topmost(doc, ids.filter((id) => isEditable(doc, id))).map((f) => ({ type: "deleteNode", id: f.node.id }));
 }
 
 type Order = "forward" | "backward" | "front" | "back";

@@ -2,7 +2,7 @@ import {
   applyToPoint,
   findNode,
   hitTest,
-  isSelectable,
+  isEditable,
   moveCommands,
   nodesInBox,
   resizeCommands,
@@ -97,18 +97,18 @@ export function selectTool(): Tool {
     ctx.store.report({
       kind: "error",
       code: "NODE_GONE",
-      message: gone ? "El objeto ya no existe" : "El objeto se bloqueó o se ocultó",
+      message: gone ? "El objeto ya no existe" : "El objeto se bloqueó",
     });
   };
 
-  /** Cancels the drag when a new document lacks (or locks, or hides) an object being dragged. */
+  /** Cancels the drag when a new document lacks (or locks) an object being dragged. */
   const watch = (ctx: ToolContext, ids: readonly string[]) => {
     let seen = ctx.store.getSnapshot().document;
     unwatch = ctx.store.subscribe(() => {
       const doc = ctx.store.getSnapshot().document;
       if (doc === seen) return;
       seen = doc;
-      const lost = ids.find((id) => doc === null || !isSelectable(doc, id));
+      const lost = ids.find((id) => doc === null || !isEditable(doc, id));
       if (lost === undefined) return;
       const shown = dragging;
       cancel(ctx);
@@ -256,12 +256,12 @@ export function selectTool(): Tool {
         ctx.selection.set([...g.base, ...inside]);
         return;
       }
-      // The commit may wait behind another edit; the document may have lost, locked or hidden a
+      // The commit may wait behind another edit; the document may have lost or locked a
       // dragged object by its turn (the watch ended with the gesture): then nothing is sent.
       void execEdit(
         ctx.store,
         (now) => {
-          const lost = g.ids.find((id) => !isSelectable(now, id));
+          const lost = g.ids.find((id) => !isEditable(now, id));
           const { commands } = lost === undefined ? edit(now, from, e, g, ctx) : { commands: [] };
           if (commands.length === 0) ctx.store.setPreview(null);
           if (lost !== undefined) reportLost(ctx, now, lost);

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import {
   applyToPoint,
   findNode,
-  isSelectable,
+  isEditable,
   moveCommands,
   resizeCommands,
   rotateCommands,
@@ -95,7 +95,7 @@ export function ContextBar({ selection, measure }: Props) {
     void execEdit(
       store,
       (d) => {
-        const live = chosen.filter((id) => isSelectable(d, id));
+        const live = chosen.filter((id) => isEditable(d, id));
         const now = live.length > 0 ? selectionBox(d, live, measure.current) : null;
         return now ? g.edit(d, live, now, n, measure.current) : [];
       },

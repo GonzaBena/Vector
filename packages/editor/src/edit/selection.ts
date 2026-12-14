@@ -1,8 +1,9 @@
-import { findNode, isSelectable, type VectorDocument } from "@vector/core";
+import { findNode, isEditable, type VectorDocument } from "@vector/core";
 
 /**
- * The ids of the selected nodes, in selection order. Only selectable nodes belong here (locked or
- * hidden ones never do): the editor prunes it after every document change.
+ * The ids of the selected nodes, in selection order. Only editable nodes belong here (locked ones,
+ * or inside a locked group or layer, never do; hidden ones may): the editor prunes it after every
+ * document change.
  */
 export class Selection {
   private current: readonly string[] = [];
@@ -29,9 +30,9 @@ export class Selection {
     this.set([]);
   }
 
-  /** Drops the ids that no longer exist in `doc` or stopped being selectable there. */
+  /** Drops the ids that no longer exist in `doc` or got locked there (hidden ones stay). */
   prune(doc: VectorDocument): void {
-    this.set(this.current.filter((id) => isSelectable(doc, id)));
+    this.set(this.current.filter((id) => isEditable(doc, id)));
   }
 
   /** The layer picked in the layers panel, if any (it may no longer exist). */

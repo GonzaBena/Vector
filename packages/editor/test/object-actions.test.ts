@@ -146,7 +146,7 @@ describe("Objeto menu", () => {
     for (const a of registry.list("objeto")) expect(a.enabled(state())).toBe(false);
   });
 
-  it("Desagrupar does not select a freed child that is hidden or locked", async () => {
+  it("Desagrupar selects the freed children except a locked one (a hidden one stays selectable)", async () => {
     const doc = createDocument();
     const shown = createRect({ name: "shown" });
     const hidden = createRect({ name: "hidden", visible: false });
@@ -160,7 +160,7 @@ describe("Objeto menu", () => {
     selection.set([g.id]);
     await registry.get("object.ungroup")!.run({ store: fake as unknown as DocStore, view: new ViewState(), selection });
     expect(fake.execs).toHaveLength(1);
-    expect(selection.ids).toEqual([shown.id]);
+    expect(selection.ids).toEqual([shown.id, hidden.id]);
   });
 
   it("Desagrupar two sibling groups in one exec keeps every child", async () => {
@@ -238,6 +238,19 @@ describe("Objeto menu", () => {
     expect(inner.parent.id).toBe(fake.doc.layers[0]!.id);
     expect(inner.node.type === "group" && inner.node.children.map((n) => n.id)).toEqual([rect.id]);
     expect(findNode(fake.doc, rect.id)!.node.transform).toEqual(rect.transform);
+  });
+
+  it("Agrupar and the order actions act on a hidden selected object too", async () => {
+    const { fake, selection, a, b, run } = setup();
+    const [layer] = fake.doc.layers;
+    fake.setDocument({ ...fake.doc, layers: [{ ...layer!, children: [{ ...layer!.children[0]!, visible: false }, ...layer!.children.slice(1)] }, ...fake.doc.layers.slice(1)] });
+    selection.set([a.id]);
+    await run("object.front");
+    expect(fake.doc.layers[0]!.children.at(-1)!.id).toBe(a.id);
+    selection.set([a.id, b.id]);
+    await run("object.group");
+    const group = fake.doc.layers[0]!.children.find((n) => n.type === "group") as GroupNode;
+    expect(group.children.map((n) => n.id).sort()).toEqual([a.id, b.id].sort());
   });
 });
 

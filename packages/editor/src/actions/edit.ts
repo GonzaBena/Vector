@@ -1,4 +1,4 @@
-import { deleteCommands, duplicateCommands, isSelectable, moveCommands, type VectorDocument } from "@vector/core";
+import { deleteCommands, duplicateCommands, isEditable, isSelectable, moveCommands, type VectorDocument } from "@vector/core";
 import { execEdit, queueEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { Action, ActionRegistry, EditorState } from "./registry";
@@ -10,8 +10,8 @@ const FAR = 5;
 const hasDoc = (s: EditorState) => s.doc.document !== null;
 const hasSelection = (s: EditorState) => s.doc.document !== null && s.selection.length > 0;
 
-/** The selected ids still selectable in `doc` (the selection may lag a document change). */
-const live = (doc: VectorDocument, selection: Selection) => selection.ids.filter((id) => isSelectable(doc, id));
+/** The selected ids still editable in `doc` (the selection may lag a document change). */
+const live = (doc: VectorDocument, selection: Selection) => selection.ids.filter((id) => isEditable(doc, id));
 
 const ARROWS: [key: string, dx: number, dy: number][] = [
   ["ArrowLeft", -1, 0],

@@ -13,6 +13,7 @@ import type { DocStore } from "../src/doc/doc-store";
 import { DocStoreContext } from "../src/doc/store-context";
 import { Selection } from "../src/edit/selection";
 import { LayersPanel } from "../src/ui/LayersPanel";
+import { PropertiesPanel } from "../src/ui/PropertiesPanel";
 import { FakeDocStore } from "./fake-doc-store";
 
 afterEach(cleanup);
@@ -39,8 +40,11 @@ function sample() {
 function setup(doc: VectorDocument) {
   const store = new FakeDocStore(doc);
   const selection = new Selection();
+  // As App does: every new document prunes the selection.
+  store.subscribe(() => selection.prune(store.doc));
   render(
     <DocStoreContext.Provider value={store as unknown as DocStore}>
+      <PropertiesPanel selection={selection} />
       <LayersPanel selection={selection} />
     </DocStoreContext.Provider>,
   );
@@ -213,4 +217,43 @@ describe("layers panel", () => {
     act(() => store.setDocument(next));
     expect(rows()[0]).toBe("Troquel MCP");
   });
+
+  it("hiding a selected object with its eye keeps it selected, with its properties shown", async () => {
+    const s = sample();
+    const { selection } = setup(s.doc);
+    fireEvent.click(row("fondo-frente"));
+    expect(screen.getByRole("group", { name: "Relleno" })).toBeTruthy();
+    fireEvent.click(within(row("fondo-frente")).getByRole("button", { name: "Ocultar" }));
+    await settle();
+    expect(selection.ids).toEqual([s.fondo.id]);
+    expect(row("fondo-frente").classList.contains("selected")).toBe(true);
+    expect(screen.getByRole("group", { name: "Relleno" })).toBeTruthy();
+  });
+
+  it("hiding the layer of a selected object keeps it selected", async () => {
+    const s = sample();
+    const { selection } = setup(s.doc);
+    fireEvent.click(row("fondo-frente"));
+    fireEvent.click(within(row("Arte")).getByRole("button", { name: "Ocultar" }));
+    await settle();
+    expect(selection.ids).toEqual([s.fondo.id]);
+  });
+
+  it("clicking a hidden object's row selects it", () => {
+    const s = sample();
+    s.nombre.visible = false;
+    const { selection } = setup(s.doc);
+    fireEvent.click(row("nombre"));
+    expect(selection.ids).toEqual([s.nombre.id]);
+  });
+
+  it("locking a selected object deselects it", async () => {
+    const s = sample();
+    const { selection } = setup(s.doc);
+    fireEvent.click(row("fondo-frente"));
+    fireEvent.click(within(row("fondo-frente")).getByRole("button", { name: "Bloquear" }));
+    await settle();
+    expect(selection.ids).toEqual([]);
+  });
 });
+

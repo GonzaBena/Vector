@@ -203,6 +203,62 @@ describe("select tool: clicks and marquee", () => {
   });
 });
 
+describe("hidden objects", () => {
+  /** `a` hidden; `b` as usual. */
+  const hiddenA = () => {
+    const t = setup();
+    const [layer] = t.fake.doc.layers;
+    t.fake.setDocument({
+      ...t.fake.doc,
+      layers: [{ ...layer!, children: [{ ...layer!.children[0]!, visible: false }, layer!.children[1]!] }],
+    });
+    return t;
+  };
+
+  it("a canvas click, the marquee and Ctrl+A don't pick a hidden object", async () => {
+    const { ctx, at, b, selection, action, actx } = hiddenA();
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 5, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 5, y: 5 }), ctx);
+    expect(selection.ids).toEqual([]);
+    tool.onPointerDown(at({ x: -5, y: -5 }), ctx);
+    tool.onPointerMove(at({ x: 40, y: 20 }), ctx);
+    tool.onPointerUp(at({ x: 40, y: 20 }), ctx);
+    expect(selection.ids).toEqual([b.id]);
+    selection.clear();
+    await action({ key: "a", code: "KeyA", ctrlKey: true })!.run(actx);
+    expect(selection.ids).toEqual([b.id]);
+  });
+
+  it("Supr deletes a hidden selected object, and an arrow nudges it", async () => {
+    const { fake, a, selection, action, actx, state, rect } = hiddenA();
+    selection.set([a.id]);
+    const nudge = action({ key: "ArrowRight", code: "ArrowRight" })!;
+    expect(nudge.enabled(state())).toBe(true);
+    await nudge.run(actx);
+    expect(rect(a.id).transform.x).toBeCloseTo(0.5, 9);
+    await action({ key: "Delete", code: "Delete" })!.run(actx);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Mover", "Eliminar"]);
+    expect(findNode(fake.doc, a.id)).toBeNull();
+  });
+
+  it("dragging a selected object's handle keeps working when it gets hidden meanwhile", async () => {
+    const { fake, ctx, at, a, selection } = setup();
+    selection.set([a.id]);
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 10, y: 10 }), ctx);
+    tool.onPointerMove(at({ x: 15, y: 12 }), ctx);
+    const [layer] = fake.doc.layers;
+    fake.setDocument({ ...fake.doc, layers: [{ ...layer!, children: [{ ...layer!.children[0]!, visible: false }, layer!.children[1]!] }] });
+    tool.onPointerMove(at({ x: 20, y: 15 }), ctx);
+    tool.onPointerUp(at({ x: 20, y: 15 }), ctx);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Escalar"]);
+    expect(fake.notices).toEqual([]);
+  });
+});
+
 describe("select tool: handles", () => {
   it("dragging the se handle resizes (Escalar)", async () => {
     const { fake, ctx, at, a, selection, rect } = setup();
@@ -309,7 +365,7 @@ describe("select tool: cancelled and deferred commits", () => {
     expect(rect(a.id).transform.x).toBe(0);
     expect(fake.preview).toBeNull();
     expect(fake.previews.at(-1)).toBeNull();
-    expect(fake.notices).toContainEqual(expect.objectContaining({ kind: "error", message: "El objeto se bloqueó o se ocultó" }));
+    expect(fake.notices).toContainEqual(expect.objectContaining({ kind: "error", message: "El objeto se bloqueó" }));
   });
 
   it("an object deleted while the commit waits: nothing is sent, El objeto ya no existe", async () => {

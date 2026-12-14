@@ -33,12 +33,16 @@ describe("Selection.prune", () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
-  it("drops ids that stopped being selectable (locked or hidden, or in a locked or hidden layer)", () => {
+  it("drops ids that got locked (or in a locked layer); hidden ones stay", () => {
     const { doc, a, b, c, top } = twoLayers();
     const s = new Selection();
     s.set([a.id, b.id, c.id]);
     a.locked = true;
+    b.visible = false;
     top.visible = false;
+    s.prune(doc);
+    expect(s.ids).toEqual([b.id, c.id]);
+    top.locked = true;
     s.prune(doc);
     expect(s.ids).toEqual([b.id]);
   });

@@ -81,6 +81,11 @@ describe("deleteCommands", () => {
     expect(cmds).toEqual([{ type: "deleteNode", id: free.id }]);
     expect(ids(run(doc, cmds))).toEqual([locked.id]);
   });
+  it("deletes a hidden node", () => {
+    const hidden = createRect({ visible: false });
+    const doc = docWith(hidden);
+    expect(deleteCommands(doc, [hidden.id])).toEqual([{ type: "deleteNode", id: hidden.id }]);
+  });
 });
 
 describe("orderCommands", () => {

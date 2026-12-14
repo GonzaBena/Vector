@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   defaultStyle,
   findNode,
-  isSelectable,
+  isEditable,
   type Color,
   type ColorMode,
   type Command,
@@ -43,7 +43,7 @@ const sameColor = (a: Color | null, b: Color | null) => JSON.stringify(a) === JS
 function commandsFor(doc: VectorDocument, ids: readonly string[], patchFor: PatchFor): Command[] {
   const out: Command[] = [];
   for (const id of ids) {
-    const node = isSelectable(doc, id) ? findNode(doc, id)?.node : undefined;
+    const node = isEditable(doc, id) ? findNode(doc, id)?.node : undefined;
     const patch = node && patchFor(node, doc);
     if (patch) out.push({ type: "updateNode", id, patch });
   }

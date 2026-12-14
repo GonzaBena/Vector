@@ -120,7 +120,22 @@ function maskHit(doc: VectorDocument, mask: SceneNode, p: Point, measureText?: M
   return insideNonzero(polys.map((l) => l.pts), p);
 }
 
-/** False when the node or any ancestor (group or layer) is hidden or locked. */
+/**
+ * Whether the node may be selected and edited: it exists and neither it nor any ancestor (group or
+ * layer) is locked. Hidden nodes are editable; only picking on the canvas skips them (isSelectable).
+ */
+export function isEditable(doc: VectorDocument, id: string): boolean {
+  let found = findNode(doc, id);
+  if (!found) return false;
+  for (;;) {
+    if (found.node.locked || found.parent.locked) return false;
+    const up = findNode(doc, found.parent.id);
+    if (!up) return true; // parent is a layer
+    found = up;
+  }
+}
+
+/** False when the node or any ancestor (group or layer) is hidden or locked: what the canvas can pick. */
 export function isSelectable(doc: VectorDocument, id: string): boolean {
   let found = findNode(doc, id);
   if (!found) return false;
