@@ -57,6 +57,26 @@ describe("ActionRegistry", () => {
     expect(r.byShortcut(keydown({ key: "v", code: "KeyV" }, area))).toBeUndefined();
   });
 
+  it("text editing shortcuts (select all, undo/redo, clipboard) stay with the text field", () => {
+    const r = new ActionRegistry();
+    const keys = [
+      ["Ctrl+A", "a", false],
+      ["Ctrl+Z", "z", false],
+      ["Ctrl+Shift+Z", "Z", true],
+      ["Ctrl+Y", "y", false],
+      ["Ctrl+C", "c", false],
+      ["Ctrl+X", "x", false],
+      ["Ctrl+V", "v", false],
+    ] as const;
+    for (const [shortcut] of keys) r.register(action(shortcut, shortcut));
+    const input = document.body.appendChild(document.createElement("input"));
+    for (const [shortcut, key, shiftKey] of keys) {
+      const init = { key, code: `Key${key.toUpperCase()}`, ctrlKey: true, shiftKey };
+      expect(r.byShortcut(keydown(init, input)), shortcut).toBeUndefined();
+      expect(r.byShortcut(keydown(init))?.id, shortcut).toBe(shortcut);
+    }
+  });
+
   it("Supr/Retroceso are alternatives; neither fires inside a text field", () => {
     const r = new ActionRegistry();
     r.register(action("eliminar", "Supr, Retroceso"));

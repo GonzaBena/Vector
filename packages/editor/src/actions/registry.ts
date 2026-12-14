@@ -88,8 +88,8 @@ function inTextField(target: EventTarget | null): boolean {
   return !["button", "checkbox", "radio", "range", "color", "file", "submit", "reset"].includes(target.type);
 }
 
-/** Shortcuts the text field keeps for itself (text undo, select all). */
-const TEXT_EDITING = new Set(["Ctrl+A", "Ctrl+Z", "Ctrl+Shift+Z"]);
+/** Shortcuts the text field keeps for itself (select all, text undo/redo, clipboard). */
+const TEXT_EDITING = new Set(["Ctrl+A", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y", "Ctrl+C", "Ctrl+X", "Ctrl+V"]);
 
 function comboText(c: Combo): string {
   return [c.ctrl && "Ctrl", c.shift && "Shift", c.alt && "Alt", c.key].filter(Boolean).join("+");
