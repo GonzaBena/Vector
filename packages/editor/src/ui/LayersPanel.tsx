@@ -161,8 +161,9 @@ export function LayersPanel({ selection }: Props) {
     void execEdit(
       store,
       (d): Command[] => {
+        // A locked layer only changes its visibility, lock and name (it may have been locked meanwhile).
         const l = d.layers.find((x) => x.id === id);
-        if (!l) return [];
+        if (!l || l.locked) return [];
         return [...l.children.map((n): Command => ({ type: "deleteNode", id: n.id })), { type: "deleteLayer", id }];
       },
       "Eliminar capa",
@@ -170,6 +171,7 @@ export function LayersPanel({ selection }: Props) {
   };
 
   const askDelete = (layer: Layer) => {
+    if (layer.locked) return;
     if (layer.children.length === 0) deleteLayer(layer.id);
     else setConfirm(layer.id);
   };
@@ -219,7 +221,13 @@ export function LayersPanel({ selection }: Props) {
               {meta !== null && <span className="meta">{meta}</span>}
               <span className="row-tools">
                 {isLayer && (
-                  <IconButton label="Eliminar capa" idle onClick={() => askDelete(row.layer!)}>
+                  <IconButton
+                    label="Eliminar capa"
+                    idle
+                    disabled={row.layer!.locked}
+                    title={row.layer!.locked ? LOCKED_LAYER : undefined}
+                    onClick={() => askDelete(row.layer!)}
+                  >
                     <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
                   </IconButton>
                 )}
@@ -271,13 +279,31 @@ const stop = (fn: () => void) => (e: MouseEvent) => {
 };
 
 /** A row's icon toggle; `idle` ones show only while the pointer is over the row. */
-function IconButton({ label, idle, onClick, children }: { label: string; idle: boolean; onClick(): void; children: ReactNode }) {
+const LOCKED_LAYER = "Desbloqueá la capa para eliminarla";
+
+/** `title` replaces the label as tooltip (the reason a disabled button cannot act). */
+function IconButton({
+  label,
+  idle,
+  disabled,
+  title,
+  onClick,
+  children,
+}: {
+  label: string;
+  idle: boolean;
+  disabled?: boolean;
+  title?: string;
+  onClick(): void;
+  children: ReactNode;
+}) {
   return (
     <button
       type="button"
       className={idle ? "row-tool idle" : "row-tool"}
       aria-label={label}
-      title={label}
+      title={title ?? label}
+      disabled={disabled}
       onClick={stop(onClick)}
       onDoubleClick={(e) => e.stopPropagation()}
     >

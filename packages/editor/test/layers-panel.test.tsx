@@ -209,6 +209,30 @@ describe("layers panel", () => {
     expect(rows()[0]).toBe("Arte");
   });
 
+  it("a locked layer cannot be deleted: its button is disabled with the reason as tooltip", () => {
+    const s = sample();
+    s.troquel.locked = true;
+    const { store } = setup(s.doc);
+    const button = within(row("Troquel")).getByRole("button", { name: "Eliminar capa" });
+    expect(button).toHaveProperty("disabled", true);
+    expect(button.getAttribute("title")).toBe("Desbloqueá la capa para eliminarla");
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.execs).toEqual([]);
+    expect(within(row("Arte")).getByRole("button", { name: "Eliminar capa" })).toHaveProperty("disabled", false);
+  });
+
+  it("a layer locked while its delete is being confirmed is not deleted", async () => {
+    const s = sample();
+    const { store } = setup(s.doc);
+    fireEvent.click(within(row("Troquel")).getByRole("button", { name: "Eliminar capa" }));
+    act(() => store.setDocument({ ...store.doc, layers: store.doc.layers.map((l) => (l.id === s.troquel.id ? { ...l, locked: true } : l)) }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Eliminar" }));
+    await settle();
+    expect(store.doc.layers.map((l) => l.name)).toEqual(["Arte", "Troquel"]);
+    expect(store.execs.flatMap((e) => e.commands)).toEqual([]);
+  });
+
   it("follows document changes made elsewhere (an MCP edit)", () => {
     const s = sample();
     const { store } = setup(s.doc);

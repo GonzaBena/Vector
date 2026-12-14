@@ -884,9 +884,16 @@ select.vin {
   place-items: center;
   color: var(--text-2);
 }
-.layer-row .row-tool:hover {
+.layer-row .row-tool:not(:disabled):hover {
   background: var(--hover);
   color: var(--text);
+}
+/* The delete button of a locked layer: shown over its row, dimmed (its tooltip says why). */
+.layer-row .row-tool:disabled {
+  color: var(--text-2);
+}
+.layer-row:hover .row-tool.idle:disabled {
+  opacity: 0.4;
 }
 /* Unlocked locks, visible eyes of objects and the delete button show only over their row. */
 .layer-row .row-tool.idle {
