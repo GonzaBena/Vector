@@ -10,6 +10,8 @@ import {
   type SummaryNode,
   type VctFile,
 } from "@vector/core";
+import { rasterizePdfPage } from "../pdf/pdf";
+import { VectorError } from "../protocol";
 
 // Compile-time check: napi canvas' 2D context satisfies core's DOM-free Render2DContext.
 const _ctxCheck = (c: ReturnType<ReturnType<typeof createCanvas>["getContext"]>): Render2DContext => c;
@@ -48,11 +50,42 @@ function collectImageAssets(nodes: readonly SceneNode[], out: Set<string>): void
   }
 }
 
+/** Visible references as `asset#page` keys -> [asset, page] (clip masks skipped, like images). */
+function collectReferences(nodes: readonly SceneNode[], out: Map<string, [string, number]>): void {
+  for (const n of nodes) {
+    if (!n.visible) continue;
+    if (n.type === "reference") out.set(`${n.asset}#${n.page}`, [n.asset, n.page]);
+    else if (n.type === "group") collectReferences(n.clip ? n.children.slice(1) : n.children, out);
+  }
+}
+
+const RASTER_CACHE_MAX = 32;
+/** FIFO cache of rasterized PDF pages, keyed `asset#page#dpi`. */
+const rasterCache = new Map<string, unknown>();
+
+async function cachedRaster(file: VctFile, asset: string, page: number, dpi: number): Promise<unknown | undefined> {
+  const bytes = file.assets.get(asset);
+  if (!bytes) return undefined;
+  const key = `${asset}#${page}#${dpi}`;
+  if (rasterCache.has(key)) return rasterCache.get(key);
+  let raster: unknown;
+  try {
+    raster = await rasterizePdfPage(bytes, page, dpi);
+  } catch (e) {
+    // Unreadable PDF / page gone: core draws the placeholder instead of failing the preview.
+    if (e instanceof VectorError && (e.code === "INVALID_PDF" || e.code === "PAGE_OUT_OF_RANGE")) return undefined;
+    throw e;
+  }
+  rasterCache.set(key, raster);
+  while (rasterCache.size > RASTER_CACHE_MAX) rasterCache.delete(rasterCache.keys().next().value as string);
+  return raster;
+}
+
 export async function renderPng(
   file: VctFile,
   opts: RenderPngOptions,
 ): Promise<{ png: Uint8Array; width: number; height: number; dpi: number }> {
-  if (!Number.isFinite(opts.dpi) || opts.dpi <= 0) throw new Error("INVALID_DPI");
+  if (!Number.isFinite(opts.dpi) || opts.dpi <= 0) throw new VectorError("INVALID_DPI", String(opts.dpi));
   const doc = file.document;
 
   const fonts = new FontLibrary();
@@ -65,7 +98,7 @@ export async function renderPng(
   let region = { x: 0, y: 0, width: doc.page.width, height: doc.page.height };
   if (opts.nodeId !== undefined) {
     const node = findSummary(summarizeDocument(doc, fonts).layers, opts.nodeId);
-    if (!node || !node.bounds) throw new Error(`NODE_NOT_FOUND: ${opts.nodeId}`);
+    if (!node || !node.bounds) throw new VectorError("NODE_NOT_FOUND", opts.nodeId);
     const b = node.bounds;
     region = {
       x: b.x - NODE_MARGIN_MM,
@@ -94,13 +127,24 @@ export async function renderPng(
     if (asset?.kind === "image" && bytes) images.set(id, await loadImage(Buffer.from(bytes)));
   }
 
+  const references = new Map<string, unknown>(opts.references);
+  if (opts.includeReferences) {
+    const refs = new Map<string, [string, number]>();
+    for (const layer of resolveDocument(doc, fonts).doc.layers) if (layer.visible) collectReferences(layer.children, refs);
+    for (const [key, [asset, page]] of refs) {
+      if (references.has(key)) continue; // caller's entries win
+      const raster = await cachedRaster(file, asset, page, dpi);
+      if (raster !== undefined) references.set(key, raster);
+    }
+  }
+
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext("2d");
   ctx.transform(scale, 0, 0, scale, -region.x * scale, -region.y * scale);
   renderToContext(ctx, doc, {
     fonts,
     images,
-    ...(opts.references ? { references: opts.references } : {}),
+    references,
     ...(opts.includeReferences !== undefined ? { includeReferences: opts.includeReferences } : {}),
     background: opts.background === undefined ? WHITE : opts.background,
   });

@@ -111,7 +111,7 @@ describe("renderPng", () => {
   });
 
   it.each([0, -1, NaN, Infinity])("rejects dpi %s with INVALID_DPI", async (dpi) => {
-    await expect(renderPng(fileWith([]), { dpi })).rejects.toThrow("INVALID_DPI");
+    await expect(renderPng(fileWith([]), { dpi })).rejects.toMatchObject({ code: "INVALID_DPI" });
   });
 
   it("text draws dark pixels inside its box", async () => {
@@ -137,7 +137,7 @@ describe("renderPng", () => {
   });
 
   it("unknown nodeId throws NODE_NOT_FOUND", async () => {
-    await expect(renderPng(fileWith([]), { dpi: 100, nodeId: "nope" })).rejects.toThrow("NODE_NOT_FOUND: nope");
+    await expect(renderPng(fileWith([]), { dpi: 100, nodeId: "nope" })).rejects.toMatchObject({ code: "NODE_NOT_FOUND", detail: "nope" });
   });
 
   it("caps pixel size at maxPx and reports effective dpi", async () => {
@@ -153,6 +153,6 @@ describe("imageSize", () => {
     expect(await imageSize(fixture("images/red-4x2.png"))).toEqual({ width: 4, height: 2 });
   });
   it("garbage throws INVALID_IMAGE", async () => {
-    await expect(imageSize(new Uint8Array([1, 2, 3]))).rejects.toThrow("INVALID_IMAGE");
+    await expect(imageSize(new Uint8Array([1, 2, 3]))).rejects.toMatchObject({ code: "INVALID_IMAGE" });
   });
 });
