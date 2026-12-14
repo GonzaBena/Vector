@@ -296,12 +296,14 @@ describe("commands", () => {
     expect(f.node.opacity).toBe(0.25);
   });
 
-  it("ungroup of rotated group throws", () => {
+  it("ungroup of a rotated group gives the rotation to its children (test/ungroup.test.ts covers the rest)", () => {
     const { d, layerId } = setup();
-    const g: SceneNode = createGroup([createRect()]);
+    const child = createRect();
+    const g: SceneNode = createGroup([child]);
     g.transform = { ...g.transform, rotation: 45 };
-    const doc = applyCommand(d, { type: "createNode", parentId: layerId, node: g }).doc;
-    expect(() => ungroupCommands(doc, g.id)).toThrow(code("INVALID_VALUE"));
+    let doc = applyCommand(d, { type: "createNode", parentId: layerId, node: g }).doc;
+    doc = applyCommand(doc, ungroupCommands(doc, g.id)).doc;
+    expect(findNode(doc, child.id)!.node.transform.rotation).toBe(45);
   });
 
   it("colorMode to cmyk converts fills and variables, undoable", () => {
