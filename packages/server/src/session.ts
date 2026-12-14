@@ -32,7 +32,7 @@ import { ensureFontAssets, fontLibraryFor } from "./fonts/embed";
 import { nodeFsFacade, uniqueTmp, writeAtomic, type FsFacade } from "./fs";
 import type { SystemFonts } from "./fonts/system";
 import { planPaste } from "./paste";
-import { imageSize } from "./render/images";
+import { imageSize, sniffImage } from "./render/images";
 import { renderPng } from "./render/png";
 import { pdfInfo } from "./pdf/pdf";
 import {
@@ -92,13 +92,6 @@ function findSummary(nodes: SummaryNode[] | undefined, id: string): SummaryNode 
     if (hit) return hit;
   }
   return undefined;
-}
-
-function sniffImage(bytes: Uint8Array): { mime: string; ext: string } {
-  const b = (i: number) => bytes[i];
-  if (b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4e && b(3) === 0x47) return { mime: "image/png", ext: "png" };
-  if (b(0) === 0xff && b(1) === 0xd8 && b(2) === 0xff) return { mime: "image/jpeg", ext: "jpg" };
-  throw new VectorError("INVALID_IMAGE", "not a PNG or JPEG");
 }
 
 /**
@@ -489,7 +482,7 @@ export class DocumentSession {
 
   private async pasteNodes(op: Of<"pasteNodes">): Promise<ResultOf<"pasteNodes">> {
     if (op.nodes.length === 0) throw new VectorError("INVALID_OPERATION", "pasteNodes needs at least one node");
-    const plan = planPaste(this.doc, this.bytes, op.nodes, op.assets);
+    const plan = await planPaste(this.doc, this.bytes, op.nodes, op.assets);
     const { parentId, pre } = this.target(op.parentId);
     const creates = plan.nodes.map((node, i): Command => {
       const at = op.index === undefined ? {} : { index: op.index + i };

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PDFDocument } from "pdf-lib";
-import { createDocument, createGroup, createImage, createRect, createText, type SceneNode, type SummaryNode, type VctFile } from "@vector/core";
+import { createDocument, createGroup, createImage, createReference, createRect, createText, type SceneNode, type SummaryNode, type VctFile } from "@vector/core";
 import { SystemFonts } from "../src/fonts/system";
 import { DocumentSession } from "../src/session";
 import { parseOperation, toVectorError, VectorError } from "../src/protocol";
@@ -638,6 +638,78 @@ describe("pasteNodes", () => {
     await s.apply({ op: "undo", path: P });
     expect(s.document.layers.flatMap((l) => l.children)).toHaveLength(0);
     expect(Object.keys(s.document.assets)).toHaveLength(0);
+  });
+
+  it("two nodes sharing an id in one paste get distinct ids", async () => {
+    const s = session();
+    const r = await run(s, [rect("dup"), rect("dup")]);
+    expect(new Set(r.ids).size).toBe(2);
+    expect(r.ids.every((i: string) => nodeIn(s, i))).toBe(true);
+  });
+
+  it("a collision only in a nested child clones the whole node", async () => {
+    const s = session();
+    await run(s, [rect("inner")]);
+    const group = { ...createGroup([rect("inner") as never]), id: "g-new" };
+    const r = await run(s, [group]);
+    expect(r.ids[0]).not.toBe("g-new");
+    const g = nodeIn(s, r.ids[0]);
+    if (g?.type !== "group") throw new Error();
+    expect(g.children[0]!.id).not.toBe("inner");
+  });
+
+  it("a malformed node is rejected and nothing changes", async () => {
+    const s = session();
+    const before = s.version;
+    const e = await rejects(run(s, [{ type: "rect", id: "x" }]), "INVALID_OPERATION");
+    expect(e.detail).toBeTruthy();
+    expect(s.version).toBe(before);
+    expect(s.document.layers.flatMap((l) => l.children)).toHaveLength(0);
+  });
+
+  it("invalid base64 → INVALID_OPERATION", async () => {
+    const s = session();
+    const before = s.version;
+    await rejects(run(s, [imgNode("i1", "A1")], [{ ...pa("A1", await png()), data: "@@not base64!" }]), "INVALID_OPERATION");
+    expect(s.version).toBe(before);
+  });
+
+  it("garbage bytes as image/png → INVALID_IMAGE and assets unchanged", async () => {
+    const s = session();
+    const before = s.version;
+    await rejects(run(s, [imgNode("i1", "A1")], [pa("A1", new TextEncoder().encode("hello world"))]), "INVALID_IMAGE");
+    expect(s.version).toBe(before);
+    expect(s.file.assets.size).toBe(0);
+    expect(Object.keys(s.document.assets)).toHaveLength(0);
+  });
+
+  it("jpeg bytes declared as image/png → INVALID_IMAGE", async () => {
+    const s = session();
+    await rejects(run(s, [imgNode("i1", "A1")], [pa("A1", new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0]))]), "INVALID_IMAGE");
+  });
+
+  it("a pdf asset that is not a pdf → INVALID_PDF", async () => {
+    const s = session();
+    const ref = { ...createReference("P1", {}, "cmyk"), id: "ref1" };
+    const bad = { id: "P1", kind: "pdf" as const, mime: "application/pdf", name: "x.pdf", data: b64(new TextEncoder().encode("nope")) };
+    await rejects(run(s, [ref], [bad]), "INVALID_PDF");
+    expect(Object.keys(s.document.assets)).toHaveLength(0);
+  });
+
+  it("assets with ids like constructor / __proto__ behave", async () => {
+    const s = session();
+    const bytes = await png();
+    const r = await run(s, [imgNode("i1", "constructor"), imgNode("i2", "__proto__")], [pa("constructor", bytes), pa("__proto__", bytes)]);
+    expect(Object.keys(r.assetMap).sort()).toEqual(["__proto__", "constructor"]);
+    expect(Object.keys(s.document.assets).sort()).toEqual(["__proto__", "constructor"]);
+  });
+
+  it("undo after pasteNodes leaves file.assets without the pasted asset", async () => {
+    const s = session();
+    await run(s, [imgNode("i1", "A1")], [pa("A1", await png())]);
+    expect(s.file.assets.has("A1")).toBe(true);
+    await s.apply({ op: "undo", path: P });
+    expect(s.file.assets.has("A1")).toBe(false);
   });
 
   it("embeds the font of pasted text", async () => {

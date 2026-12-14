@@ -1,5 +1,7 @@
 import { cloneWithNewIds, CommandError, newId, SceneNodeSchema, type Asset, type Command, type SceneNode, type VectorDocument } from "@vector/core";
+import { pdfInfo } from "./pdf/pdf";
 import { VectorError } from "./protocol";
+import { imageSize, sniffImage } from "./render/images";
 
 export type PastedAsset = {
   id: string;
@@ -51,8 +53,8 @@ function documentIds(doc: VectorDocument): Set<string> {
   return ids;
 }
 
-function remapAssets(n: SceneNode, map: Record<string, string>): SceneNode {
-  if (n.type === "image" || n.type === "reference") return { ...n, asset: map[n.asset] ?? n.asset };
+function remapAssets(n: SceneNode, map: Map<string, string>): SceneNode {
+  if (n.type === "image" || n.type === "reference") return { ...n, asset: map.get(n.asset) ?? n.asset };
   if (n.type === "group") return { ...n, children: n.children.map((c) => remapAssets(c, map)) };
   return n;
 }
@@ -67,12 +69,19 @@ function referencedAssets(n: SceneNode, out: Set<string>): void {
  * nodes need fresh ids, which assets are reused (same id and same bytes), added, or renamed.
  * Changes nothing; fails (ASSET_NOT_FOUND for an asset nobody has) before anything is applied.
  */
-export function planPaste(
+export async function planPaste(
   doc: VectorDocument,
   held: ReadonlyMap<string, Uint8Array>,
   rawNodes: unknown[],
   pasted: PastedAsset[],
-): PastePlan {
+): Promise<PastePlan> {
+  const decoded = new Map<string, Uint8Array>();
+  for (const a of pasted) {
+    if (a.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(a.data)) {
+      throw new VectorError("INVALID_OPERATION", `asset ${a.id}: data is not valid base64`);
+    }
+    decoded.set(a.id, new Uint8Array(Buffer.from(a.data, "base64")));
+  }
   const taken = documentIds(doc);
   const nodes: SceneNode[] = [];
   for (const raw of rawNodes) {
@@ -92,7 +101,7 @@ export function planPaste(
   const assetPaths = new Set(Object.values(doc.assets).map((a) => a.path));
   const commands: Command[] = [];
   const bytes = new Map<string, Uint8Array>();
-  const assetMap: Record<string, string> = {};
+  const assetMap = new Map<string, string>();
 
   for (const id of used) {
     const source = byId.get(id);
@@ -100,14 +109,20 @@ export function planPaste(
       if (hasOwn(doc.assets, id)) continue;
       throw new CommandError("ASSET_NOT_FOUND", id);
     }
-    const data = new Uint8Array(Buffer.from(source.data, "base64"));
+    const data = decoded.get(id)!;
     const existing = hasOwn(doc.assets, id) ? held.get(id) : undefined;
     if (existing && sameBytes(existing, data)) {
-      assetMap[id] = id;
+      assetMap.set(id, id);
       continue;
     }
     const ext = EXTENSIONS[source.mime];
     if (!ext) throw new VectorError("INVALID_OPERATION", `unsupported asset mime: ${source.mime}`);
+    if (source.kind === "pdf") {
+      await pdfInfo(data);
+    } else {
+      if (sniffImage(data).mime !== source.mime) throw new VectorError("INVALID_IMAGE", `bytes are not ${source.mime}`);
+      await imageSize(data);
+    }
     let finalId = id;
     if (hasOwn(doc.assets, finalId) || bytes.has(finalId)) {
       do finalId = newId();
@@ -121,8 +136,8 @@ export function planPaste(
     if (source.height !== undefined) asset.height = source.height;
     commands.push({ type: "addAsset", asset });
     bytes.set(finalId, data);
-    assetMap[id] = finalId;
+    assetMap.set(id, finalId);
   }
 
-  return { nodes: nodes.map((n) => remapAssets(n, assetMap)), commands, bytes, assetMap };
+  return { nodes: nodes.map((n) => remapAssets(n, assetMap)), commands, bytes, assetMap: Object.fromEntries(assetMap) };
 }
