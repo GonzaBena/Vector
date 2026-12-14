@@ -7,15 +7,12 @@ import {
   type ActionRegistry,
   type EditorState,
 } from "../actions/registry";
+import logoUrl from "../logo.png";
 
 /** `aiEdit`: the label of the last edit Claude made, shown in the pill (none: no pill). */
 type Props = { registry: ActionRegistry; state: EditorState; ctx: ActionContext; aiEdit?: string | null };
 
-const LOGO = (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4c8dff" strokeWidth="2.2" aria-hidden="true">
-    <path d="M4 5l8 14 8-14" />
-  </svg>
-);
+const LOGO = <img className="brand-logo" src={logoUrl} width={22} height={22} alt="" />;
 
 /** Top bar: logo, menus (listing the registry's actions), undo/redo, document title, AI notice, zoom. */
 export function MenuBar({ registry, state, ctx, aiEdit }: Props) {

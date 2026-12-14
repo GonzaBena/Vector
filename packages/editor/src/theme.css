@@ -184,6 +184,11 @@ a:hover {
   font-size: 13px;
 }
 
+.brand-logo {
+  display: block;
+  border-radius: 5px;
+}
+
 .menus {
   display: flex;
   gap: 2px;
