@@ -37,7 +37,13 @@ async function serve(opts: { editorDir?: string; editorTimeoutMs?: number } = {}
   return { server, workspace };
 }
 
-/** Makes every workspace operation take `ms` longer, so a test can act while one is in flight. */
+/**
+ * Makes every workspace operation take `ms` longer, so a test can act while one is in flight.
+ *
+ * Timing margins (M-2): tests using this delay operations by 150 ms and act after 30-40 ms, so a
+ * loaded machine has ~110 ms of slack before the operation finishes; message delivery on loopback
+ * is well under that. The timeout test accepts [180, 1500) ms for a 200 ms timeout.
+ */
 function slowDown(workspace: Workspace, ms: number) {
   const orig = workspace.handle.bind(workspace) as (op: unknown) => Promise<unknown>;
   workspace.handle = (async (op: unknown) => {
@@ -657,6 +663,54 @@ describe("editor authority", () => {
     // Re-sent afterwards: still idempotent.
     e.send({ type: "opened", path: b });
     expect(await e.next()).toEqual({ type: "registered", path: b });
+  });
+
+  it("a successful forwarded newFromTemplate registers the new path for that editor", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    const [tpl, out] = ["tpl.vct", "new.vct"].map((n) => join(dir, n)) as [string, string];
+    const c = await mcp(server);
+    const e = await editor(server, tpl);
+
+    const nft = c.request({ op: "newFromTemplate", path: out, templatePath: tpl, name: "n" });
+    const fwd = await e.next((m) => m.type === "request");
+    e.send({ type: "response", id: fwd.id, ok: true, result: { summary: {} } });
+    expect(await nft).toMatchObject({ ok: true });
+
+    const edit = c.request({ op: "createNode", path: out, node: { type: "rect" } });
+    const fwdEdit = await e.next((m) => m.type === "request");
+    expect(fwdEdit.operation).toMatchObject({ op: "createNode", path: out });
+    e.send({ type: "response", id: fwdEdit.id, ok: true, result: { ids: ["x"] } });
+    expect(await edit).toMatchObject({ ok: true, result: { ids: ["x"] } });
+    expect(workspace.isOpen(out)).toBe(false);
+    // The template stays the editor's.
+    const onTpl = c.request({ op: "summary", path: tpl });
+    const fwdTpl = await e.next((m) => m.type === "request");
+    expect(fwdTpl.operation).toEqual({ op: "summary", path: tpl });
+    e.send({ type: "response", id: fwdTpl.id, ok: true, result: {} });
+    await onTpl;
+  });
+
+  it("closed(target) before the saveAs reply is not undone by the re-key", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    const [a, b] = ["a.vct", "b.vct"].map((n) => join(dir, n)) as [string, string];
+    const c = await mcp(server);
+    await c.request(createOp(b)); // so the workspace can answer for b afterwards
+    await c.request({ op: "close", path: b });
+    const e = await editor(server, a);
+
+    const saveAs = c.request({ op: "save", path: a, saveAs: b });
+    const fwd = await e.next((m) => m.type === "request");
+    e.send({ type: "opened", path: b });
+    expect(await e.next()).toEqual({ type: "registered", path: b });
+    e.send({ type: "closed", path: b });
+    e.send({ type: "response", id: fwd.id, ok: true, result: { path: b, bytes: 1 } });
+    expect(await saveAs).toMatchObject({ ok: true });
+
+    expect(await c.request({ op: "summary", path: b })).toMatchObject({ ok: true });
+    expect(workspace.isOpen(b)).toBe(true);
+    await e.none((m) => m.type === "request", 30);
   });
 
   it("N-1: a timed-out forward releases its target", async () => {

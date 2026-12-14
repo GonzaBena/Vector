@@ -17,8 +17,11 @@ import type { Workspace } from "./workspace";
  * - `{type:"conflict", path, reason:"busy"}` is transient (an operation on the path was in
  *   flight): the editor may retry `opened` shortly. A conflict without `reason` is not transient.
  * - After a successful forwarded `save` with `saveAs`, the hub moves the editor's registration
- *   from the old path to the new one. The editor may also send `closed` (old) / `opened` (new)
- *   itself, before or after its response: both orders are handled idempotently.
+ *   from the old path to the new one. After a successful forwarded `newFromTemplate`, the hub
+ *   registers the new path for the editor (the template stays registered too). The editor may
+ *   also send `closed` (old) / `opened` (new) itself, before or after its response: both orders
+ *   are handled idempotently; if it sent `closed(new)` before answering, the new path is left
+ *   unregistered (it goes to the workspace).
  *
  * Protocol (JSON text messages):
  * - client → hub: `{type:"hello", role:"editor"|"mcp"}`. A client that sends `request` before any
@@ -95,6 +98,8 @@ type Pending = {
   path: string;
   /** The second path a forwarded saveAs/newFromTemplate writes; claimed in `inflight` meanwhile. */
   target: string | undefined;
+  /** Set when the editor sent `closed(target)` meanwhile: success then must not register it. */
+  targetClosed: boolean;
   operation: Operation;
   client: WebSocket;
   clientId: RequestId;
@@ -264,6 +269,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     }
     if (!alive(ws)) return; // e.g. a repeated `opened` that waited while the socket went away
     if (!register(ws, path)) return conflict();
+    for (const req of pending.values()) if (req.editor === ws && req.target === path) req.targetClosed = false;
     send(ws, { type: "registered", path });
   }
 
@@ -276,7 +282,9 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     if (registry.get(path) === ws) registry.delete(path);
     state.paths.delete(path);
     for (const [hubId, req] of pending) {
-      if (req.editor !== ws || req.path !== path) continue;
+      if (req.editor !== ws) continue;
+      if (req.target === path) req.targetClosed = true;
+      if (req.path !== path) continue;
       // A saveAs moves the document away from `path`: the editor may close the old path first.
       if (req.operation.op === "save" && req.target !== undefined) continue;
       settle(hubId);
@@ -290,12 +298,16 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     if (pending.get(hubId)?.editor !== ws) return; // unknown or late: dropped
     const req = settle(hubId)!;
     if (msg.ok === true) {
-      // A successful saveAs: the editor's authority follows the document to its new path. The
-      // editor may also send `closed`/`opened` itself, before or after; both are idempotent.
-      if (req.operation.op === "save" && req.target !== undefined) {
-        if (registry.get(req.path) === ws) registry.delete(req.path);
-        clients.get(ws)?.paths.delete(req.path);
-        register(ws, req.target);
+      // A successful saveAs: the editor's authority follows the document to its new path. A
+      // successful newFromTemplate: the new document is the editor's too (the template stays
+      // registered). The editor may also send `closed`/`opened` itself, before or after; both are
+      // idempotent, and a `closed(target)` it sent meanwhile wins.
+      if (req.target !== undefined) {
+        if (req.operation.op === "save") {
+          if (registry.get(req.path) === ws) registry.delete(req.path);
+          clients.get(ws)?.paths.delete(req.path);
+        }
+        if (!req.targetClosed) register(ws, req.target);
       }
       respondOk(req.client, req.clientId, msg.result);
     } else if (isObject(msg.error) && typeof msg.error.code === "string") {
@@ -326,7 +338,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     }, editorTimeoutMs);
     // The target is claimed until the forward settles: nobody else may register or write it.
     if (target !== undefined) claim([target]);
-    pending.set(hubId, { editor, path, target, operation, client, clientId, timer });
+    pending.set(hubId, { editor, path, target, targetClosed: false, operation, client, clientId, timer });
     send(editor, { type: "request", id: hubId, operation });
   }
 
