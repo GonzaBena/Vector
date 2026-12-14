@@ -1,12 +1,13 @@
 import { afterEach, describe, it, expect } from "vitest";
 import * as nodeFs from "node:fs/promises";
-import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createDocument, createText, readVct, writeVct, type SceneNode } from "@vector/core";
+import { createDocument, createRect, createText, readVct, writeVct, type SceneNode } from "@vector/core";
 import { SystemFonts } from "../src/fonts/system";
-import { Workspace } from "../src/workspace";
+import { Workspace, type WorkspaceEvent } from "../src/workspace";
+import { canonicalPath } from "../src/paths";
 import type { FsFacade } from "../src/fs";
 import { VectorError } from "../src/protocol";
 
@@ -741,5 +742,213 @@ describe("concurrency", () => {
     await Promise.all([w.handle({ op: "open", path: p }), w.handle({ op: "createNode", path: p, node: { type: "rect" } })]);
     const r = await w.handle({ op: "summary", path: p });
     expect(r.summary.layers[0]!.children).toHaveLength(1);
+  });
+});
+
+describe("canonical paths", () => {
+  it("resolves symlinks, and a missing file through its directory", async () => {
+    const dir = await tmp();
+    const real = join(dir, "real");
+    await mkdir(real);
+    await symlink(real, join(dir, "link"));
+    const w = workspace();
+    await w.handle(createOp(join(real, "a.vct")));
+    await symlink(join(real, "a.vct"), join(dir, "a-link.vct"));
+    const base = await canonicalPath(real);
+    expect(await canonicalPath(join(dir, "a-link.vct"))).toBe(join(base, "a.vct"));
+    expect(await canonicalPath(join(dir, "link", "nope.vct"))).toBe(join(base, "nope.vct"));
+    expect(await canonicalPath("/nonexistent-dir-xyz/q.vct")).toBe("/nonexistent-dir-xyz/q.vct");
+  });
+
+  it("opening through a symlink and through the real path is one session", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "close", path: p });
+    await symlink(p, join(dir, "l.vct"));
+    await w.handle({ op: "open", path: join(dir, "l.vct") });
+    await w.handle({ op: "open", path: p });
+    expect(w.openPaths()).toHaveLength(1);
+  });
+});
+
+describe("state and commands", () => {
+  const rectCmd = (parentId: string, id = "r1") => ({
+    type: "createNode",
+    parentId,
+    node: { ...createRect({}, "cmyk"), id },
+  });
+
+  async function setup() {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    const st = await w.handle({ op: "state", path: p });
+    return { p, w, layer: st.document.layers[0]?.id ?? "" };
+  }
+
+  it("state reports version, dirty and undo flags", async () => {
+    const { p, w } = await setup();
+    // a new document has no layer yet: the first command creates it
+    const s0 = await w.handle({ op: "state", path: p });
+    expect(s0).toMatchObject({ path: p, version: 0, dirty: false, canUndo: false, canRedo: false });
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    const layer = (await w.handle({ op: "state", path: p })).document.layers[0]!.id;
+    const r = await w.handle({ op: "commands", path: p, label: "rect", commands: [rectCmd(layer)] });
+    expect(r.version).toBe(2);
+    expect(await w.handle({ op: "state", path: p })).toMatchObject({ version: 2, dirty: true, canUndo: true });
+  });
+
+  it("a fresh document is at version 1 after one commands call", async () => {
+    const { p, w } = await setup();
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    await w.handle({ op: "undo", path: p });
+    await w.handle({ op: "save", path: p });
+    const w2 = workspace();
+    await w2.handle({ op: "open", path: p });
+    expect(await w2.handle({ op: "state", path: p })).toMatchObject({ version: 0, dirty: false, canUndo: false });
+    const layer = (await w2.handle({ op: "state", path: p })).document.layers[0]!.id;
+    await w2.handle({ op: "commands", path: p, label: "r", commands: [rectCmd(layer)] });
+    expect(await w2.handle({ op: "state", path: p })).toMatchObject({ version: 1, dirty: true, canUndo: true });
+  });
+
+  it("several commands are one undo step", async () => {
+    const { p, w } = await setup();
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    const layer = (await w.handle({ op: "state", path: p })).document.layers[0]!.id;
+    const before = (await w.handle({ op: "state", path: p })).document;
+    await w.handle({
+      op: "commands",
+      path: p,
+      label: "two",
+      commands: [rectCmd(layer), { type: "updateNode", id: "r1", patch: { opacity: 0.5 } }],
+    });
+    const mid = await w.handle({ op: "state", path: p });
+    expect(mid.document).not.toEqual(before);
+    await w.handle({ op: "undo", path: p });
+    expect((await w.handle({ op: "state", path: p })).document).toEqual(before);
+  });
+
+  it("a malformed command is INVALID_COMMAND and changes nothing", async () => {
+    const { p, w } = await setup();
+    const s0 = await w.handle({ op: "state", path: p });
+    await rejects(
+      w.handle({ op: "commands", path: p, label: "x", commands: [{ type: "updateNode" }] }),
+      "INVALID_COMMAND",
+    );
+    const s1 = await w.handle({ op: "state", path: p });
+    expect(s1.version).toBe(s0.version);
+    expect(s1.canUndo).toBe(false);
+  });
+
+  it("rejects an empty or too long label", async () => {
+    const { p, w } = await setup();
+    const commands = [{ type: "deleteNode", id: "x" }];
+    await rejects(w.handle({ op: "commands", path: p, label: "", commands }), "INVALID_OPERATION");
+    await rejects(w.handle({ op: "commands", path: p, label: "x".repeat(81), commands }), "INVALID_OPERATION");
+  });
+
+  it("embeds the font of a text created by commands", async () => {
+    const { p, w } = await setup();
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    const layer = (await w.handle({ op: "state", path: p })).document.layers[0]!.id;
+    const text = { ...createText({}, "cmyk"), id: "t1" };
+    await w.handle({
+      op: "commands",
+      path: p,
+      label: "text",
+      commands: [{ type: "batch", commands: [{ type: "createNode", parentId: layer, node: text }] }],
+    });
+    const { document } = await w.handle({ op: "state", path: p });
+    expect(Object.values(document.assets).some((a) => a.kind === "font")).toBe(true);
+  });
+});
+
+describe("events", () => {
+  async function setup() {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    const events: WorkspaceEvent[] = [];
+    w.onEvent((e) => events.push(e));
+    await w.handle(createOp(p), { source: "editor" });
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    events.length = 0;
+    return { p, w, events };
+  }
+
+  it("commands emits changed with label, source and the new version", async () => {
+    const { p, w, events } = await setup();
+    const { document } = await w.handle({ op: "state", path: p });
+    await w.handle(
+      {
+        op: "commands",
+        path: p,
+        label: "borrar",
+        commands: [{ type: "deleteNode", id: document.layers[0]!.children[0]!.id }],
+      },
+      { source: "editor" },
+    );
+    const v = (await w.handle({ op: "state", path: p })).version;
+    expect(events).toEqual([
+      { type: "changed", path: p, version: v, dirty: true, op: "commands", label: "borrar", source: "editor" },
+    ]);
+  });
+
+  it("save emits changed with dirty false; saveAs moved; close closed; summary nothing", async () => {
+    const { p, w, events } = await setup();
+    await w.handle({ op: "summary", path: p });
+    await w.handle({ op: "state", path: p });
+    expect(events).toEqual([]);
+    await w.handle({ op: "save", path: p });
+    expect(events).toMatchObject([{ type: "changed", path: p, dirty: false, op: "save" }]);
+    events.length = 0;
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    events.length = 0;
+    const to = join(dirname(p), "b.vct");
+    await w.handle({ op: "save", path: p, saveAs: to });
+    expect(events.map((e) => e.type)).toEqual(["moved", "changed"]);
+    expect(events[0]).toEqual({ type: "moved", from: p, to });
+    events.length = 0;
+    await w.handle({ op: "close", path: to });
+    expect(events).toEqual([{ type: "closed", path: to }]);
+  });
+
+  it("openedBy returns the source of the open", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "close", path: p });
+    await w.handle({ op: "open", path: p }, { source: "editor" });
+    expect(w.openedBy(p)).toBe("editor");
+    await w.handle({ op: "close", path: p });
+    expect(w.openedBy(p)).toBeUndefined();
+  });
+
+  it("unsubscribing stops events", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    const events: WorkspaceEvent[] = [];
+    const off = w.onEvent((e) => events.push(e));
+    off();
+    await w.handle(createOp(p));
+    await w.handle({ op: "close", path: p });
+    expect(events).toEqual([]);
+  });
+});
+
+describe("close with discard", () => {
+  it("moves the autosave to .discarded so the next open does not offer recovery", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    expect(await exists(`${p}.autosave`)).toBe(true);
+    await w.handle({ op: "close", path: p, discard: true });
+    expect(await exists(`${p}.autosave`)).toBe(false);
+    expect(await exists(`${p}.autosave.discarded`)).toBe(true);
+    const r = await w.handle({ op: "open", path: p });
+    expect(r.recoveredAvailable).toBe(false);
   });
 });

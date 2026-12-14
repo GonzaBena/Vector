@@ -1,5 +1,6 @@
 import { createDocument, newFromTemplate, readVct, writeVct, type VctFile } from "@vector/core";
 import type { SystemFonts } from "./fonts/system";
+import { canonicalPath } from "./paths";
 import { isEexist, isEnoent, nodeFsFacade, type DiskStamp, removeIfExists, uniqueTmp, writeAtomic, writeExclusive, type FsFacade } from "./fs";
 import {
   parseOperation,
@@ -9,6 +10,7 @@ import {
   type FileOperation,
   type OpenResult,
   type Operation,
+  type OperationName,
   type OperationResult,
   type ResultOf,
   type SaveResult,
@@ -27,6 +29,21 @@ export type WorkspaceDeps = {
   /** Where autosave failures are reported. Defaults to stderr. */
   log?: (message: string) => void;
 };
+
+export type OperationSource = "mcp" | "editor";
+
+export type WorkspaceEvent =
+  | {
+      type: "changed";
+      path: string;
+      version: number;
+      dirty: boolean;
+      op: OperationName;
+      label?: string;
+      source?: OperationSource;
+    }
+  | { type: "moved"; from: string; to: string }
+  | { type: "closed"; path: string };
 
 type Of<K extends FileOperation["op"]> = Extract<FileOperation, { op: K }>;
 
@@ -59,21 +76,103 @@ export class Workspace {
   private readonly locks = new Map<string, Promise<void>>();
   /** Paths whose autosave failure was already logged. */
   private readonly warned = new Set<string>();
+  private arrivals: Promise<void> = Promise.resolve();
+  private readonly listeners = new Set<(e: WorkspaceEvent) => void>();
+  private readonly openers = new Map<string, OperationSource>();
 
   constructor(private readonly deps: WorkspaceDeps) {
     this.fs = deps.fs ?? nodeFsFacade;
   }
 
-  handle<O extends Operation>(op: O): Promise<ResultOf<O["op"]>>;
-  handle(input: unknown): Promise<OperationResult>;
-  async handle(input: unknown): Promise<OperationResult> {
+  handle<O extends Operation>(op: O, ctx?: { source?: OperationSource }): Promise<ResultOf<O["op"]>>;
+  handle(input: unknown, ctx?: { source?: OperationSource }): Promise<OperationResult>;
+  async handle(input: unknown, ctx: { source?: OperationSource } = {}): Promise<OperationResult> {
     try {
-      const op = parseOperation(input);
-      const keys = op.op === "save" && op.saveAs !== undefined ? [op.path, op.saveAs] : [op.path];
-      return await this.withLock(keys, () => this.run(op));
+      const parsed = parseOperation(input);
+      // Canonicalizing is async: operations pass through it one at a time so that they still
+      // claim their locks in arrival order.
+      const prev = this.arrivals;
+      let pass!: () => void;
+      this.arrivals = new Promise<void>((r) => (pass = r));
+      let pending: Promise<OperationResult>;
+      try {
+        await prev;
+        // Documents are keyed by real path, so a symlink and its target are one session.
+        const op = { ...parsed, path: await canonicalPath(parsed.path) } as Operation;
+        if (op.op === "newFromTemplate") op.templatePath = await canonicalPath(op.templatePath);
+        if (op.op === "save" && op.saveAs !== undefined) op.saveAs = await canonicalPath(op.saveAs);
+        const keys = op.op === "save" && op.saveAs !== undefined ? [op.path, op.saveAs] : [op.path];
+        pending = this.withLock(keys, () => this.runAndNotify(op, ctx.source));
+      } finally {
+        pass();
+      }
+      return await pending;
     } catch (e) {
       throw toVectorError(e);
     }
+  }
+
+  /** Calls `fn` for every event. Returns the function that unsubscribes it. */
+  onEvent(fn: (e: WorkspaceEvent) => void): () => void {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  }
+
+  /** The source of the operation that opened `path` (open/create/newFromTemplate), if it said. */
+  openedBy(path: string): OperationSource | undefined {
+    return this.openers.get(path);
+  }
+
+  private emit(e: WorkspaceEvent): void {
+    for (const fn of [...this.listeners]) {
+      try {
+        fn(e);
+      } catch {
+        // a faulty listener must not affect the operation
+      }
+    }
+  }
+
+  /** Runs `op` (inside its lock) and then emits what changed, once the autosave was written. */
+  private async runAndNotify(op: Operation, source: OperationSource | undefined): Promise<OperationResult> {
+    const pre = this.sessions.get(op.path);
+    const before = { version: pre?.session.version ?? 0, dirty: pre?.session.dirty ?? false };
+    let result: OperationResult | undefined;
+    let failure: { error: unknown } | undefined;
+    try {
+      result = await this.run(op);
+    } catch (error) {
+      failure = { error };
+    }
+    // After a saveAs the session lives on under `entry.path`.
+    const entry = pre ?? this.sessions.get(op.path);
+    if (op.op === "close") {
+      if (failure === undefined) this.emit({ type: "closed", path: op.path });
+    } else if (entry !== undefined && this.sessions.get(entry.path) === entry) {
+      if (pre === undefined && failure === undefined && source !== undefined) {
+        if (op.op === "open" || op.op === "create" || op.op === "newFromTemplate") this.openers.set(entry.path, source);
+      }
+      if (entry.path !== op.path) {
+        const opener = this.openers.get(op.path);
+        this.openers.delete(op.path);
+        if (opener !== undefined) this.openers.set(entry.path, opener);
+        this.emit({ type: "moved", from: op.path, to: entry.path });
+      }
+      const after = { version: entry.session.version, dirty: entry.session.dirty };
+      if (after.version !== before.version || after.dirty !== before.dirty) {
+        const label = op.op === "commands" ? op.label : undefined;
+        this.emit({
+          type: "changed",
+          path: entry.path,
+          ...after,
+          op: op.op,
+          ...(label !== undefined ? { label } : {}),
+          ...(source !== undefined ? { source } : {}),
+        });
+      }
+    }
+    if (failure !== undefined) throw failure.error;
+    return result!;
   }
 
   isOpen(path: string): boolean {
@@ -404,9 +503,11 @@ export class Workspace {
 
   // ---------- close ----------
 
-  private close(op: Of<"close">): CloseResult {
+  private async close(op: Of<"close">): Promise<CloseResult> {
     if (!this.sessions.delete(op.path)) throw new VectorError("NOT_OPEN", op.path);
     this.warned.delete(op.path);
+    this.openers.delete(op.path);
+    if (op.discard === true) await this.discardAutosave(op.path);
     return { path: op.path };
   }
 }

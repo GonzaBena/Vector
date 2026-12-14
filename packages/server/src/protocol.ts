@@ -9,6 +9,7 @@ import {
   type Box,
   type DocumentSummary,
   type SceneNode,
+  type VectorDocument,
 } from "@vector/core";
 
 export type VectorErrorCode =
@@ -142,10 +143,11 @@ export const FileOperationSchema = [
    * autosave then moves to `.discarded`).
    */
   op("save", { saveAs: vctPath.optional(), force: z.boolean().optional(), overwrite: z.boolean().optional() }),
-  op("close", {}),
+  /** `discard: true` moves `<path>.autosave` to `.discarded` after closing (the unsaved changes are dropped on purpose). */
+  op("close", { discard: z.boolean().optional() }),
 ] as const;
 
-export const ReadOperationSchema = [op("summary", {}), op("getNode", { id })] as const;
+export const ReadOperationSchema = [op("summary", {}), op("getNode", { id }), op("state", {})] as const;
 
 export const EditOperationSchema = [
   op("createNode", {
@@ -165,6 +167,8 @@ export const EditOperationSchema = [
   op("bindVariable", { id, property: z.enum(BindingPropertySchema.options), variable: z.string() }),
   op("undo", {}),
   op("redo", {}),
+  /** A list of core commands run as one batch (one undo step); fonts of the texts they create or patch are embedded. */
+  op("commands", { commands: z.array(z.unknown()).min(1), label: z.string().min(1).max(80) }),
   op("importImage", {
     imagePath: absolutePath,
     parentId: id.optional(),
@@ -264,6 +268,15 @@ export type GetNodeResult = { node: SceneNode; bounds: Box | null; resolved?: { 
 export type RenderPreviewResult = { png: string; width: number; height: number; dpi: number };
 /** `dpi` is reported for png exports. */
 export type ExportResult = { outPath: string; bytes: number; dpi?: number } & Warned;
+export type CommandsResult = EditResult & { version: number };
+export type StateResult = {
+  path: string;
+  document: VectorDocument;
+  version: number;
+  dirty: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+};
 export type OpenResult = { summary: DocumentSummary; recoveredAvailable: boolean };
 export type SaveResult = { path: string; bytes: number };
 export type CloseResult = { path: string };
@@ -276,6 +289,8 @@ export type OperationResultMap = {
   close: CloseResult;
   summary: SummaryResult;
   getNode: GetNodeResult;
+  state: StateResult;
+  commands: CommandsResult;
   createNode: EditResult;
   updateNode: EditResult;
   deleteNode: EditResult;

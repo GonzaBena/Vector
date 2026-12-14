@@ -16,6 +16,7 @@ import {
   ExportError,
   findNode,
   groupCommands,
+  validateCommand,
   History,
   newId,
   resolveDocument,
@@ -55,6 +56,8 @@ type Partial_ = Record<string, unknown>;
 const SESSION_OPS = new Set<string>([
   "summary",
   "getNode",
+  "state",
+  "commands",
   "createNode",
   "updateNode",
   "deleteNode",
@@ -106,6 +109,7 @@ export class DocumentSession {
   private readonly bytes: Map<string, Uint8Array>;
   private readonly preview: Uint8Array | undefined;
   private isDirty = false;
+  private ver = 0;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -129,6 +133,11 @@ export class DocumentSession {
 
   get dirty(): boolean {
     return this.isDirty;
+  }
+
+  /** 0 when opened; +1 for every change of the document (edit, undo, redo, embedFonts). */
+  get version(): number {
+    return this.ver;
   }
 
   /** The current document. A new object after every change (undo/redo included). */
@@ -168,6 +177,17 @@ export class DocumentSession {
         return { summary: this.summary() };
       case "getNode":
         return this.getNode(op);
+      case "state":
+        return {
+          path: op.path,
+          document: this.doc,
+          version: this.ver,
+          dirty: this.isDirty,
+          canUndo: this.history.canUndo(),
+          canRedo: this.history.canRedo(),
+        };
+      case "commands":
+        return this.commands(op);
       case "createNode":
         return this.createNode(op);
       case "updateNode":
@@ -188,11 +208,13 @@ export class DocumentSession {
         if (!this.history.canUndo()) throw new VectorError("NOTHING_TO_UNDO");
         this.history.undo();
         this.isDirty = true;
+        this.ver++;
         return { summary: this.summary() };
       case "redo":
         if (!this.history.canRedo()) throw new VectorError("NOTHING_TO_REDO");
         this.history.redo();
         this.isDirty = true;
+        this.ver++;
         return { summary: this.summary() };
       case "importImage":
         return this.importImage(op);
@@ -246,6 +268,7 @@ export class DocumentSession {
     this.history.execute({ type: "batch", label, commands: all });
     for (const [id, b] of newBytes) this.bytes.set(id, b);
     this.isDirty = true;
+    this.ver++;
     const out: EditResult = { summary: this.summary() };
     if (opts.ids) out.ids = opts.ids;
     return out;
@@ -340,6 +363,19 @@ export class DocumentSession {
       default:
         throw new VectorError("INVALID_OPERATION", `unknown node type ${String(type)}`);
     }
+  }
+
+  private async commands(op: Of<"commands">): Promise<ResultOf<"commands">> {
+    const commands = op.commands.map((c) => validateCommand(c));
+    const fontNodeIds = new Set<string>();
+    const collect = (c: Command): void => {
+      if (c.type === "createNode" && c.node.type === "text") fontNodeIds.add(c.node.id);
+      else if (c.type === "updateNode") fontNodeIds.add(c.id);
+      else if (c.type === "batch") c.commands.forEach(collect);
+    };
+    commands.forEach(collect);
+    const r = await this.edit(op.label, commands, { fontNodeIds: [...fontNodeIds] });
+    return { ...r, version: this.ver };
   }
 
   private createNode(op: Of<"createNode">): Promise<EditResult> {
@@ -485,6 +521,7 @@ export class DocumentSession {
     this.history.execute({ type: "batch", label: "embedFonts", commands });
     for (const [id, b] of assets) this.bytes.set(id, b);
     this.isDirty = true;
+    this.ver++;
   }
 
   private async export(op: Of<"export">): Promise<ResultOf<"export">> {
