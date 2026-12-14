@@ -2,6 +2,7 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 import {
   FontLibrary,
   renderToContext,
+  resolveDocument,
   summarizeDocument,
   type Color,
   type Render2DContext,
@@ -42,7 +43,8 @@ function collectImageAssets(nodes: readonly SceneNode[], out: Set<string>): void
   for (const n of nodes) {
     if (!n.visible) continue;
     if (n.type === "image") out.add(n.asset);
-    else if (n.type === "group") collectImageAssets(n.children, out);
+    // A clip group's first child is a mask: never drawn, so its asset is not needed.
+    else if (n.type === "group") collectImageAssets(n.clip ? n.children.slice(1) : n.children, out);
   }
 }
 
@@ -50,6 +52,7 @@ export async function renderPng(
   file: VctFile,
   opts: RenderPngOptions,
 ): Promise<{ png: Uint8Array; width: number; height: number; dpi: number }> {
+  if (!Number.isFinite(opts.dpi) || opts.dpi <= 0) throw new Error("INVALID_DPI");
   const doc = file.document;
 
   const fonts = new FontLibrary();
@@ -82,7 +85,8 @@ export async function renderPng(
   const height = Math.max(1, Math.round(region.height * scale));
 
   const used = new Set<string>();
-  for (const layer of doc.layers) if (layer.visible) collectImageAssets(layer.children, used);
+  // Resolved doc: asset bindings have already rewritten node.asset.
+  for (const layer of resolveDocument(doc, fonts).doc.layers) if (layer.visible) collectImageAssets(layer.children, used);
   const images = new Map<string, unknown>();
   for (const id of used) {
     const asset = doc.assets[id];

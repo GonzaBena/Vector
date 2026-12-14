@@ -88,6 +88,32 @@ describe("renderPng", () => {
     await expect(renderPng(f, { dpi: 50 })).rejects.toMatchObject({ code: "MISSING_ASSET" });
   });
 
+  it("variable-bound image decodes the bound asset, not the node's own", async () => {
+    const f = fileWith([createImage("A", { width: 40, height: 40, bindings: [{ property: "asset", variable: "foto" }] })]);
+    f.document.assets["A"] = { id: "A", kind: "image", mime: "image/png", path: "assets/a.png", name: "A", width: 4, height: 2 };
+    f.document.variables = [{ name: "foto", type: "image", value: "img" }];
+    const p = await pixels((await renderPng(f, { dpi: 254 })).png);
+    expect(p.at(100, 100)).toEqual([255, 0, 0, 255]);
+  });
+
+  it("hidden image with garbage bytes does not throw", async () => {
+    const f = fileWith([createImage("bad", { visible: false })]);
+    f.document.assets["bad"] = { id: "bad", kind: "image", mime: "image/png", path: "assets/bad.png", name: "bad", width: 1, height: 1 };
+    f.assets.set("bad", new Uint8Array([1, 2, 3]));
+    await expect(renderPng(f, { dpi: 50 })).resolves.toBeDefined();
+  });
+
+  it("clip mask child's asset is not decoded", async () => {
+    const f = fileWith([createGroup([createImage("bad"), createRect({ width: 5, height: 5 })], { clip: true })]);
+    f.document.assets["bad"] = { id: "bad", kind: "image", mime: "image/png", path: "assets/bad.png", name: "bad", width: 1, height: 1 };
+    f.assets.set("bad", new Uint8Array([1, 2, 3]));
+    await expect(renderPng(f, { dpi: 50 })).resolves.toBeDefined();
+  });
+
+  it.each([0, -1, NaN, Infinity])("rejects dpi %s with INVALID_DPI", async (dpi) => {
+    await expect(renderPng(fileWith([]), { dpi })).rejects.toThrow("INVALID_DPI");
+  });
+
   it("text draws dark pixels inside its box", async () => {
     const t = createText({
       content: "TETE",
