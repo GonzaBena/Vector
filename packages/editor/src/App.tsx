@@ -103,7 +103,7 @@ function Layout({ registry, store, view }: { registry: ActionRegistry | undefine
                 Variables<span className="tag">3b</span>
               </button>
             </div>
-            <PropertiesPanel />
+            <PropertiesPanel selection={selection} />
             <LayersPanel />
           </aside>
         )}

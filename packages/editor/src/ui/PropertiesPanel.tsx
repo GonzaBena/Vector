@@ -1,46 +1,338 @@
-/** Properties of the selection (sample content of the design until Task 10 connects it). */
-export function PropertiesPanel() {
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  colorModeCommands,
+  defaultStyle,
+  findNode,
+  isSelectable,
+  type Color,
+  type ColorMode,
+  type Command,
+  type RectNode,
+  type SceneNode,
+  type Stroke,
+  type VectorDocument,
+} from "@vector/core";
+import type { DocStore } from "../doc/doc-store";
+import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import { execEdit } from "../edit/run-edit";
+import type { Selection } from "../edit/selection";
+import { mmShort } from "../view/format";
+import { ColorField, common, type ColorUpdate } from "./ColorField";
+import { Field } from "./Field";
+import { formatMm, formatPercent, parseMm, parsePercent } from "./fields";
+
+type Props = { selection: Selection };
+
+/** What a node's properties become; null leaves it as it is. */
+type PatchFor = (node: SceneNode, doc: VectorDocument) => Record<string, unknown> | null;
+
+const FILLED = new Set<SceneNode["type"]>(["rect", "ellipse", "path", "text"]);
+const STROKED = new Set<SceneNode["type"]>(["rect", "ellipse", "line", "path", "text"]);
+
+const CAPS: [Stroke["cap"], string][] = [["butt", "Recto"], ["round", "Redondo"], ["square", "Cuadrado"]];
+const JOINS: [Stroke["join"], string][] = [["miter", "Inglete"], ["round", "Redonda"], ["bevel", "Bisel"]];
+
+const RADIUS_LABELS = ["Superior izquierda", "Superior derecha", "Inferior derecha", "Inferior izquierda"];
+
+const sameColor = (a: Color | null, b: Color | null) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * The commands that apply `patchFor` to the objects of `ids` still selectable in `doc` (one that
+ * was deleted, locked or hidden meanwhile is skipped).
+ */
+function commandsFor(doc: VectorDocument, ids: readonly string[], patchFor: PatchFor): Command[] {
+  const out: Command[] = [];
+  for (const id of ids) {
+    const node = isSelectable(doc, id) ? findNode(doc, id)?.node : undefined;
+    const patch = node && patchFor(node, doc);
+    if (patch) out.push({ type: "updateNode", id, patch });
+  }
+  return out;
+}
+
+/** Edits of the selected objects: each `apply` is one exec (one undo step) built at its turn. */
+function edits(store: DocStore, ids: readonly string[]) {
+  return {
+    apply(label: string, patchFor: PatchFor): Promise<void> {
+      return execEdit(store, (doc) => commandsFor(doc, ids, patchFor), label).then((sent) => {
+        // A preview that ends in nothing to send (back to the old value) must not stay on screen.
+        if (!sent && store.getSnapshot().preview !== null) store.setPreview(null);
+      });
+    },
+    preview(patchFor: PatchFor | null): void {
+      const doc = store.getSnapshot().document;
+      const commands = patchFor && doc ? commandsFor(doc, ids, patchFor) : [];
+      store.setPreview(commands.length > 0 ? commands : null);
+    },
+  };
+}
+type Edits = ReturnType<typeof edits>;
+
+/**
+ * Properties of the selection (corner radius, fill, stroke, opacity); with nothing selected, the
+ * document's (name, page size, color mode).
+ */
+export function PropertiesPanel({ selection }: Props) {
+  const store = useDocStore();
+  const { document: doc } = useDocSnapshot();
+  const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
+  if (doc === null) return <div className="props" />;
+  const nodes = ids.flatMap((id) => findNode(doc, id)?.node ?? []);
+  if (nodes.length === 0) return <DocumentProps doc={doc} store={store} />;
+  // Keyed by the selection: local state (the radius link, a slider drag) starts over with it.
+  return <SelectionProps key={ids.join(" ")} doc={doc} nodes={nodes} edit={edits(store, ids)} />;
+}
+
+function SelectionProps({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNode[]; edit: Edits }) {
+  const rects = nodes.every((n) => n.type === "rect") ? (nodes as RectNode[]) : [];
+  const filled = nodes.filter((n) => FILLED.has(n.type));
+  const stroked = nodes.filter((n) => STROKED.has(n.type));
   return (
     <div className="props">
-      <div className="prop-group">
-        <div className="prop-title">Radio de esquinas</div>
-        <div className="radii">
-          <input className="vin" aria-label="Superior izquierda" defaultValue="0" />
-          <input className="vin" aria-label="Superior derecha" defaultValue="0" />
-          <input className="vin" aria-label="Inferior derecha" defaultValue="0" />
-          <input className="vin" aria-label="Inferior izquierda" defaultValue="0" />
-          <button type="button" className="btn" aria-label="Vincular las cuatro">
-            ∞
-          </button>
+      {rects.length > 0 && <RadiusGroup rects={rects} edit={edit} />}
+      {filled.length > 0 && (
+        <div className="prop-group" role="group" aria-label="Relleno">
+          <div className="prop-title">Relleno</div>
+          <ColorField
+            mode={doc.colorMode}
+            colors={filled.map((n) => n.style.fill)}
+            noneLabel="Sin relleno"
+            onChange={(update) => void edit.apply("Relleno", fillPatch(update))}
+            onPreview={(update) => edit.preview(update && fillPatch(update))}
+          />
         </div>
+      )}
+      {stroked.length > 0 && <StrokeGroup mode={doc.colorMode} nodes={stroked} edit={edit} />}
+      <OpacityRow nodes={nodes} edit={edit} />
+    </div>
+  );
+}
+
+function fillPatch(update: ColorUpdate): PatchFor {
+  return (node) => {
+    if (!FILLED.has(node.type)) return null;
+    const next = update(node.style.fill);
+    return sameColor(next, node.style.fill) ? null : { style: { fill: next } };
+  };
+}
+
+/** A stroke edit: objects without a stroke get the default one first (unless `change` removes it). */
+function strokePatch(change: (s: Stroke) => Stroke | null): PatchFor {
+  return (node, doc) => {
+    if (!STROKED.has(node.type)) return null;
+    const cur = node.style.stroke;
+    const next = change(cur ?? defaultStyle("line", doc.colorMode).stroke!);
+    if (next === null) return cur === null ? null : { style: { stroke: null } };
+    return JSON.stringify(next) === JSON.stringify(cur) ? null : { style: { stroke: next } };
+  };
+}
+
+function RadiusGroup({ rects, edit }: { rects: RectNode[]; edit: Edits }) {
+  const [linked, setLinked] = useState(() => rects.every((r) => r.radius.every((v) => v === r.radius[0])));
+  const commit = (corner: number, text: string): boolean => {
+    const n = parseMm(text);
+    if (n === null) return false;
+    void edit.apply("Radio", (node) => {
+      if (node.type !== "rect") return null;
+      // Never more than half the short side (nor below 0).
+      const v = Math.max(0, Math.min(n, Math.min(node.width, node.height) / 2));
+      const next = node.radius.map((r, i) => (linked || i === corner ? v : r));
+      return next.every((r, i) => r === node.radius[i]) ? null : { radius: next };
+    });
+    return true;
+  };
+  return (
+    <div className="prop-group" role="group" aria-label="Radio de esquinas">
+      <div className="prop-title">Radio de esquinas</div>
+      <div className="radii">
+        {RADIUS_LABELS.map((label, i) => {
+          const v = common(rects.map((r) => r.radius[i]!));
+          return <Field key={label} label={label} value={v === undefined ? null : mmShort(v)} onCommit={(t) => commit(i, t)} />;
+        })}
+        <button type="button" className="btn" aria-label="Vincular las cuatro" title="Vincular las cuatro"
+          aria-pressed={linked} onClick={() => setLinked(!linked)}>
+          ∞
+        </button>
       </div>
-      <div className="prop-group">
-        <div className="prop-title">Relleno</div>
-        <div className="color-row">
-          <span className="chip" style={{ background: "#f2530f" }} />
-          <div className="cmyk">
-            <input className="vin" aria-label="C" defaultValue="C 0" />
-            <input className="vin" aria-label="M" defaultValue="M 80" />
-            <input className="vin" aria-label="Y" defaultValue="Y 95" />
-            <input className="vin" aria-label="K" defaultValue="K 0" />
+    </div>
+  );
+}
+
+function StrokeGroup({ mode, nodes, edit }: { mode: ColorMode; nodes: SceneNode[]; edit: Edits }) {
+  const strokes = nodes.map((n) => n.style.stroke);
+  const allNone = strokes.every((s) => s === null);
+  /** A stroke property shared by all; "" when none has a stroke; null when they differ. */
+  const shared = <T,>(get: (s: Stroke) => T): T | "" | null => {
+    if (allNone) return "";
+    if (strokes.some((s) => s === null)) return null;
+    return common(strokes.map((s) => get(s!))) ?? null;
+  };
+  const width = shared((s) => s.width);
+  const select = (label: string, options: [string, string][], value: string | null, key: "cap" | "join") => (
+    <select
+      className="vin"
+      aria-label={label}
+      value={value ?? ""}
+      onChange={(e) => {
+        const v = e.target.value;
+        if (v !== "") void edit.apply("Trazo", strokePatch((s) => ({ ...s, [key]: v })));
+      }}
+    >
+      {(value === null || value === "") && (
+        <option value="" disabled>
+          {value === null ? "mixto" : "—"}
+        </option>
+      )}
+      {options.map(([v, text]) => (
+        <option key={v} value={v}>
+          {text}
+        </option>
+      ))}
+    </select>
+  );
+  return (
+    <div className="prop-group" role="group" aria-label="Trazo">
+      <div className="prop-title">Trazo</div>
+      <ColorField
+        mode={mode}
+        colors={strokes.map((s) => s?.color ?? null)}
+        noneLabel="Sin trazo"
+        onChange={(update) => void edit.apply("Trazo", colorStroke(update))}
+        onPreview={(update) => edit.preview(update && colorStroke(update))}
+      />
+      <div className="stroke-row">
+        <Field
+          label="Grosor"
+          value={width === "" || width === null ? width : formatMm(width)}
+          onCommit={(text) => {
+            const n = parseMm(text);
+            if (n === null) return false;
+            void edit.apply("Trazo", strokePatch((s) => ({ ...s, width: Math.max(0, n) })));
+            return true;
+          }}
+        />
+        {select("Extremo", CAPS, shared((s) => s.cap), "cap")}
+        {select("Unión", JOINS, shared((s) => s.join), "join")}
+      </div>
+    </div>
+  );
+}
+
+function colorStroke(update: ColorUpdate): PatchFor {
+  return (node, doc) => {
+    const had = node.style.stroke?.color ?? null;
+    const color = update(had);
+    if (color === null) return strokePatch(() => null)(node, doc);
+    return strokePatch((s) => ({ ...s, color }))(node, doc);
+  };
+}
+
+function OpacityRow({ nodes, edit }: { nodes: SceneNode[]; edit: Edits }) {
+  const shared = common(nodes.map((n) => n.opacity));
+  /** The slider's value while it is dragged (percent). */
+  const [drag, setDrag] = useState<number | null>(null);
+  const slider = useRef<HTMLInputElement>(null);
+  const set = (percent: number): PatchFor => (node) =>
+    Math.abs(node.opacity - percent / 100) < 1e-9 ? null : { opacity: percent / 100 };
+
+  // Released (pointer up, or a key step): one exec. React's onChange fires on every move.
+  const release = useRef<() => void>(() => {});
+  release.current = () => {
+    const percent = Number(slider.current!.value);
+    // Keep showing the dragged value until the document has it.
+    void edit.apply("Opacidad", set(percent)).then(() => setDrag(null));
+  };
+  useEffect(() => {
+    const el = slider.current!;
+    const fn = () => release.current();
+    el.addEventListener("change", fn);
+    return () => el.removeEventListener("change", fn);
+  }, []);
+
+  const percent = drag ?? Math.round((shared ?? nodes[0]!.opacity) * 100);
+  return (
+    <div className="opacity">
+      Opacidad
+      <input
+        ref={slider}
+        type="range"
+        min={0}
+        max={100}
+        aria-label="Deslizador de opacidad"
+        value={percent}
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          setDrag(v);
+          edit.preview(set(v));
+        }}
+      />
+      <Field
+        label="Opacidad"
+        style={{ width: 56 }}
+        value={drag !== null ? formatPercent(drag) : shared === undefined ? null : formatPercent(shared * 100)}
+        onCommit={(text) => {
+          const n = parsePercent(text);
+          if (n === null) return false;
+          void edit.apply("Opacidad", set(n));
+          return true;
+        }}
+      />
+    </div>
+  );
+}
+
+function DocumentProps({ doc, store }: { doc: VectorDocument; store: DocStore }) {
+  const [asking, setAsking] = useState<ColorMode | null>(null);
+  const convert = (mode: ColorMode) => {
+    setAsking(null);
+    void execEdit(store, (d) => (d.colorMode === mode ? [] : [colorModeCommands(d, mode)]), "Modo de color");
+  };
+  const modeButton = (mode: ColorMode, label: string) => (
+    <button
+      type="button"
+      className={doc.colorMode === mode ? "btn pri" : "btn"}
+      aria-pressed={doc.colorMode === mode}
+      onClick={() => setAsking(doc.colorMode === mode ? null : mode)}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="props">
+      <div className="prop-group" role="group" aria-label="Documento">
+        <div className="prop-title">Documento</div>
+        <div className="prop-row">
+          <span>Nombre</span>
+          <span className="prop-value">{doc.name}</span>
+        </div>
+        <div className="prop-row">
+          <span>Página</span>
+          <span className="prop-value">{`${mmShort(doc.page.width)} × ${mmShort(doc.page.height)} mm`}</span>
+        </div>
+        <div className="prop-row">
+          <span>Modo de color</span>
+          <div className="mode-buttons">
+            {modeButton("rgb", "RGB")}
+            {modeButton("cmyk", "CMYK")}
           </div>
         </div>
+        {asking !== null && (
+          <div role="alertdialog" aria-label="Cambiar el modo de color" className="confirm">
+            <p>
+              Los colores se convierten a {asking === "cmyk" ? "CMYK" : "RGB"} de forma aproximada. Podés deshacer el
+              cambio con Ctrl+Z.
+            </p>
+            <div className="confirm-actions">
+              <button type="button" className="btn" onClick={() => setAsking(null)}>
+                Cancelar
+              </button>
+              <button type="button" className="btn pri" onClick={() => convert(asking)}>
+                Convertir
+              </button>
+            </div>
+          </div>
+        )}
       </div>
-      <div className="prop-group">
-        <div className="prop-title">Trazo</div>
-        <div className="color-row">
-          <span
-            className="chip"
-            style={{ background: "linear-gradient(135deg,#1a1b1f 46%,#e05555 48%,#e05555 52%,#1a1b1f 54%)" }}
-          />
-          <input className="vin" aria-label="Grosor" defaultValue="0,25 mm" style={{ width: 80 }} />
-          <input className="vin" aria-label="Extremo" defaultValue="Recto" style={{ width: 70 }} />
-          <input className="vin" aria-label="Unión" defaultValue="Inglete" style={{ flex: 1 }} />
-        </div>
-      </div>
-      <label className="opacity">
-        Opacidad <input type="range" defaultValue={100} /> <span>100%</span>
-      </label>
     </div>
   );
 }

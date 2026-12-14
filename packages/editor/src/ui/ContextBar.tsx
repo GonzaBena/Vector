@@ -1,10 +1,23 @@
 import { useSyncExternalStore } from "react";
-import { applyToPoint, findNode, selectionBox, type SceneNode } from "@vector/core";
-import { useDocSnapshot } from "../doc/store-context";
+import {
+  applyToPoint,
+  findNode,
+  isSelectable,
+  moveCommands,
+  resizeCommands,
+  rotateCommands,
+  selectionBox,
+  type Command,
+  type SceneNode,
+  type VectorDocument,
+} from "@vector/core";
+import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { MeasureText } from "../tools/types";
-import { degrees, mm2 } from "../view/format";
 import { frameSize } from "../view/handles";
+import { Field } from "./Field";
+import { formatDeg, formatMm, parseDeg, parseMm } from "./fields";
 
 type Props = { selection: Selection; measure: { current: MeasureText } };
 
@@ -24,36 +37,83 @@ function what(node: SceneNode): string {
   return node.name ? `${kind} «${node.name}»` : kind;
 }
 
+type Sel = NonNullable<ReturnType<typeof selectionBox>>;
+type Geometry = { label: string; width: number; parse(text: string): number | null; show(n: number): string;
+  get(sel: Sel): number; edit(doc: VectorDocument, ids: string[], sel: Sel, n: number, measure: MeasureText): Command[];
+  exec: string };
+
+const EPS = 1e-9;
+const origin = (sel: Sel) => applyToPoint(sel.matrix, { x: sel.box.x, y: sel.box.y });
+/** The page point of the box' local point (fx, fy) given as fractions of its size. */
+const at = (sel: Sel, fx: number, fy: number) =>
+  applyToPoint(sel.matrix, { x: sel.box.x + fx * sel.box.width, y: sel.box.y + fy * sel.box.height });
+
+/**
+ * A new width or height: the se corner moves along the box' own axis, the nw corner stays put. A
+ * negative size becomes 0.
+ */
+function resize(axis: "x" | "y") {
+  return (doc: VectorDocument, ids: string[], sel: Sel, n: number, measure: MeasureText): Command[] => {
+    const size = Math.max(0, n);
+    const m = sel.matrix;
+    const scale = axis === "x" ? Math.hypot(m[0], m[1]) : Math.hypot(m[2], m[3]);
+    const cur = axis === "x" ? sel.box.width : sel.box.height;
+    if (scale === 0 || Math.abs(cur * scale - size) < EPS) return [];
+    const local = { x: sel.box.x + sel.box.width, y: sel.box.y + sel.box.height };
+    const to = { ...local, [axis]: sel.box[axis] + size / scale };
+    return resizeCommands(doc, ids, "se", applyToPoint(m, local), applyToPoint(m, to), { measureText: measure });
+  };
+}
+
+const GEOMETRY: Geometry[] = [
+  { label: "X", width: 70, parse: parseMm, show: formatMm, exec: "Mover", get: (s) => origin(s).x,
+    edit: (doc, ids, sel, n) => (Math.abs(n - origin(sel).x) < EPS ? [] : moveCommands(doc, ids, n - origin(sel).x, 0)) },
+  { label: "Y", width: 70, parse: parseMm, show: formatMm, exec: "Mover", get: (s) => origin(s).y,
+    edit: (doc, ids, sel, n) => (Math.abs(n - origin(sel).y) < EPS ? [] : moveCommands(doc, ids, 0, n - origin(sel).y)) },
+  { label: "An", width: 70, parse: parseMm, show: formatMm, exec: "Escalar", get: (s) => frameSize(s).width, edit: resize("x") },
+  { label: "Al", width: 70, parse: parseMm, show: formatMm, exec: "Escalar", get: (s) => frameSize(s).height, edit: resize("y") },
+  { label: "Rot", width: 54, parse: parseDeg, show: formatDeg, exec: "Rotar", get: (s) => s.rotation,
+    edit: (doc, ids, sel, n) => (Math.abs(n - sel.rotation) < EPS ? [] : rotateCommands(doc, ids, at(sel, 0.5, 0.5), n - sel.rotation)) },
+];
+
 /**
  * The selection's kind and name and its geometry (X, Y, An, Al, Rot from `selectionBox`); with
- * several objects, how many and their common box. Read-only (Task 10 makes it editable).
+ * several objects, how many and their common box. Each field commits one exec (Mover, Escalar,
+ * Rotar) built from the document current at its turn.
  */
 export function ContextBar({ selection, measure }: Props) {
+  const store = useDocStore();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   const sel = doc !== null && ids.length > 0 ? selectionBox(doc, [...ids], measure.current) : null;
   const only = doc !== null && ids.length === 1 ? findNode(doc, ids[0]!)?.node : undefined;
 
-  let fields: [string, string, number][] = [];
-  if (sel) {
-    const origin = applyToPoint(sel.matrix, { x: sel.box.x, y: sel.box.y });
-    const size = frameSize(sel);
-    fields = [
-      ["X", `${mm2(origin.x)} mm`, 70],
-      ["Y", `${mm2(origin.y)} mm`, 70],
-      ["An", `${mm2(size.width)} mm`, 70],
-      ["Al", `${mm2(size.height)} mm`, 70],
-      ["Rot", degrees(sel.rotation), 54],
-    ];
-  }
+  const commit = (g: Geometry, text: string): boolean => {
+    const n = g.parse(text);
+    if (n === null) return false;
+    const chosen = [...ids];
+    void execEdit(
+      store,
+      (d) => {
+        const live = chosen.filter((id) => isSelectable(d, id));
+        const now = live.length > 0 ? selectionBox(d, live, measure.current) : null;
+        return now ? g.edit(d, live, now, n, measure.current) : [];
+      },
+      g.exec,
+    );
+    return true;
+  };
+
   return (
     <div className="contextbar">
       {sel && <span className="what">{only ? what(only) : `${ids.length} objetos`}</span>}
-      {fields.map(([label, value, width]) => (
-        <label key={label}>
-          {label} <input className="vin" style={{ width }} value={value} readOnly />
-        </label>
-      ))}
+      {sel &&
+        GEOMETRY.map((g) => (
+          <label key={g.label}>
+            {g.label}{" "}
+            <Field label={g.label} style={{ width: g.width }} value={g.show(g.get(sel))} onCommit={(t) => commit(g, t)} />
+          </label>
+        ))}
       <span style={{ flex: 1 }} />
       <span>Ajustar a: objetos · página</span>
     </div>

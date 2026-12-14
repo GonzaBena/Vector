@@ -606,9 +606,90 @@ a:hover {
   flex: 1;
   accent-color: var(--accent);
 }
-.opacity span {
+.opacity .vin {
+  flex: none;
   font-weight: 400;
+}
+.vin[aria-invalid="true"] {
+  border-color: var(--offline);
+}
+.vin::placeholder {
+  color: var(--text-dim);
+  font-style: italic;
+}
+select.vin {
+  padding: 0 4px;
+}
+.radii .btn[aria-pressed="true"],
+.none-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--active);
+}
+.none-btn {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  justify-content: center;
+}
+.picker {
+  width: 32px;
+  height: 26px;
+  flex: none;
+  padding: 0 2px;
+  border: 1px solid var(--field-border);
+  border-radius: 4px;
+  background: var(--field-bg);
+}
+.stroke-row {
+  display: grid;
+  grid-template-columns: 80px 1fr 1fr;
+  gap: 6px;
+}
+.prop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-2);
+}
+.prop-value {
   color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mode-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, 64px);
+  gap: 6px;
+}
+.mode-buttons .btn {
+  justify-content: center;
+  height: 26px;
+}
+.btn.pri {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--btn-border);
+  border-radius: 6px;
+  background: var(--menu-bg);
+  color: var(--text-soft);
+}
+.confirm p {
+  margin: 0;
+  line-height: 1.4;
+}
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .layers-head {

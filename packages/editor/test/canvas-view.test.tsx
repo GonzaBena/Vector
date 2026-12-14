@@ -243,7 +243,7 @@ describe("canvas", () => {
     key({ key: "a", code: "KeyA", ctrlKey: true });
     expect(bar().querySelector(".what")!.textContent).toBe("2 objetos");
     expect(values()).toEqual(["0,00 mm", "0,00 mm", "140,00 mm", "160,00 mm", "0°"]);
-    for (const i of bar().querySelectorAll("input")) expect(i.readOnly).toBe(true);
+    for (const i of bar().querySelectorAll("input")) expect(i.readOnly).toBe(false);
 
     // The other rect goes away (an MCP edit, say): the selection keeps only the panel.
     hub.document = { ...hub.document, layers: [{ ...hub.document.layers[0]!, children: [rect] }] };
