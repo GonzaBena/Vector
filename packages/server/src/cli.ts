@@ -34,6 +34,14 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   return args;
 }
 
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).trim();
+
+/** One clean line on stderr, exit 1. */
+function fail(detail: string): never {
+  process.stderr.write(`no se pudo iniciar el servidor: ${detail.replace(/\s*\n\s*/g, " ")}\n`);
+  process.exit(1);
+}
+
 export async function main(argv: string[]): Promise<void> {
   let args: ServeArgs;
   try {
@@ -43,7 +51,12 @@ export async function main(argv: string[]): Promise<void> {
     process.exit(2);
   }
 
-  const systemFonts = await SystemFonts.load();
+  let systemFonts: SystemFonts;
+  try {
+    systemFonts = await SystemFonts.load();
+  } catch (e) {
+    fail(`no se pudieron leer las fuentes del sistema (fc-list): ${message(e)}`);
+  }
   const workspace = new Workspace({ systemFonts });
   let server: Awaited<ReturnType<typeof startServer>>;
   try {
@@ -55,10 +68,9 @@ export async function main(argv: string[]): Promise<void> {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EADDRINUSE") {
       process.stderr.write(`el puerto ${args.port} ya está en uso; ¿ya hay un \`vector serve\` corriendo?\n`);
-    } else {
-      process.stderr.write(`no se pudo iniciar el servidor: ${e instanceof Error ? e.message : String(e)}\n`);
+      process.exit(1);
     }
-    process.exit(1);
+    fail(message(e));
   }
 
   process.stdout.write(`Vector en ${server.url}\n`);
@@ -84,5 +96,6 @@ export async function main(argv: string[]): Promise<void> {
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  void main(process.argv.slice(2));
+  // Anything main did not catch still ends as one clean line, never an unhandled rejection.
+  main(process.argv.slice(2)).catch((e: unknown) => fail(message(e)));
 }

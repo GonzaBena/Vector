@@ -847,4 +847,29 @@ describe("cli", () => {
     },
     60_000,
   );
+
+  it(
+    "a startup failure (fc-list fails) prints a clean Spanish message and exits 1",
+    async () => {
+      const bin = await tmp();
+      const fake = join(bin, "fc-list");
+      await writeFile(fake, "#!/bin/sh\necho 'fontconfig roto' >&2\nexit 3\n", { mode: 0o755 });
+      const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+      const child = spawn(process.execPath, ["--import", "tsx", cli, "serve", "--port", "0"], {
+        cwd: repoRoot,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+      });
+      cleanups.push(() => void child.kill("SIGKILL"));
+      let err = "";
+      child.stderr.on("data", (d) => (err += String(d)));
+      const code = await new Promise<number | null>((r) => child.on("exit", (c) => r(c)));
+      expect(code).toBe(1);
+      expect(err).toMatch(/^no se pudo iniciar el servidor: /);
+      expect(err).toContain("fuentes");
+      expect(err).not.toMatch(/Unhandled|    at /);
+      expect(err.trim().split("\n")).toHaveLength(1);
+    },
+    30_000,
+  );
 });
