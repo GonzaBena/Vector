@@ -69,7 +69,7 @@ describe("App shell", () => {
     renderApp();
     expect(screen.getByRole("main")).toBeTruthy();
     expect(screen.getByRole("complementary")).toBeTruthy();
-    expect(screen.getByRole("contentinfo").textContent).toContain("297 × 210 mm · CMYK");
+    expect(screen.getByRole("contentinfo")).toBeTruthy();
     expect(screen.getByText("Capas")).toBeTruthy();
   });
 

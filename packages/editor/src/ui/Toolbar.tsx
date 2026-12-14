@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
-
-export type ToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "hand" | "zoom";
+import type { ToolId } from "../tools/types";
 
 type Tool = { id: ToolId; label: string; letter: string; icon: ReactNode; plan3b?: boolean };
 

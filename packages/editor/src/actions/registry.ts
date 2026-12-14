@@ -8,23 +8,27 @@
  */
 
 import type { DocSnapshot, DocStore } from "../doc/doc-store";
+import type { ViewSnapshot, ViewState } from "../view/view-state";
 
 export type ActionMenu = "archivo" | "editar" | "ver" | "objeto" | "configuracion" | "ayuda";
 
-/** What `enabled`/`checked` look at. Later tasks add fields (selection, view…). */
+/** What `enabled`/`checked` look at. Later tasks add fields (selection…). */
 export interface EditorState {
   doc: DocSnapshot;
+  view: ViewSnapshot;
 }
 
-/** What `run` gets. Later tasks add fields (dialogs, viewport…). */
+/** What `run` gets. Later tasks add fields (dialogs…). */
 export interface ActionContext {
   store: DocStore;
+  view: ViewState;
 }
 
 export type Action = {
   id: string;
   label: string;
-  menu: ActionMenu;
+  /** Without a menu the action is only a shortcut (the tools' letters). */
+  menu?: ActionMenu;
   shortcut?: string;
   /** Planned for 3b: listed disabled with the "3b" tag. */
   plan3b?: boolean;
@@ -87,7 +91,8 @@ function parseShortcut(text: string): Combo[] {
   });
 }
 
-function inTextField(target: EventTarget | null): boolean {
+/** Whether `target` takes typed text (single-letter shortcuts and Space stay with it). */
+export function inTextField(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
   if (!(target instanceof HTMLInputElement)) return false;
@@ -117,6 +122,10 @@ export class ActionRegistry {
     const i = this.actions.findIndex((x) => x.id === a.id);
     if (i >= 0) this.actions[i] = a;
     else this.actions.push(a);
+  }
+
+  get(id: string): Action | undefined {
+    return this.actions.find((a) => a.id === id);
   }
 
   list(menu: ActionMenu): Action[] {

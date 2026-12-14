@@ -1,0 +1,340 @@
+import { useEffect, useRef, useState } from "react";
+import { interpolate, layoutText, type Box, type TextNode } from "@vector/core";
+import { inTextField } from "../actions/registry";
+import { AssetCache } from "../doc/assets";
+import type { DocStore } from "../doc/doc-store";
+import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import type { Selection } from "../edit/selection";
+import { handTool } from "../tools/hand";
+import type { CanvasToolId, Overlay, Tool, ToolContext, ToolPointer } from "../tools/types";
+import { zoomTool } from "../tools/zoom";
+import { drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
+import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
+
+type Props = { selection: Selection };
+
+/** The canvas area's content: the document with its rulers, or the empty state. */
+export function CanvasView({ selection }: Props) {
+  const { path, document } = useDocSnapshot();
+  if (path === null || document === null) {
+    return <div className="canvas-empty">Abrí o creá un documento desde Archivo</div>;
+  }
+  // A new document gets a new surface: fresh assets, fitted page.
+  return <Surface key={path} path={path} selection={selection} />;
+}
+
+/** Sets a canvas' backing store to `w`×`h` CSS px at `dpr` (only when it changed: it clears it). */
+function sizeCanvas(c: HTMLCanvasElement, w: number, h: number, dpr: number): void {
+  const pw = Math.max(1, Math.round(w * dpr));
+  const ph = Math.max(1, Math.round(h * dpr));
+  if (c.width !== pw) c.width = pw;
+  if (c.height !== ph) c.height = ph;
+}
+
+/** Wheel delta in px (lines and pages converted). */
+function wheelPx(e: WheelEvent, page: number): [number, number] {
+  const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? page : 1;
+  return [e.deltaX * k, e.deltaY * k];
+}
+
+function Surface({ path, selection }: { path: string; selection: Selection }) {
+  const store = useDocStore();
+  const view = useView();
+  const { rulers, tool } = useViewSnapshot();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<HTMLCanvasElement>(null);
+  const topRef = useRef<HTMLCanvasElement>(null);
+  const leftRef = useRef<HTMLCanvasElement>(null);
+  const invalidateRef = useRef<(scene: boolean) => void>(() => {});
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    const host = hostRef.current!;
+    const scene = sceneRef.current!;
+    return mountSurface({ path, store, view, selection, host, scene, topRef, leftRef, invalidateRef, setProblem });
+  }, [path, store, view, selection]);
+
+  // Hiding or showing the rulers moves the canvas by their size: keep the page where it was.
+  const shownRulers = useRef(rulers);
+  useEffect(() => {
+    if (shownRulers.current === rulers) return;
+    shownRulers.current = rulers;
+    const d = rulers ? -RULER_SIZE : RULER_SIZE;
+    view.viewport.panBy(d, d);
+  }, [rulers, view]);
+
+  useEffect(() => {
+    invalidateRef.current(true);
+  }, [rulers, tool]);
+
+  return (
+    <>
+      {rulers && (
+        <>
+          <div className="ruler ruler-corner" aria-hidden="true" />
+          <div className="ruler ruler-top" aria-hidden="true">
+            <canvas ref={topRef} />
+          </div>
+          <div className="ruler ruler-left" aria-hidden="true">
+            <canvas ref={leftRef} />
+          </div>
+        </>
+      )}
+      <div ref={hostRef} className={rulers ? "canvas-host" : "canvas-host no-rulers"}>
+        <canvas ref={sceneRef} aria-label="Lienzo" role="img" />
+      </div>
+      {problem !== null && (
+        <div className="canvas-problem" role="status">
+          No se puede dibujar el documento: {problem}
+        </div>
+      )}
+    </>
+  );
+}
+
+type Mount = {
+  path: string;
+  store: DocStore;
+  view: ViewState;
+  selection: Selection;
+  host: HTMLDivElement;
+  scene: HTMLCanvasElement;
+  topRef: { current: HTMLCanvasElement | null };
+  leftRef: { current: HTMLCanvasElement | null };
+  invalidateRef: { current: (scene: boolean) => void };
+  setProblem(p: string | null): void;
+};
+
+/**
+ * Wires the canvas: assets, redraws (one per animation frame, only when something changed), size,
+ * pointer, wheel and keys. Returns the teardown.
+ */
+function mountSurface(m: Mount): () => void {
+  const { store, view, scene, host } = m;
+  const vp = view.viewport;
+  const cache = new AssetCache(m.path);
+  const offs: (() => void)[] = [];
+  let frame = 0;
+  let sceneDirty = true;
+  let rulersDirty = true;
+  let overlay: Overlay | null = null;
+  let fitted = false;
+  let syncedZoom = vp.zoom;
+  let problem: string | null = null;
+
+  const draw = () => {
+    frame = 0;
+    const doc = store.displayDocument;
+    if (doc === null || vp.width <= 0 || vp.height <= 0) return;
+    const dpr = window.devicePixelRatio || 1;
+    if (sceneDirty) {
+      sceneDirty = false;
+      sizeCanvas(scene, vp.width, vp.height, dpr);
+      const g = scene.getContext("2d");
+      if (g) {
+        const err = drawScene(g, doc, vp, cache, dpr);
+        if (overlay) drawOverlay(g, overlay, vp, dpr);
+        // While fonts/images are arriving a failure is expected; say it only once they are in.
+        const next = err && !cache.loading ? err.message : null;
+        if (next !== problem) m.setProblem((problem = next));
+      }
+    }
+    if (rulersDirty) {
+      rulersDirty = false;
+      const cursor = view.getSnapshot().cursor;
+      const top = m.topRef.current;
+      const left = m.leftRef.current;
+      const gt = top && (sizeCanvas(top, vp.width, RULER_SIZE, dpr), top.getContext("2d"));
+      if (gt) drawRulers(gt, vp, "horizontal", cursor, dpr);
+      const gl = left && (sizeCanvas(left, RULER_SIZE, vp.height, dpr), left.getContext("2d"));
+      if (gl) drawRulers(gl, vp, "vertical", cursor, dpr);
+    }
+  };
+
+  const invalidate = (sceneToo: boolean) => {
+    if (sceneToo) sceneDirty = true;
+    rulersDirty = true;
+    frame ||= requestAnimationFrame(draw);
+  };
+  m.invalidateRef.current = invalidate;
+
+  const sync = () => {
+    const doc = store.displayDocument;
+    if (doc) void cache.sync(doc, vp.zoom);
+  };
+  sync();
+
+  const fitOnce = () => {
+    const doc = store.displayDocument;
+    if (fitted || doc === null || vp.width <= 0 || vp.height <= 0) return;
+    fitted = true;
+    vp.fit(doc.page);
+  };
+
+  offs.push(
+    store.subscribe(() => {
+      sync();
+      fitOnce();
+      invalidate(true);
+    }),
+    cache.onChange(() => invalidate(true)),
+    vp.onChange(() => {
+      if (vp.zoom !== syncedZoom) {
+        syncedZoom = vp.zoom;
+        sync();
+      }
+      invalidate(true);
+    }),
+  );
+
+  const ro = new ResizeObserver(() => {
+    const r = host.getBoundingClientRect();
+    if (r.width !== vp.width || r.height !== vp.height) vp.setSize(r.width, r.height);
+    fitOnce();
+  });
+  ro.observe(host);
+  offs.push(() => ro.disconnect());
+
+  // ---------- tools ----------
+
+  const hand = handTool();
+  const tools: Partial<Record<CanvasToolId, Tool>> = { hand, zoom: zoomTool() };
+  let gesture: Tool | null = null;
+  let spaceHeld = false;
+
+  const measureText = (n: TextNode): Box => {
+    const frameBox = { x: 0, y: 0, width: n.width, height: n.height };
+    const doc = store.displayDocument;
+    if (doc === null) return frameBox;
+    try {
+      return layoutText(n, interpolate(n.content, doc.variables).text, cache.fonts).bounds;
+    } catch {
+      return frameBox;
+    }
+  };
+  const ctx: ToolContext = {
+    store,
+    viewport: vp,
+    selection: m.selection,
+    setOverlay: (o) => {
+      overlay = o;
+      invalidate(true);
+    },
+    measureText,
+  };
+
+  const activeTool = (): Tool | null => {
+    if (spaceHeld) return hand;
+    return tools[view.getSnapshot().tool as CanvasToolId] ?? null;
+  };
+  const updateCursor = () => {
+    scene.style.cursor = (gesture ?? activeTool())?.cursor ?? "default";
+  };
+  updateCursor();
+  offs.push(view.subscribe(updateCursor));
+
+  const pointer = (e: PointerEvent): ToolPointer => {
+    const r = scene.getBoundingClientRect();
+    const screen = { x: e.clientX - r.left, y: e.clientY - r.top };
+    return { screen, page: vp.toPage(screen), shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, button: e.button };
+  };
+
+  const onDown = (e: PointerEvent) => {
+    if (gesture !== null || (e.button !== 0 && e.button !== 1)) return;
+    const tool = e.button === 1 ? hand : activeTool();
+    if (tool === null) return;
+    e.preventDefault();
+    if (typeof scene.setPointerCapture === "function") scene.setPointerCapture(e.pointerId);
+    gesture = tool;
+    tool.onPointerDown(pointer(e), ctx);
+    updateCursor();
+  };
+  const onMove = (e: PointerEvent) => {
+    const p = pointer(e);
+    view.setCursor(p.page);
+    invalidate(false);
+    gesture?.onPointerMove(p, ctx);
+  };
+  const onUp = (e: PointerEvent) => {
+    const tool = gesture;
+    if (tool === null) return;
+    gesture = null;
+    tool.onPointerUp(pointer(e), ctx);
+    updateCursor();
+  };
+  const onLeave = () => {
+    view.setCursor(null);
+    invalidate(false);
+  };
+  scene.addEventListener("pointerdown", onDown);
+  scene.addEventListener("pointermove", onMove);
+  scene.addEventListener("pointerup", onUp);
+  scene.addEventListener("pointercancel", onUp);
+  scene.addEventListener("pointerleave", onLeave);
+  offs.push(() => {
+    scene.removeEventListener("pointerdown", onDown);
+    scene.removeEventListener("pointermove", onMove);
+    scene.removeEventListener("pointerup", onUp);
+    scene.removeEventListener("pointercancel", onUp);
+    scene.removeEventListener("pointerleave", onLeave);
+  });
+
+  // The wheel scrolls (Shift: sideways); Ctrl+wheel (and trackpad pinch) zooms at the pointer.
+  const onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    let [dx, dy] = wheelPx(e, vp.height);
+    if (e.ctrlKey || e.metaKey) {
+      const r = scene.getBoundingClientRect();
+      vp.zoomAt({ x: e.clientX - r.left, y: e.clientY - r.top }, Math.exp(-dy * 0.002));
+      return;
+    }
+    if (e.shiftKey && dx === 0) [dx, dy] = [dy, 0];
+    vp.panBy(-dx, -dy);
+  };
+  host.addEventListener("wheel", onWheel, { passive: false });
+  offs.push(() => host.removeEventListener("wheel", onWheel));
+
+  // Keys go to the tool before the shortcuts (capture phase): a tool that uses one prevents its
+  // default, and App's shortcut handler skips prevented events. Space held = temporary hand.
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (inTextField(e.target)) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      if (!spaceHeld) {
+        spaceHeld = true;
+        updateCursor();
+      }
+      return;
+    }
+    const tool = gesture ?? activeTool();
+    if (tool?.onKey?.(e, ctx)) e.preventDefault();
+  };
+  const onKeyUp = (e: KeyboardEvent) => {
+    if (e.code !== "Space" || !spaceHeld) return;
+    e.preventDefault();
+    spaceHeld = false;
+    updateCursor();
+  };
+  const onBlur = () => {
+    spaceHeld = false;
+    updateCursor();
+  };
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("keyup", onKeyUp, true);
+  window.addEventListener("blur", onBlur);
+  offs.push(() => {
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("keyup", onKeyUp, true);
+    window.removeEventListener("blur", onBlur);
+  });
+
+  invalidate(true);
+
+  return () => {
+    for (const off of offs) off();
+    if (frame) cancelAnimationFrame(frame);
+    m.invalidateRef.current = () => {};
+    cache.dispose();
+    view.setCursor(null);
+  };
+}

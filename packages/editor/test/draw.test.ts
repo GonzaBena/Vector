@@ -1,0 +1,193 @@
+import { describe, expect, it } from "vitest";
+import {
+  createDocument,
+  createImage,
+  createLayer,
+  createRect,
+  createReference,
+  createText,
+  ExportError,
+  FontLibrary,
+  type SceneNode,
+  type VectorDocument,
+} from "@vector/core";
+import { drawOverlay, drawRulers, drawScene, rulerTicks } from "../src/view/draw";
+import { Viewport } from "../src/view/viewport";
+import { names, recordingContext } from "./recording-ctx";
+
+const PX_PER_MM = 96 / 25.4;
+
+function docOf(nodes: SceneNode[]): VectorDocument {
+  const doc = createDocument({ width: 297, height: 210 });
+  const layer = createLayer("Capa 1");
+  layer.children = nodes;
+  doc.layers = [layer];
+  return doc;
+}
+
+const noAssets = () => ({ images: new Map(), references: new Map(), fonts: new FontLibrary(), missingImage: { missing: true } });
+
+function viewport(zoom: number, panX: number, panY: number, width = 1000, height = 800): Viewport {
+  const v = new Viewport();
+  v.setSize(width, height);
+  v.zoom = zoom;
+  v.panX = panX;
+  v.panY = panY;
+  return v;
+}
+
+describe("drawScene", () => {
+  it("paints the #141518 surround, the page with its shadow, then the document under the viewport transform", () => {
+    const ctx = recordingContext(2000, 1600);
+    const rect = createRect({ width: 20, height: 10, transform: { x: 10, y: 5, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const v = viewport(2, 100, 50);
+    expect(drawScene(ctx, docOf([rect]), v, noAssets(), 2)).toBeNull();
+    const calls = ctx.calls;
+    const k = 2 * PX_PER_MM;
+
+    const bg = calls.findIndex((c) => c.name === "fillStyle=" && c.args[0] === "#141518");
+    expect(bg).toBeGreaterThanOrEqual(0);
+    const bgRect = calls.findIndex((c, i) => i > bg && c.name === "fillRect");
+    expect(calls[bgRect]!.args).toEqual([0, 0, 1000, 800]);
+
+    const shadow = calls.findIndex((c) => c.name === "shadowColor=");
+    expect(calls[shadow]!.args[0]).toBe("rgba(0, 0, 0, 0.5)");
+    expect(calls.find((c) => c.name === "shadowBlur=")!.args[0]).toBe(48); // 24 px × dpr
+    expect(calls.find((c) => c.name === "shadowOffsetY=")!.args[0]).toBe(8);
+    const page = calls.findIndex((c, i) => i > shadow && c.name === "fillRect");
+    expect(calls.findLast((c, i) => i < page && c.name === "fillStyle=")!.args[0]).toBe("#ffffff");
+    const [px, py, pw, ph] = calls[page]!.args as number[];
+    expect(px).toBeCloseTo(100, 9);
+    expect(py).toBeCloseTo(50, 9);
+    expect(pw).toBeCloseTo(297 * k, 9);
+    expect(ph).toBeCloseTo(210 * k, 9);
+
+    // The document: drawn in mm under (dpr · px/mm) scale and the pan, after the page.
+    const xf = calls.findIndex((c, i) => i > page && c.name === "setTransform");
+    const [a, b, c2, d, e, f] = calls[xf]!.args as number[];
+    expect([b, c2]).toEqual([0, 0]);
+    expect(a).toBeCloseTo(2 * k, 9);
+    expect(d).toBeCloseTo(2 * k, 9);
+    expect(e).toBeCloseTo(200, 9);
+    expect(f).toBeCloseTo(100, 9);
+    const rectXf = calls.findIndex((c, i) => i > xf && c.name === "transform");
+    expect((calls[rectXf]!.args as number[]).slice(4)).toEqual([10, 5]);
+    expect(calls.findIndex((c, i) => i > rectXf && c.name === "fill")).toBeGreaterThan(rectXf);
+    // Shadow is off by the time the document is drawn.
+    const shadowOff = calls.findIndex((c, i) => i > page && c.name === "shadowColor=" && c.args[0] === "transparent");
+    const restoredBeforeDoc = names(calls.slice(page, xf)).includes("restore");
+    expect(shadowOff >= 0 || restoredBeforeDoc).toBe(true);
+  });
+
+  it("an image whose bytes have not arrived yet is drawn with the placeholder instead of failing", () => {
+    const ctx = recordingContext();
+    const img = createImage("img1", { width: 30, height: 20 });
+    const doc = docOf([img]);
+    doc.assets = { img1: { id: "img1", kind: "image", mime: "image/png", path: "assets/img1", name: "a.png" } };
+    const assets = noAssets();
+    expect(drawScene(ctx, doc, viewport(1, 0, 0), assets)).toBeNull();
+    const draw = ctx.calls.find((c) => c.name === "drawImage");
+    expect(draw!.args[0]).toBe(assets.missingImage);
+  });
+
+  it("draws references (raster or the dashed placeholder)", () => {
+    const ctx = recordingContext();
+    const doc = docOf([createReference("pdf1", { width: 50, height: 40 })]);
+    doc.assets = { pdf1: { id: "pdf1", kind: "pdf", mime: "application/pdf", path: "assets/pdf1", name: "t.pdf" } };
+    drawScene(ctx, doc, viewport(1, 0, 0), noAssets());
+    expect(ctx.calls.some((c) => c.name === "setLineDash" && (c.args[0] as number[]).join() === "2,2")).toBe(true);
+    const raster = { raster: true };
+    const ctx2 = recordingContext();
+    drawScene(ctx2, doc, viewport(1, 0, 0), { ...noAssets(), references: new Map([["pdf1#1", raster]]) });
+    expect(ctx2.calls.find((c) => c.name === "drawImage")!.args[0]).toBe(raster);
+  });
+
+  it("text without its font: the page is drawn and the error is returned, nothing thrown", () => {
+    const ctx = recordingContext();
+    const r = drawScene(ctx, docOf([createText({ content: "Hola" })]), viewport(1, 0, 0), noAssets());
+    expect(r).toBeInstanceOf(ExportError);
+    expect((r as ExportError).code).toBe("MISSING_FONT");
+    expect(ctx.calls.filter((c) => c.name === "fillRect")).toHaveLength(2);
+  });
+});
+
+describe("rulerTicks", () => {
+  it("labels every 20 mm at 100 % (the first step of 1, 2, 5, 10, 20, 50, 100 that is ≥ 50 px apart)", () => {
+    const v = viewport(1, 0, 0);
+    const ticks = rulerTicks(v, "horizontal");
+    const labels = ticks.filter((t) => t.label !== undefined);
+    expect(labels.slice(0, 3).map((t) => t.label)).toEqual(["0", "20", "40"]);
+    expect(labels[1]!.pos).toBeCloseTo(20 * PX_PER_MM, 9);
+    // 1, 5 and 10 mm marks.
+    expect(ticks.find((t) => t.mm === 1)!.kind).toBe("1");
+    expect(ticks.find((t) => t.mm === 5)!.kind).toBe("5");
+    expect(ticks.find((t) => t.mm === 10)!.kind).toBe("10");
+    expect(ticks.find((t) => t.mm === 20)!.kind).toBe("label");
+  });
+
+  it("the label step follows the zoom", () => {
+    const step = (z: number) => {
+      const l = rulerTicks(viewport(z, 0, 0), "horizontal").filter((t) => t.label !== undefined);
+      return l[1]!.mm - l[0]!.mm;
+    };
+    expect(step(14)).toBe(1); // 52.9 px per mm
+    expect(step(4)).toBe(5);
+    expect(step(0.5)).toBe(50);
+    expect(step(0.2)).toBe(100);
+    // Beyond the list, it keeps the 1-2-5 progression so labels never overlap.
+    expect(step(0.02)).toBe(1000);
+  });
+
+  it("covers the visible length only, follows the pan, labels negative positions; vertical uses Y", () => {
+    const v = viewport(1, 300, 120, 1000, 600);
+    const h = rulerTicks(v, "horizontal");
+    expect(Math.min(...h.map((t) => t.pos))).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...h.map((t) => t.pos))).toBeLessThanOrEqual(1000);
+    const zero = h.find((t) => t.mm === 0)!;
+    expect(zero.pos).toBeCloseTo(300, 9);
+    expect(h.some((t) => t.label === "-60")).toBe(true);
+    const vt = rulerTicks(v, "vertical");
+    expect(vt.find((t) => t.mm === 0)!.pos).toBeCloseTo(120, 9);
+    expect(Math.max(...vt.map((t) => t.pos))).toBeLessThanOrEqual(600);
+  });
+
+  it("skips mark levels closer than 3 px", () => {
+    const ticks = rulerTicks(viewport(0.5, 0, 0), "horizontal"); // 1 mm = 1.9 px, 5 mm = 9.4 px
+    expect(ticks.some((t) => t.kind === "1")).toBe(false);
+    expect(ticks.some((t) => t.kind === "5")).toBe(true);
+  });
+});
+
+describe("drawRulers", () => {
+  it("paints the ruler background, the marks with their numbers and the cursor position in the accent color", () => {
+    const ctx = recordingContext();
+    const v = viewport(1, 0, 0);
+    drawRulers(ctx, v, "horizontal", { x: 50, y: 10 });
+    expect(ctx.calls.some((c) => c.name === "fillStyle=" && c.args[0] === "#202125")).toBe(true);
+    expect(ctx.calls.filter((c) => c.name === "fillText").map((c) => c.args[0])).toContain("40");
+    const accent = ctx.calls.findIndex((c) => c.name === "strokeStyle=" && c.args[0] === "#4c8dff");
+    expect(accent).toBeGreaterThanOrEqual(0);
+    const cursorX = 50 * PX_PER_MM;
+    expect(
+      ctx.calls.some((c, i) => i > accent && c.name === "moveTo" && Math.abs((c.args[0] as number) - cursorX) < 1),
+    ).toBe(true);
+  });
+
+  it("without a cursor there is no accent mark", () => {
+    const ctx = recordingContext();
+    drawRulers(ctx, viewport(1, 0, 0), "vertical", null);
+    expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === "#4c8dff")).toBe(false);
+  });
+});
+
+describe("drawOverlay", () => {
+  it("draws the marquee in screen space, dashed in the accent color", () => {
+    const ctx = recordingContext();
+    const v = viewport(1, 10, 20);
+    drawOverlay(ctx, { marquee: { x: 0, y: 0, width: 10, height: 5 } }, v);
+    const r = ctx.calls.find((c) => c.name === "strokeRect")!.args as number[];
+    expect(r[0]).toBeCloseTo(10.5, 9);
+    expect(r[2]).toBeCloseTo(10 * PX_PER_MM, 9);
+    expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === "#4c8dff")).toBe(true);
+  });
+});

@@ -1,0 +1,220 @@
+import { renderToContext, type FontLibrary, type Point, type VectorDocument } from "@vector/core";
+import type { Overlay } from "../tools/types";
+import type { Viewport } from "./viewport";
+
+/** Colors and sizes of the design (Main.dc.html). */
+export const CANVAS_BG = "#141518";
+export const RULER_BG = "#202125";
+export const RULER_BORDER = "#2e3036";
+export const RULER_TEXT = "#8b8f99";
+export const RULER_TICK = "#5d616b";
+export const ACCENT = "#4c8dff";
+export const RULER_SIZE = 20;
+const PAGE_SHADOW = { color: "rgba(0, 0, 0, 0.5)", blur: 24, offsetY: 4 };
+
+/** What drawScene needs besides the document (an AssetCache, or a stand-in in tests). */
+export type SceneAssets = {
+  images: ReadonlyMap<string, unknown>;
+  references: ReadonlyMap<string, unknown>;
+  fonts: FontLibrary;
+  /** Drawn for an image whose bytes are not there (yet). */
+  missingImage: unknown;
+};
+
+/**
+ * Paints the canvas: the #141518 surround, the page with its shadow, white, and the document
+ * (references included) under the viewport transform. `dpr` is the canvas' devicePixelRatio: the
+ * backing store is `viewport.width·dpr` × `viewport.height·dpr`.
+ *
+ * Returns the error that kept the document from being drawn (a font that is not there, for
+ * instance), with the empty page painted; never throws.
+ */
+export function drawScene(
+  ctx: CanvasRenderingContext2D,
+  doc: VectorDocument,
+  viewport: Viewport,
+  assets: SceneAssets,
+  dpr = 1,
+): Error | null {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = CANVAS_BG;
+  ctx.fillRect(0, 0, viewport.width, viewport.height);
+
+  const k = viewport.pxPerMm();
+  const origin = viewport.toScreen({ x: 0, y: 0 });
+  ctx.save();
+  ctx.shadowColor = PAGE_SHADOW.color;
+  // Shadows ignore the transform: they are in backing-store pixels.
+  ctx.shadowBlur = PAGE_SHADOW.blur * dpr;
+  ctx.shadowOffsetY = PAGE_SHADOW.offsetY * dpr;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(origin.x, origin.y, doc.page.width * k, doc.page.height * k);
+  ctx.restore();
+
+  const images = new Map<string, unknown>(assets.images);
+  for (const a of Object.values(doc.assets)) {
+    if (a.kind === "image" && !images.has(a.id)) images.set(a.id, assets.missingImage);
+  }
+  ctx.save();
+  ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * viewport.panX, dpr * viewport.panY);
+  try {
+    renderToContext(ctx, doc, {
+      fonts: assets.fonts,
+      images,
+      references: new Map(assets.references),
+      includeReferences: true,
+      background: null,
+    });
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e : new Error(String(e));
+  } finally {
+    ctx.restore();
+  }
+}
+
+export type Orientation = "horizontal" | "vertical";
+
+export type RulerTick = {
+  /** Position along the ruler, CSS px (same axis as the canvas). */
+  pos: number;
+  mm: number;
+  /** "label": a numbered mark; otherwise the 10, 5 or 1 mm mark. */
+  kind: "label" | "10" | "5" | "1";
+  label?: string;
+};
+
+/** Numbered marks at least this far apart (px). */
+const LABEL_MIN_PX = 50;
+/** Mark levels closer than this (px) are not drawn. */
+const TICK_MIN_PX = 3;
+
+/** 1, 2, 5, 10, 20, 50, 100 mm, then on in the same 1-2-5 progression so labels never overlap. */
+function labelStep(k: number): number {
+  for (let decade = 1; ; decade *= 10) {
+    for (const m of [1, 2, 5]) if (m * decade * k >= LABEL_MIN_PX || decade >= 1e9) return m * decade;
+  }
+}
+
+/** The marks of a ruler over the canvas' visible length, for the viewport's zoom and pan. */
+export function rulerTicks(viewport: Viewport, orientation: Orientation): RulerTick[] {
+  const k = viewport.pxPerMm();
+  const horizontal = orientation === "horizontal";
+  const length = horizontal ? viewport.width : viewport.height;
+  const pan = horizontal ? viewport.panX : viewport.panY;
+  const step = labelStep(k);
+  const unit = [1, 5, 10].find((u) => u * k >= TICK_MIN_PX && u < step) ?? step;
+  const first = Math.ceil(-pan / k / unit);
+  const last = Math.floor((length - pan) / k / unit);
+  const ticks: RulerTick[] = [];
+  for (let i = first; i <= last; i++) {
+    const mm = i * unit;
+    const pos = pan + mm * k;
+    const a = Math.abs(mm);
+    if (a % step === 0) ticks.push({ pos, mm, kind: "label", label: String(mm) });
+    else if (a % 10 === 0) ticks.push({ pos, mm, kind: "10" });
+    else if (a % 5 === 0) {
+      if (5 * k >= TICK_MIN_PX) ticks.push({ pos, mm, kind: "5" });
+    } else if (k >= TICK_MIN_PX) ticks.push({ pos, mm, kind: "1" });
+  }
+  return ticks;
+}
+
+const TICK_LENGTH: Record<RulerTick["kind"], number> = { label: RULER_SIZE, "10": 8, "5": 6, "1": 3 };
+
+/**
+ * Paints a ruler canvas (20 px deep, as long as the scene canvas): background, marks every 1, 5 and
+ * 10 mm, numbers, and the pointer's position (`cursor`, page mm) in the accent color.
+ */
+export function drawRulers(
+  ctx: CanvasRenderingContext2D,
+  viewport: Viewport,
+  orientation: Orientation,
+  cursor: Point | null,
+  dpr = 1,
+): void {
+  const horizontal = orientation === "horizontal";
+  const length = horizontal ? viewport.width : viewport.height;
+  const s = RULER_SIZE;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = RULER_BG;
+  if (horizontal) ctx.fillRect(0, 0, length, s);
+  else ctx.fillRect(0, 0, s, length);
+
+  // A segment across the ruler at `pos`, `len` long from the edge next to the canvas.
+  const across = (pos: number, len: number) => {
+    const p = Math.round(pos) + 0.5;
+    if (horizontal) {
+      ctx.moveTo(p, s);
+      ctx.lineTo(p, s - len);
+    } else {
+      ctx.moveTo(s, p);
+      ctx.lineTo(s - len, p);
+    }
+  };
+
+  const ticks = rulerTicks(viewport, orientation);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = RULER_TICK;
+  ctx.beginPath();
+  for (const t of ticks) across(t.pos, TICK_LENGTH[t.kind]);
+  ctx.stroke();
+
+  ctx.fillStyle = RULER_TEXT;
+  ctx.font = "10px Inter, sans-serif";
+  ctx.textBaseline = "top";
+  for (const t of ticks) {
+    if (t.label === undefined) continue;
+    if (horizontal) {
+      ctx.textAlign = "left";
+      ctx.fillText(t.label, Math.round(t.pos) + 3, 2);
+    } else {
+      // Rotated to read upwards, below its mark.
+      ctx.save();
+      ctx.translate(2, Math.round(t.pos) + 3);
+      ctx.rotate(-Math.PI / 2);
+      ctx.textAlign = "right";
+      ctx.fillText(t.label, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  ctx.strokeStyle = RULER_BORDER;
+  ctx.beginPath();
+  if (horizontal) {
+    ctx.moveTo(0, s - 0.5);
+    ctx.lineTo(length, s - 0.5);
+  } else {
+    ctx.moveTo(s - 0.5, 0);
+    ctx.lineTo(s - 0.5, length);
+  }
+  ctx.stroke();
+
+  if (cursor !== null) {
+    const p = viewport.toScreen(cursor);
+    ctx.strokeStyle = ACCENT;
+    ctx.beginPath();
+    across(horizontal ? p.x : p.y, s);
+    ctx.stroke();
+  }
+}
+
+/** Paints the overlay over the scene (same canvas, after drawScene). */
+export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: Overlay, viewport: Viewport, dpr = 1): void {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const m = overlay.marquee;
+  if (m) {
+    const a = viewport.toScreen({ x: m.x, y: m.y });
+    const k = viewport.pxPerMm();
+    const x = Math.round(a.x) + 0.5;
+    const y = Math.round(a.y) + 0.5;
+    ctx.save();
+    ctx.fillStyle = "rgba(76, 141, 255, 0.08)";
+    ctx.fillRect(x, y, m.width * k, m.height * k);
+    ctx.strokeStyle = ACCENT;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(x, y, m.width * k, m.height * k);
+    ctx.restore();
+  }
+}

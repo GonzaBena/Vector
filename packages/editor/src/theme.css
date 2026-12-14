@@ -399,6 +399,29 @@ a:hover {
   outline: 1px solid #555;
 }
 
+.zoom-ctl {
+  padding: 0 4px;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.zoom-ctl > span {
+  min-width: 40px;
+  text-align: center;
+}
+.zoom-step {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0 6px;
+  height: 100%;
+  cursor: pointer;
+}
+.zoom-step:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}
+
 /* ---------- canvas area ---------- */
 
 .canvas-area {
@@ -438,6 +461,52 @@ a:hover {
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   box-sizing: border-box;
+}
+
+.ruler canvas,
+.canvas-host canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.ruler-top canvas,
+.ruler-left canvas {
+  /* the border is drawn on the canvas */
+  position: absolute;
+  inset: 0;
+}
+.canvas-host {
+  position: absolute;
+  left: var(--ruler);
+  top: var(--ruler);
+  right: 0;
+  bottom: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+.canvas-host.no-rulers {
+  left: 0;
+  top: 0;
+}
+.canvas-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.canvas-problem {
+  position: absolute;
+  left: calc(var(--ruler) + 12px);
+  bottom: 12px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
 }
 
 /* ---------- right panel ---------- */

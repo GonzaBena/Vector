@@ -116,9 +116,32 @@ export function MenuBar({ registry, state, ctx, aiEdit }: Props) {
           Claude editó «{aiEdit}» · Ctrl+Z deshace
         </div>
       )}
-      <button type="button" className="btn">
-        − 100% +
-      </button>
+      <ZoomControl registry={registry} state={state} ctx={ctx} />
     </header>
+  );
+}
+
+/** The design's "− 100% +": Alejar, the zoom, Acercar. */
+function ZoomControl({ registry, state, ctx }: Omit<Props, "aiEdit">) {
+  const button = (id: string, text: string) => {
+    const a = registry.get(id);
+    return (
+      <button
+        type="button"
+        className="zoom-step"
+        aria-label={a?.label}
+        disabled={a === undefined || !a.enabled(state)}
+        onClick={() => void a?.run(ctx)}
+      >
+        {text}
+      </button>
+    );
+  };
+  return (
+    <div className="btn zoom-ctl">
+      {button("view.zoomOut", "−")}
+      <span>{state.doc.document === null ? "—" : `${Math.round(state.view.zoom * 100)}%`}</span>
+      {button("view.zoomIn", "+")}
+    </div>
   );
 }
