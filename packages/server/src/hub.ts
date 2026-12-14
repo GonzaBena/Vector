@@ -10,24 +10,34 @@ import type { Workspace } from "./workspace";
  * The local hub: serves the editor's static files, accepts WebSocket clients on `/hub` (the MCP
  * server and the browser editor) and routes document operations.
  *
+ * Notes for the plan-3 editor:
+ * - If the editor does not answer a forwarded request within the timeout, the hub disconnects it
+ *   and hands its paths back to the workspace. After that the editor must stop writing those
+ *   files and register them again (`opened`) once it reconnects; registration may then conflict.
+ * - `{type:"conflict", path, reason:"busy"}` is transient (an operation on the path was in
+ *   flight): the editor may retry `opened` shortly. A conflict without `reason` is not transient.
+ * - After a successful forwarded `save` with `saveAs`, the hub moves the editor's registration
+ *   from the old path to the new one. The editor may also send `closed` (old) / `opened` (new)
+ *   itself, before or after its response: both orders are handled idempotently.
+ *
  * Protocol (JSON text messages):
  * - client → hub: `{type:"hello", role:"editor"|"mcp"}`. A client that sends `request` before any
  *   `hello` is treated as `mcp` (so the MCP may skip the handshake). An unknown role gets an
- *   `error` message and the socket is closed with 1008.
+ *   `error` message and the socket is closed with 1008. A second `hello` with another role is
+ *   refused with an `error`.
  * - mcp → hub: `{type:"request", id, operation}`; hub → mcp: `{type:"response", id, ok:true, result}`
  *   or `{type:"response", id, ok:false, error:{code, detail}}`.
- * - editor → hub: `{type:"opened", path}` (answered with `registered`, `conflict` or `error`; a
- *   `{type:"conflict", path, reason:"busy"}` means a workspace operation on the path was in flight
- *   and the editor may retry) and `{type:"closed", path}` (no answer; fails requests still pending
- *   on that path). A second `hello` with another role is refused with an `error`.
- * - An editor that does not answer a forwarded request in time loses all its paths and its socket
- *   is terminated; after reconnecting it must register again.
- * - HTTP and the upgrade require `Host: 127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding).
+ * - editor → hub: `{type:"opened", path}` (answered with `registered`, `conflict` or `error`) and
+ *   `{type:"closed", path}` (no answer; fails requests still pending on that path, except a
+ *   saveAs moving away from it).
  * - hub → editor: `{type:"request", id, operation}` (id is hub-side); editor → hub:
  *   `{type:"response", id, ok, result | error}`.
+ * - HTTP and the upgrade require `Host: 127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding).
  *
- * Routing: an operation whose `path` an editor has registered goes to that editor (the editor is the
- * authority over what it has open); everything else is executed by the Workspace.
+ * Routing: an operation whose source path an editor has registered goes to that editor (the editor
+ * is the authority over what it has open); everything else is executed by the Workspace. While a
+ * forwarded saveAs/newFromTemplate is pending, its target is reserved: workspace operations on it
+ * fail with BUSY and other editors' `opened` gets a busy conflict.
  */
 
 export type StartServerOptions = {
@@ -83,6 +93,9 @@ type Pending = {
   editor: WebSocket;
   /** The registered path the request was routed by. */
   path: string;
+  /** The second path a forwarded saveAs/newFromTemplate writes; claimed in `inflight` meanwhile. */
+  target: string | undefined;
+  operation: Operation;
   client: WebSocket;
   clientId: RequestId;
   timer: NodeJS.Timeout;
@@ -123,19 +136,41 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
 
   // ---------- editor registry ----------
 
+  /**
+   * Removes a pending forward: clears its timer and releases its target claim. Every removal goes
+   * through here, so the claim is released exactly once.
+   */
+  function settle(hubId: string): Pending | undefined {
+    const req = pending.get(hubId);
+    if (req === undefined) return undefined;
+    pending.delete(hubId);
+    clearTimeout(req.timer);
+    if (req.target !== undefined) release([req.target]);
+    return req;
+  }
+
   /** Drops every path of `editor` and fails its forwarded requests. */
   function dropEditor(editor: WebSocket, detail: string): void {
-    const state = clients.get(editor);
-    if (state) {
-      for (const p of state.paths) if (registry.get(p) === editor) registry.delete(p);
-      state.paths.clear();
-    }
+    // Scan the registry itself: the client's state may already be gone.
+    for (const [p, owner] of registry) if (owner === editor) registry.delete(p);
+    clients.get(editor)?.paths.clear();
     for (const [hubId, req] of pending) {
       if (req.editor !== editor) continue;
-      clearTimeout(req.timer);
-      pending.delete(hubId);
+      settle(hubId);
       respondError(req.client, req.clientId, unavailable(detail));
     }
+  }
+
+  /** The editor still connected and known: the only state in which it may be registered. */
+  const alive = (ws: WebSocket) => ws.readyState === WebSocket.OPEN && clients.has(ws);
+
+  /** Registers `path` for `ws` (if it is alive and nobody else has it). */
+  function register(ws: WebSocket, path: string): boolean {
+    const owner = registry.get(path);
+    if (!alive(ws) || (owner !== undefined && owner !== ws)) return false;
+    registry.set(path, ws);
+    clients.get(ws)?.paths.add(path);
+    return true;
   }
 
   /**
@@ -156,6 +191,22 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       else inflight.delete(p);
     }
   };
+
+  /**
+   * True when something other than `ws`'s own pending forwards holds `path` in flight. An editor
+   * may register the target of its own pending saveAs/newFromTemplate (it is the one writing it).
+   */
+  function busyFor(ws: WebSocket, path: string): boolean {
+    let own = 0;
+    for (const req of pending.values()) if (req.editor === ws && req.target === path) own++;
+    return (inflight.get(path) ?? 0) > own;
+  }
+
+  /** The editor writing `path` through a pending forwarded saveAs/newFromTemplate, if any. */
+  function writer(path: string): WebSocket | undefined {
+    for (const req of pending.values()) if (req.target === path) return req.editor;
+    return undefined;
+  }
 
   function normalizeVct(path: unknown): string | undefined {
     if (typeof path !== "string" || !isAbsolute(path) || !/\.vct$/i.test(path)) return undefined;
@@ -187,7 +238,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       await inProgress.done;
       return onOpened(ws, state, path);
     }
-    if (inflight.has(path)) return conflict(true);
+    if (busyFor(ws, path)) return conflict(true);
     if (workspace.isOpen(path)) {
       // The editor does not take over a file with unsaved MCP changes; plan 3 decides the UI.
       if (workspace.isDirty(path)) return conflict();
@@ -208,11 +259,11 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       if (ws.readyState !== WebSocket.OPEN) return;
       // Something may have happened during the close (an MCP operation queued behind it, another
       // editor...). Everything below is synchronous: nothing can interleave.
-      if (inflight.has(path)) return conflict(true);
+      if (busyFor(ws, path)) return conflict(true);
       if (registry.has(path) || workspace.isOpen(path)) return conflict();
     }
-    registry.set(path, ws);
-    state.paths.add(path);
+    if (!alive(ws)) return; // e.g. a repeated `opened` that waited while the socket went away
+    if (!register(ws, path)) return conflict();
     send(ws, { type: "registered", path });
   }
 
@@ -226,8 +277,9 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     state.paths.delete(path);
     for (const [hubId, req] of pending) {
       if (req.editor !== ws || req.path !== path) continue;
-      clearTimeout(req.timer);
-      pending.delete(hubId);
+      // A saveAs moves the document away from `path`: the editor may close the old path first.
+      if (req.operation.op === "save" && req.target !== undefined) continue;
+      settle(hubId);
       respondError(req.client, req.clientId, unavailable("the editor closed the document"));
     }
   }
@@ -235,11 +287,16 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   function onEditorResponse(ws: WebSocket, msg: Record<string, unknown>): void {
     const hubId = msg.id;
     if (typeof hubId !== "string") return;
-    const req = pending.get(hubId);
-    if (req === undefined || req.editor !== ws) return; // unknown or late: dropped
-    clearTimeout(req.timer);
-    pending.delete(hubId);
+    if (pending.get(hubId)?.editor !== ws) return; // unknown or late: dropped
+    const req = settle(hubId)!;
     if (msg.ok === true) {
+      // A successful saveAs: the editor's authority follows the document to its new path. The
+      // editor may also send `closed`/`opened` itself, before or after; both are idempotent.
+      if (req.operation.op === "save" && req.target !== undefined) {
+        if (registry.get(req.path) === ws) registry.delete(req.path);
+        clients.get(ws)?.paths.delete(req.path);
+        register(ws, req.target);
+      }
       respondOk(req.client, req.clientId, msg.result);
     } else if (isObject(msg.error) && typeof msg.error.code === "string") {
       respondError(req.client, req.clientId, msg.error as ErrorPayload);
@@ -250,24 +307,32 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
 
   // ---------- routing ----------
 
-  function forward(editor: WebSocket, path: string, client: WebSocket, clientId: RequestId, operation: Operation): void {
+  function forward(
+    editor: WebSocket,
+    path: string,
+    target: string | undefined,
+    client: WebSocket,
+    clientId: RequestId,
+    operation: Operation,
+  ): void {
     const hubId = `h${++nextHubId}`;
     const timer = setTimeout(() => {
-      const req = pending.get(hubId);
-      if (req === undefined) return;
-      pending.delete(hubId);
+      if (settle(hubId) === undefined) return;
       respondError(client, clientId, unavailable(`the editor did not answer within ${editorTimeoutMs} ms`));
       // Presumed hung: its paths go back to the workspace, its other requests fail now, and its
       // socket is closed so it knows it lost them (it must register again after reconnecting).
       dropEditor(editor, "the editor stopped answering");
       editor.terminate();
     }, editorTimeoutMs);
-    pending.set(hubId, { editor, path, client, clientId, timer });
+    // The target is claimed until the forward settles: nobody else may register or write it.
+    if (target !== undefined) claim([target]);
+    pending.set(hubId, { editor, path, target, operation, client, clientId, timer });
     send(editor, { type: "request", id: hubId, operation });
   }
 
   const fileExists = (target: string, why: string) =>
     errorPayload(new VectorError("FILE_EXISTS", `${target} ${why}`));
+  const busy = (path: string) => errorPayload(new VectorError("BUSY", `${path} is being written by the editor`));
 
   async function onRequest(ws: WebSocket, id: RequestId, input: unknown): Promise<void> {
     let op: Operation;
@@ -282,25 +347,29 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     // open file and cannot be overwritten from here.
     const source = op.op === "newFromTemplate" ? op.templatePath : op.path;
     const target = op.op === "save" ? op.saveAs : op.op === "newFromTemplate" ? op.path : undefined;
+    const touched = [...new Set([op.path, source, ...(target === undefined ? [] : [target])])];
+    const writtenByEditor = touched.find((p) => writer(p) !== undefined);
     const editor = registry.get(source);
     if (editor !== undefined) {
-      if (target !== undefined && target !== source) {
-        const targetOwner = registry.get(target);
+      const writeTarget = target !== undefined && target !== source ? target : undefined;
+      if (writeTarget !== undefined) {
+        const targetOwner = registry.get(writeTarget);
         if (targetOwner !== undefined && targetOwner !== editor) {
-          return respondError(ws, id, fileExists(target, "is open in another editor"));
+          return respondError(ws, id, fileExists(writeTarget, "is open in another editor"));
         }
-        if (workspace.isOpen(target) || inflight.has(target)) {
-          return respondError(ws, id, fileExists(target, "is open in the workspace"));
+        if (writer(writeTarget) !== undefined) return respondError(ws, id, busy(writeTarget));
+        if (workspace.isOpen(writeTarget) || inflight.has(writeTarget)) {
+          return respondError(ws, id, fileExists(writeTarget, "is open in the workspace"));
         }
       }
-      forward(editor, source, ws, id, op);
+      forward(editor, source, writeTarget, ws, id, op);
       return;
     }
+    if (writtenByEditor !== undefined) return respondError(ws, id, busy(writtenByEditor));
     if (target !== undefined && registry.has(target)) {
       return respondError(ws, id, fileExists(target, "is open in the editor"));
     }
     // Claimed synchronously, before any await, so an `opened` arriving now sees them busy.
-    const touched = [...new Set([op.path, source, ...(target === undefined ? [] : [target])])];
     claim(touched);
     try {
       respondOk(ws, id, await workspace.handle(op));
@@ -429,7 +498,9 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   /** Only our own host names: a page on another domain that DNS-rebinds to 127.0.0.1 is refused. */
   const hostAllowed = (req: IncomingMessage) => {
     const host = req.headers.host;
-    return host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}`;
+    if (host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}`) return true;
+    // Clients omit the default port from Host.
+    return actualPort === 80 && (host === "127.0.0.1" || host === "localhost");
   };
 
   const server = createServer((req, res) => {
@@ -488,8 +559,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   let closing: Promise<void> | undefined;
   const close = () =>
     (closing ??= (async () => {
-      for (const req of pending.values()) clearTimeout(req.timer);
-      pending.clear();
+      for (const hubId of [...pending.keys()]) settle(hubId);
       for (const ws of clients.keys()) ws.terminate();
       await new Promise<void>((r) => wss.close(() => r()));
       await new Promise<void>((r) => {

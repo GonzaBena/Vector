@@ -576,6 +576,123 @@ describe("editor authority", () => {
     await e1.none((m) => m.type === "request", 20);
   });
 
+  it("N-1: the target of a pending forwarded saveAs is reserved (editor and workspace)", async () => {
+    const { server, workspace } = await serve({ editorTimeoutMs: 5000 });
+    const dir = await tmp();
+    const [a, b, c3] = ["a.vct", "b.vct", "c.vct"].map((n) => join(dir, n)) as [string, string, string];
+    const c = await mcp(server);
+    await c.request(createOp(a));
+    await c.request(createOp(b));
+    await c.request({ op: "close", path: a });
+    await c.request({ op: "close", path: b });
+    const e1 = await editor(server, a);
+
+    // Window 1: another editor opens the target, the workspace touches it.
+    const saveAs = c.request({ op: "save", path: a, saveAs: b });
+    const fwd = await e1.next((m) => m.type === "request");
+    const e2 = await rawEditor(server);
+    e2.send({ type: "opened", path: b });
+    expect(await e2.next()).toEqual({ type: "conflict", path: b, reason: "busy" });
+    expect(await c.request({ op: "summary", path: b })).toMatchObject({
+      ok: false,
+      error: { code: "BUSY", detail: `${b} is being written by the editor` },
+    });
+    expect(workspace.isOpen(b)).toBe(false);
+    e1.send({ type: "response", id: fwd.id, ok: true, result: { path: b, bytes: 1 } });
+    expect(await saveAs).toMatchObject({ ok: true });
+
+    // Window 2: the workspace creates the target of a pending forward.
+    const saveAs2 = c.request({ op: "save", path: b, saveAs: c3 });
+    const fwd2 = await e1.next((m) => m.type === "request");
+    expect(fwd2.operation).toMatchObject({ op: "save", path: b, saveAs: c3 });
+    expect(await c.request(createOp(c3))).toMatchObject({ ok: false, error: { code: "BUSY" } });
+    expect(workspace.isOpen(c3)).toBe(false);
+    e1.send({ type: "response", id: fwd2.id, ok: false, error: { code: "WRITE_FAILED", detail: "disk" } });
+    expect(await saveAs2).toMatchObject({ ok: false, error: { code: "WRITE_FAILED" } });
+    // A failed forward releases the target: the workspace may use it now.
+    expect(await c.request(createOp(c3))).toMatchObject({ ok: true });
+  });
+
+  it("N-1: a successful forwarded saveAs moves the editor's registration to the new path", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    const [a, b] = ["a.vct", "b.vct"].map((n) => join(dir, n)) as [string, string];
+    const c = await mcp(server);
+    const e = await editor(server, a);
+
+    const saveAs = c.request({ op: "save", path: a, saveAs: b });
+    const fwd = await e.next((m) => m.type === "request");
+    e.send({ type: "response", id: fwd.id, ok: true, result: { path: b, bytes: 1 } });
+    expect(await saveAs).toMatchObject({ ok: true });
+
+    // b now goes to the editor; a goes back to the workspace.
+    const onB = c.request({ op: "summary", path: b });
+    const fwdB = await e.next((m) => m.type === "request");
+    expect(fwdB.operation).toEqual({ op: "summary", path: b });
+    e.send({ type: "response", id: fwdB.id, ok: true, result: { at: "b" } });
+    expect(await onB).toMatchObject({ ok: true, result: { at: "b" } });
+    expect((await c.request({ op: "summary", path: a })).error).toMatchObject({ code: "FILE_NOT_FOUND" });
+    expect(workspace.isOpen(b)).toBe(false);
+  });
+
+  it("N-1: the editor may send closed(old)/opened(new) itself before its saveAs response", async () => {
+    const { server } = await serve();
+    const dir = await tmp();
+    const [a, b] = ["a.vct", "b.vct"].map((n) => join(dir, n)) as [string, string];
+    const c = await mcp(server);
+    const e = await editor(server, a);
+
+    const saveAs = c.request({ op: "save", path: a, saveAs: b });
+    const fwd = await e.next((m) => m.type === "request");
+    e.send({ type: "closed", path: a });
+    e.send({ type: "opened", path: b });
+    expect(await e.next()).toEqual({ type: "registered", path: b });
+    e.send({ type: "response", id: fwd.id, ok: true, result: { path: b, bytes: 1 } });
+    expect(await saveAs).toMatchObject({ ok: true });
+
+    const onB = c.request({ op: "summary", path: b });
+    const fwdB = await e.next((m) => m.type === "request");
+    e.send({ type: "response", id: fwdB.id, ok: true, result: {} });
+    expect(await onB).toMatchObject({ ok: true });
+    // Re-sent afterwards: still idempotent.
+    e.send({ type: "opened", path: b });
+    expect(await e.next()).toEqual({ type: "registered", path: b });
+  });
+
+  it("N-1: a timed-out forward releases its target", async () => {
+    const { server } = await serve({ editorTimeoutMs: 150 });
+    const dir = await tmp();
+    const [a, b] = ["a.vct", "b.vct"].map((n) => join(dir, n)) as [string, string];
+    const c = await mcp(server);
+    await editor(server, a);
+    expect(await c.request({ op: "save", path: a, saveAs: b })).toMatchObject({
+      ok: false,
+      error: { code: "EDITOR_UNAVAILABLE" },
+    });
+    expect(await c.request(createOp(b))).toMatchObject({ ok: true });
+  });
+
+  it("N-2: a repeated opened + disconnect leaves no dead registration", async () => {
+    const { server, workspace } = await serve({ editorTimeoutMs: 300 });
+    const p = join(await tmp(), "a.vct");
+    const c = await mcp(server);
+    await c.request(createOp(p));
+    slowDown(workspace, 150);
+    const e = await rawEditor(server);
+    e.send({ type: "opened", path: p });
+    e.send({ type: "opened", path: p });
+    await sleep(30);
+    e.ws.terminate();
+    await sleep(400);
+
+    // The workspace answers at once (no forward to a dead socket, no timeout).
+    expect(await c.request({ op: "summary", path: p })).toMatchObject({ ok: true });
+    await c.request({ op: "close", path: p });
+    const e2 = await rawEditor(server);
+    e2.send({ type: "opened", path: p });
+    expect(await e2.next()).toEqual({ type: "registered", path: p });
+  });
+
   it("saveAs or newFromTemplate onto an editor's path is FILE_EXISTS", async () => {
     const { server } = await serve();
     const dir = await tmp();

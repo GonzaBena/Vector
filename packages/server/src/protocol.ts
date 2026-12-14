@@ -30,7 +30,8 @@ export type VectorErrorCode =
   | "EXPORT_FAILED"
   | "INVALID_DPI"
   | "RECOVERY_AVAILABLE"
-  | "WRITE_FAILED";
+  | "WRITE_FAILED"
+  | "BUSY";
 
 export class VectorError extends Error {
   readonly code: VectorErrorCode;
