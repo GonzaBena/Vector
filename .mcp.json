@@ -1,0 +1,1 @@
+{"mcpServers":{"vector":{"command":"pnpm","args":["exec","tsx","packages/mcp/src/main.ts"]}}}

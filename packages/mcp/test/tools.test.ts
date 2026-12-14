@@ -1,0 +1,264 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { mkdtemp, stat, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { SystemFonts, Workspace, startServer } from "@vector/server";
+import { LocalBackend, HubBackend, connectBackend, type Backend } from "../src/backend";
+import { registerTools } from "../src/tools";
+
+const fontFx = (n: string) => fileURLToPath(new URL(`../../core/test/fixtures/fonts/${n}`, import.meta.url));
+const fonts = () =>
+  new SystemFonts([
+    { family: "Noto Sans", weight: 400, style: "normal", path: fontFx("NotoSans-Regular.ttf") },
+    { family: "Noto Sans", weight: 700, style: "normal", path: fontFx("NotoSans-Bold.ttf") },
+  ]);
+const tmp = () => mkdtemp(join(tmpdir(), "vector-mcp-"));
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+});
+
+async function connect(backend: Backend) {
+  const server = new McpServer({ name: "vector", version: "0.1.0" });
+  registerTools(server, backend);
+  const client = new Client({ name: "test", version: "0" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(a), client.connect(b)]);
+  cleanups.push(async () => {
+    await client.close();
+    await backend.close();
+  });
+  return client;
+}
+
+type Content = Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+async function call(client: Client, name: string, args: Record<string, unknown>) {
+  const r = await client.callTool({ name, arguments: args });
+  const content = r.content as Content;
+  const text = content.find((c) => c.type === "text")?.text ?? "";
+  return { isError: r.isError === true, content, text };
+}
+const json = (r: { text: string }) => JSON.parse(r.text);
+
+const TOOLS = [
+  "create_document", "open_document", "save_document", "new_from_template", "close_document",
+  "get_document_summary", "get_node",
+  "create_node", "update_node", "delete_node", "group_nodes", "reorder_node",
+  "list_variables", "add_variable", "set_variable", "bind_variable",
+  "undo", "redo", "render_preview", "export", "import_image", "import_pdf",
+];
+
+async function setup() {
+  const dir = await tmp();
+  const path = join(dir, "a.vct");
+  const backend = new LocalBackend(new Workspace({ systemFonts: fonts() }));
+  const client = await connect(backend);
+  const created = await call(client, "create_document", { path, name: "Caja", width: 100, height: 80, colorMode: "rgb" });
+  expect(created.isError).toBe(false);
+  return { dir, path, client, backend };
+}
+
+const rect = { type: "rect", width: 20, height: 20, transform: { x: 10, y: 10 } };
+
+describe("tools (local backend)", () => {
+  it("lists the 22 tools with Spanish descriptions mentioning mm", async () => {
+    const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts() })));
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS].sort());
+    expect(tools).toHaveLength(22);
+    const create = tools.find((t) => t.name === "create_node")!;
+    expect(create.description).toMatch(/mm/);
+    expect(create.description).toMatch(/absolut/);
+  });
+
+  it("create_node then get_document_summary lists the rect; edit tools return ids and summary", async () => {
+    const { path, client } = await setup();
+    const r = await call(client, "create_node", { path, node: rect });
+    expect(r.isError).toBe(false);
+    expect(r.text).not.toContain("\n");
+    const out = json(r);
+    expect(out.ids).toHaveLength(1);
+    expect(out.summary).toBeDefined();
+    const s = json(await call(client, "get_document_summary", { path }));
+    expect(JSON.stringify(s.summary)).toContain(out.ids[0]);
+  });
+
+  it("get_node returns the node", async () => {
+    const { path, client } = await setup();
+    const id = json(await call(client, "create_node", { path, node: rect })).ids[0];
+    const r = json(await call(client, "get_node", { path, id }));
+    expect(r.node.id).toBe(id);
+    expect(r.node.type).toBe("rect");
+  });
+
+  it("create_node with an invalid type is isError INVALID_COMMAND", async () => {
+    const { path, client } = await setup();
+    const r = await call(client, "create_node", { path, node: { type: "rect", width: -5, height: 3 } });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^INVALID_COMMAND: /);
+  });
+
+  it("a relative path surfaces INVALID_PATH", async () => {
+    const { client } = await setup();
+    const r = await call(client, "get_document_summary", { path: "rel/a.vct" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^INVALID_PATH: /);
+  });
+
+  it("render_preview returns an image plus a text with dpi and pixel size", async () => {
+    const { path, client } = await setup();
+    await call(client, "create_node", { path, node: rect });
+    const r = await call(client, "render_preview", { path, dpi: 72 });
+    expect(r.isError).toBe(false);
+    const img = r.content.find((c) => c.type === "image")!;
+    expect(img.mimeType).toBe("image/png");
+    const bytes = Buffer.from(img.data!, "base64");
+    expect([...bytes.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(r.text).toMatch(/72/);
+    expect(r.text).toMatch(/\d+\s*[x×]\s*\d+/);
+  });
+
+  it("undo removes the rect", async () => {
+    const { path, client } = await setup();
+    const id = json(await call(client, "create_node", { path, node: rect })).ids[0];
+    const u = json(await call(client, "undo", { path }));
+    expect(JSON.stringify(u.summary)).not.toContain(id);
+    const again = await call(client, "undo", { path });
+    expect(again.isError).toBe(true);
+    expect(again.text).toMatch(/^NOTHING_TO_UNDO/);
+    const re = json(await call(client, "redo", { path }));
+    expect(JSON.stringify(re.summary)).toContain(id);
+  });
+
+  it("export pdf writes the file", async () => {
+    const { dir, path, client } = await setup();
+    const outPath = join(dir, "out.pdf");
+    const r = await call(client, "export", { path, format: "pdf", outPath });
+    expect(r.isError).toBe(false);
+    expect((await stat(outPath)).size).toBeGreaterThan(0);
+  });
+
+  it("list_variables returns only the variables section", async () => {
+    const { path, client } = await setup();
+    const add = await call(client, "add_variable", {
+      path,
+      variable: { name: "titulo", type: "text", value: "Hola" },
+    });
+    expect(add.isError).toBe(false);
+    const r = json(await call(client, "list_variables", { path }));
+    expect(r.variables.map((v: { name: string }) => v.name)).toEqual(["titulo"]);
+    expect(r.summary).toBeUndefined();
+    expect(r.nodes).toBeUndefined();
+  });
+
+  it("RECOVERY_AVAILABLE carries the Spanish hint", async () => {
+    const dir = await tmp();
+    const path = join(dir, "r.vct");
+    const w1 = new Workspace({ systemFonts: fonts() });
+    await w1.handle({ op: "create", path, name: "R", width: 50, height: 50, colorMode: "rgb" });
+    await w1.handle({ op: "createNode", path, node: rect });
+    const old = new Date(Date.now() - 60_000);
+    await utimes(path, old, old);
+    // w1 is abandoned (crash): a fresh backend over the same dir sees the autosave.
+    const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts() })));
+    const r = await call(client, "open_document", { path });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^RECOVERY_AVAILABLE:/);
+    expect(r.text).toContain("recover:true");
+    const ok = await call(client, "open_document", { path, recover: true });
+    expect(ok.isError).toBe(false);
+    expect(json(ok).recoveredAvailable).toBe(true);
+  });
+});
+
+describe("backends", () => {
+  it("connectBackend without a server is local, loading fonts once", async () => {
+    let loads = 0;
+    const loadFonts = async () => (loads++, fonts());
+    const b = await connectBackend({ port: 1, loadFonts });
+    cleanups.push(() => b.close());
+    expect(b.kind).toBe("local");
+    expect(loads).toBe(1);
+  });
+
+  it("connectBackend with a hub uses it (no font loading) and a tool works through it", async () => {
+    const dir = await tmp();
+    const workspace = new Workspace({ systemFonts: fonts() });
+    const hub = await startServer({ port: 0, workspace });
+    cleanups.push(() => hub.close());
+    const saved = process.env.VECTOR_PORT;
+    process.env.VECTOR_PORT = String(hub.port);
+    cleanups.push(async () => {
+      if (saved === undefined) delete process.env.VECTOR_PORT;
+      else process.env.VECTOR_PORT = saved;
+    });
+    const loadFonts = async () => {
+      throw new Error("must not load fonts in hub mode");
+    };
+    const backend = await connectBackend({ loadFonts });
+    expect(backend.kind).toBe("hub");
+    const client = await connect(backend);
+    const path = join(dir, "h.vct");
+    const c = await call(client, "create_document", { path, name: "H", width: 40, height: 40, colorMode: "rgb" });
+    expect(c.isError).toBe(false);
+    expect(workspace.isOpen(path)).toBe(true);
+    const err = await call(client, "get_document_summary", { path: join(dir, "nope.vct") });
+    expect(err.isError).toBe(true);
+    expect(err.text).toMatch(/^FILE_NOT_FOUND/);
+  });
+
+  it("HubBackend maps a closed hub to EDITOR_UNAVAILABLE and does not fall back", async () => {
+    const workspace = new Workspace({ systemFonts: fonts() });
+    const hub = await startServer({ port: 0, workspace });
+    const backend = new HubBackend(`ws://127.0.0.1:${hub.port}/hub`);
+    cleanups.push(() => backend.close());
+    const path = join(await tmp(), "x.vct");
+    await backend.send({ op: "create", path, name: "X", width: 10, height: 10, colorMode: "rgb" });
+    await hub.close();
+    await expect(backend.send({ op: "summary", path })).rejects.toMatchObject({ code: "EDITOR_UNAVAILABLE" });
+  });
+
+  it("HubBackend times out with EDITOR_UNAVAILABLE", async () => {
+    const { WebSocketServer } = await import("ws");
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise((r) => wss.once("listening", r));
+    cleanups.push(() => new Promise<void>((r) => wss.close(() => r())));
+    const port = (wss.address() as { port: number }).port;
+    const backend = new HubBackend(`ws://127.0.0.1:${port}/hub`, { timeoutMs: 100 });
+    cleanups.push(() => backend.close());
+    const p = join(await tmp(), "t.vct");
+    await expect(backend.send({ op: "summary", path: p })).rejects.toMatchObject({
+      code: "EDITOR_UNAVAILABLE",
+      detail: expect.stringContaining("15 s"),
+    });
+  });
+});
+
+describe("hint mapping", () => {
+  it("adds hints for BUSY and EDITOR_UNAVAILABLE and passes hub codes through", async () => {
+    const mk = (code: "BUSY" | "EDITOR_UNAVAILABLE" | "FILE_EXISTS"): Backend => ({
+      kind: "local",
+      send: async () => {
+        const { VectorError } = await import("@vector/server");
+        throw new VectorError(code, "detalle");
+      },
+      close: async () => {},
+    });
+    const path = "/tmp/x.vct";
+    const busy = await call(await connect(mk("BUSY")), "get_document_summary", { path });
+    expect(busy.text).toMatch(/^BUSY: detalle/);
+    expect(busy.text).toMatch(/reintent/);
+    const ed = await call(await connect(mk("EDITOR_UNAVAILABLE")), "get_document_summary", { path });
+    expect(ed.text).toMatch(/^EDITOR_UNAVAILABLE: detalle/);
+    expect(ed.text).toMatch(/editor/);
+    const fe = await call(await connect(mk("FILE_EXISTS")), "get_document_summary", { path });
+    expect(fe.isError).toBe(true);
+    expect(fe.text).toBe("FILE_EXISTS: detalle");
+  });
+});
+

@@ -1,0 +1,228 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { parseOperation, toVectorError, type VectorError } from "@vector/server";
+import type { Backend } from "./backend";
+
+const HINTS: Partial<Record<VectorError["code"], string>> = {
+  RECOVERY_AVAILABLE:
+    "Hay cambios sin guardar de una sesión anterior: reintentá con recover:true para recuperarlos o recover:false para descartarlos (se guardan como .autosave.discarded).",
+  BUSY: "El documento está ocupado con otra operación: reintentá en unos instantes.",
+  EDITOR_UNAVAILABLE: "El editor no está respondiendo: revisá que siga abierto y reintentá.",
+};
+
+type ToolResult = {
+  isError?: boolean;
+  content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
+};
+
+const text = (t: string): ToolResult => ({ content: [{ type: "text", text: t }] });
+
+function errorResult(e: unknown): ToolResult {
+  const err = toVectorError(e);
+  const base = err.detail === undefined ? err.code : `${err.code}: ${err.detail}`;
+  const hint = HINTS[err.code];
+  return { isError: true, content: [{ type: "text", text: hint ? `${base}\n${hint}` : base }] };
+}
+
+const path = z.string().describe("Ruta ABSOLUTA del archivo .vct del documento.");
+const id = z.string().describe("Id del nodo.");
+const mmNote = "Todas las medidas están en mm.";
+
+export function registerTools(server: McpServer, backend: Backend): void {
+  /** Registers a tool that builds `{op, ...args}`, validates it with parseOperation and sends it. */
+  const tool = <S extends z.ZodRawShape>(
+    name: string,
+    op: string,
+    description: string,
+    shape: S,
+    post?: (result: any) => ToolResult,
+  ) => {
+    server.registerTool(name, { description: `${description} \`path\` es absoluta.`, inputSchema: shape }, (async (args: Record<string, unknown>) => {
+      try {
+        const operation = parseOperation({ op, ...args });
+        const result = await backend.send(operation);
+        return post ? post(result) : text(JSON.stringify(result));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never);
+  };
+
+  // ---------- archivo ----------
+  tool(
+    "create_document",
+    "create",
+    `Crea un documento .vct nuevo (falla con FILE_EXISTS si ya existe) y lo abre. ${mmNote}`,
+    {
+      path,
+      name: z.string().describe("Nombre del documento."),
+      width: z.number().describe("Ancho en mm."),
+      height: z.number().describe("Alto en mm."),
+      colorMode: z.enum(["rgb", "cmyk"]).describe("Modo de color."),
+    },
+  );
+  tool(
+    "open_document",
+    "open",
+    "Abre un documento .vct existente (ruta absoluta). Si quedaron cambios sin guardar de una sesión anterior (autosave) y no se indica `recover`, falla con RECOVERY_AVAILABLE sin abrir nada. recover:true abre el contenido recuperado del autosave (queda sin guardar); recover:false descarta el autosave (se guarda como .autosave.discarded) y abre el archivo en disco. Si no hay autosave, ambos abren normalmente.",
+    { path, recover: z.boolean().optional().describe("true: recuperar el autosave; false: descartarlo.") },
+  );
+  tool(
+    "save_document",
+    "save",
+    "Guarda el documento. Con `saveAs` (ruta absoluta .vct) guarda una copia en otra ruta.",
+    { path, saveAs: z.string().optional().describe("Ruta absoluta .vct de destino.") },
+  );
+  tool(
+    "new_from_template",
+    "newFromTemplate",
+    "Crea un documento nuevo en `path` (absoluta, .vct) a partir de una plantilla .vct (`templatePath`, absoluta).",
+    {
+      path,
+      templatePath: z.string().describe("Ruta absoluta de la plantilla .vct."),
+      name: z.string().optional().describe("Nombre del documento nuevo."),
+    },
+  );
+  tool("close_document", "close", "Cierra el documento (ruta absoluta). Los cambios sin guardar se pierden.", { path });
+
+  // ---------- lectura ----------
+  tool(
+    "get_document_summary",
+    "summary",
+    `Devuelve el resumen del documento: tamaño, capas, árbol de nodos y variables. ${mmNote}`,
+    { path },
+  );
+  tool("get_node", "getNode", `Devuelve un nodo completo con sus límites (bounds). ${mmNote}`, { path, id });
+
+  // ---------- edición ----------
+  tool(
+    "create_node",
+    "createNode",
+    `Crea un nodo (group, rect, ellipse, line, path, text, image o reference). \`node\` es el objeto del nodo con su \`type\`. ${mmNote} Devuelve los ids creados y el resumen.`,
+    {
+      path,
+      node: z.record(z.string(), z.unknown()).describe("Nodo a crear, p. ej. {type:'rect', x, y, width, height}."),
+      parentId: z.string().optional().describe("Id del padre (por defecto, la primera capa)."),
+      index: z.number().int().optional().describe("Posición entre los hermanos."),
+    },
+  );
+  tool(
+    "update_node",
+    "updateNode",
+    `Modifica propiedades de un nodo con un patch parcial. ${mmNote} Devuelve el resumen.`,
+    { path, id, patch: z.record(z.string(), z.unknown()).describe("Propiedades a cambiar.") },
+  );
+  tool("delete_node", "deleteNode", "Elimina un nodo. Devuelve el resumen.", { path, id });
+  tool(
+    "group_nodes",
+    "groupNodes",
+    "Agrupa nodos en un grupo nuevo (con `clip` recorta al grupo). Devuelve el id del grupo y el resumen.",
+    { path, ids: z.array(z.string()).min(1).describe("Ids de los nodos a agrupar."), clip: z.boolean().optional() },
+  );
+  tool(
+    "reorder_node",
+    "reorderNode",
+    "Mueve un nodo a la posición `index` de su padre actual o de `parentId`. Devuelve el resumen.",
+    { path, id, parentId: z.string().optional(), index: z.number().int().describe("Posición destino.") },
+  );
+
+  // ---------- variables ----------
+  server.registerTool(
+    "list_variables",
+    {
+      description: "Lista las variables del documento (nombre, tipo, valor). Sale del resumen. `path` es absoluta.",
+      inputSchema: { path },
+    },
+    (async (args: Record<string, unknown>) => {
+      try {
+        const r = await backend.send(parseOperation({ op: "summary", ...args }));
+        return text(JSON.stringify({ variables: (r as { summary: { variables: unknown } }).summary.variables }));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
+  );
+  tool(
+    "add_variable",
+    "addVariable",
+    "Agrega una variable al documento. `variable` es el objeto de la variable (name, type, value...).",
+    { path, variable: z.record(z.string(), z.unknown()).describe("Definición de la variable.") },
+  );
+  tool("set_variable", "setVariable", "Cambia el valor de una variable existente.", {
+    path,
+    name: z.string().describe("Nombre de la variable."),
+    value: z.unknown().describe("Nuevo valor."),
+  });
+  tool(
+    "bind_variable",
+    "bindVariable",
+    "Vincula una propiedad de un nodo a una variable.",
+    {
+      path,
+      id,
+      property: z.string().describe("Propiedad, p. ej. style.fill, style.stroke.color, asset."),
+      variable: z.string().describe("Nombre de la variable."),
+    },
+  );
+
+  // ---------- historial ----------
+  tool("undo", "undo", "Deshace la última edición. Devuelve el resumen.", { path });
+  tool("redo", "redo", "Rehace la última edición deshecha. Devuelve el resumen.", { path });
+
+  // ---------- render y export ----------
+  tool(
+    "render_preview",
+    "renderPreview",
+    `Renderiza una vista previa PNG del documento o de un nodo (\`nodeId\`). \`dpi\` es opcional. ${mmNote}`,
+    {
+      path,
+      nodeId: z.string().optional(),
+      dpi: z.number().optional(),
+      includeReferences: z.boolean().optional(),
+    },
+    (r: { png: string; width: number; height: number; dpi: number }) => ({
+      content: [
+        { type: "image", data: r.png, mimeType: "image/png" },
+        { type: "text", text: `dpi: ${r.dpi}, tamaño: ${r.width}x${r.height} px` },
+      ],
+    }),
+  );
+  tool(
+    "export",
+    "export",
+    "Exporta el documento a pdf, svg o png en `outPath` (ruta absoluta).",
+    {
+      path,
+      format: z.enum(["pdf", "svg", "png"]),
+      outPath: z.string().describe("Ruta absoluta del archivo de salida."),
+      dpi: z.number().optional(),
+      includeReferences: z.boolean().optional(),
+    },
+  );
+
+  // ---------- importación ----------
+  tool(
+    "import_image",
+    "importImage",
+    `Importa una imagen (ruta absoluta) como nodo. \`x\`, \`y\` y \`width\` en mm. Devuelve ids y resumen.`,
+    {
+      path,
+      imagePath: z.string().describe("Ruta absoluta de la imagen."),
+      parentId: z.string().optional(),
+      x: z.number().optional(),
+      y: z.number().optional(),
+      width: z.number().optional(),
+    },
+  );
+  tool(
+    "import_pdf",
+    "importPdf",
+    "Importa una página de un PDF (ruta absoluta) como nodos. Devuelve ids y resumen.",
+    {
+      path,
+      pdfPath: z.string().describe("Ruta absoluta del PDF."),
+      page: z.number().int().optional().describe("Número de página."),
+      parentId: z.string().optional(),
+    },
+  );
+}
