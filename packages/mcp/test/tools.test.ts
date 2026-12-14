@@ -39,6 +39,19 @@ describe("tools (local backend)", () => {
     expect(create.description).toMatch(/absolut/);
   });
 
+  it("close_document and import_pdf describe what really happens", async () => {
+    const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts() })));
+    const { tools } = await client.listTools();
+    const desc = (n: string) => tools.find((t) => t.name === n)!.description!;
+    expect(desc("close_document")).toContain("NO se pierden");
+    expect(desc("close_document")).toMatch(/autosave/);
+    expect(desc("close_document")).toContain("RECOVERY_AVAILABLE");
+    expect(desc("import_pdf")).toMatch(/una referencia bloqueada/i);
+    expect(desc("import_pdf")).toMatch(/50 ?%/);
+    expect(desc("import_pdf")).toContain("includeReferences");
+    expect(desc("import_pdf")).not.toMatch(/como nodos/);
+  });
+
   it("create_node then get_document_summary lists the rect; edit tools return ids and summary", async () => {
     const { path, client } = await setup();
     const r = await call(client, "create_node", { path, node: rect });

@@ -100,7 +100,12 @@ export function registerTools(server: McpServer, backend: Backend): void {
       name: z.string().optional().describe("Nombre del documento nuevo."),
     },
   );
-  tool("close_document", "close", "Cierra el documento (ruta absoluta). Los cambios sin guardar se pierden.", { path });
+  tool(
+    "close_document",
+    "close",
+    "Cierra el documento (ruta absoluta). Los cambios sin guardar NO se pierden: su autosave queda en disco y la próxima vez que se abra el documento se ofrece con RECOVERY_AVAILABLE (recover:true lo recupera, recover:false lo descarta).",
+    { path },
+  );
 
   // ---------- lectura ----------
   tool(
@@ -234,11 +239,11 @@ export function registerTools(server: McpServer, backend: Backend): void {
   tool(
     "import_pdf",
     "importPdf",
-    "Importa una página de un PDF (ruta absoluta) como nodos. Devuelve ids y resumen.",
+    "Importa una página de un PDF (ruta absoluta) como UNA referencia bloqueada: una imagen de fondo al 50 % de opacidad, del tamaño de la página en mm, en la esquina (0, 0), para calcar encima. No crea nodos editables. render_preview la muestra; export la omite salvo includeReferences:true. Devuelve el id de la referencia y el resumen.",
     {
       path,
       pdfPath: z.string().describe("Ruta absoluta del PDF."),
-      page: z.unknown().optional().describe("Número de página (entero)."),
+      page: z.unknown().optional().describe("Número de página (entero, desde 1; por defecto 1)."),
       parentId: z.string().optional(),
     },
   );
