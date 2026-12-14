@@ -1,0 +1,19 @@
+{
+  "name": "@vector/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "@vector/core": "workspace:*"
+  }
+}

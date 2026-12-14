@@ -1,0 +1,132 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
+import {
+  cmyk,
+  createDocument,
+  createGroup,
+  createImage,
+  createRect,
+  createText,
+  rgb,
+  type SceneNode,
+  type VctFile,
+} from "@vector/core";
+import { imageSize } from "../src/render/images";
+import { renderPng } from "../src/render/png";
+
+const fixture = (p: string) =>
+  new Uint8Array(readFileSync(fileURLToPath(new URL(`../../core/test/fixtures/${p}`, import.meta.url))));
+
+function fileWith(children: SceneNode[], w = 100, h = 50, withAssets = true): VctFile {
+  const document = createDocument({ name: "T", width: w, height: h });
+  document.layers[0]!.children = children;
+  const assets = new Map<string, Uint8Array>();
+  if (withAssets) {
+    document.assets = {
+      img: { id: "img", kind: "image", mime: "image/png", path: "assets/img.png", name: "img", width: 4, height: 2 },
+      font: { id: "font", kind: "font", mime: "font/ttf", path: "assets/font.ttf", name: "NotoSans" },
+    };
+    assets.set("img", fixture("images/red-4x2.png"));
+    assets.set("font", fixture("fonts/NotoSans-Regular.ttf"));
+  }
+  return { document, assets };
+}
+
+async function pixels(png: Uint8Array) {
+  const img = await loadImage(Buffer.from(png));
+  const c = createCanvas(img.width, img.height);
+  const ctx = c.getContext("2d");
+  ctx.drawImage(img, 0, 0);
+  const at = (x: number, y: number) => Array.from(ctx.getImageData(x, y, 1, 1).data);
+  return { width: img.width, height: img.height, at, ctx };
+}
+
+const fillRed = { fill: rgb(255, 0, 0), stroke: null };
+
+describe("renderPng", () => {
+  it("100x50 mm at 254 dpi is 1000x500 px", async () => {
+    const r = await renderPng(fileWith([]), { dpi: 254 });
+    expect([r.width, r.height, r.dpi]).toEqual([1000, 500, 254]);
+    const p = await pixels(r.png);
+    expect([p.width, p.height]).toEqual([1000, 500]);
+  });
+
+  it("red rect on white background", async () => {
+    const f = fileWith([createRect({ transform: { x: 10, y: 10, rotation: 0, scaleX: 1, scaleY: 1 }, width: 20, height: 20, style: fillRed })]);
+    const p = await pixels((await renderPng(f, { dpi: 254 })).png);
+    expect(p.at(200, 200)).toEqual([255, 0, 0, 255]);
+    expect(p.at(50, 50)).toEqual([255, 255, 255, 255]);
+  });
+
+  it("transparent background when null", async () => {
+    const p = await pixels((await renderPng(fileWith([]), { dpi: 25.4, background: null })).png);
+    expect(p.at(5, 5)[3]).toBe(0);
+  });
+
+  it("cmyk black rect renders black", async () => {
+    const f = fileWith([createRect({ width: 20, height: 20, style: { fill: cmyk(0, 0, 0, 100), stroke: null } })]);
+    const p = await pixels((await renderPng(f, { dpi: 254 })).png);
+    const [r, g, b, a] = p.at(100, 100);
+    expect(r! + g! + b!).toBeLessThan(60);
+    expect(a).toBe(255);
+  });
+
+  it("clip group masks an image", async () => {
+    const mask = createRect({ width: 20, height: 20, style: fillRed });
+    const img = createImage("img", { width: 40, height: 40 });
+    const f = fileWith([createGroup([mask, img], { clip: true })]);
+    const p = await pixels((await renderPng(f, { dpi: 254 })).png);
+    expect(p.at(100, 100)).toEqual([255, 0, 0, 255]);
+    expect(p.at(300, 300)).toEqual([255, 255, 255, 255]);
+  });
+
+  it("throws MISSING_ASSET when image bytes are absent", async () => {
+    const f = fileWith([createImage("img")]);
+    f.assets.delete("img");
+    await expect(renderPng(f, { dpi: 50 })).rejects.toMatchObject({ code: "MISSING_ASSET" });
+  });
+
+  it("text draws dark pixels inside its box", async () => {
+    const t = createText({
+      content: "TETE",
+      transform: { x: 10, y: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+      font: { family: "Noto Sans", weight: 400, style: "normal", size: 40 },
+    });
+    const f = fileWith([t]);
+    const p = await pixels((await renderPng(f, { dpi: 254 })).png);
+    let dark = 0;
+    for (let y = 100; y < 250; y += 2) for (let x = 100; x < 500; x += 2) if (p.at(x, y)[0]! < 100) dark++;
+    expect(dark).toBeGreaterThan(20);
+  });
+
+  it("nodeId crops to bounds plus 2 mm each side", async () => {
+    const rect = createRect({ transform: { x: 10, y: 10, rotation: 0, scaleX: 1, scaleY: 1 }, width: 20, height: 10, style: fillRed });
+    const r = await renderPng(fileWith([rect]), { dpi: 254, nodeId: rect.id });
+    expect([r.width, r.height]).toEqual([240, 140]);
+    const p = await pixels(r.png);
+    expect(p.at(120, 70)).toEqual([255, 0, 0, 255]);
+    expect(p.at(5, 5)).toEqual([255, 255, 255, 255]);
+  });
+
+  it("unknown nodeId throws NODE_NOT_FOUND", async () => {
+    await expect(renderPng(fileWith([]), { dpi: 100, nodeId: "nope" })).rejects.toThrow("NODE_NOT_FOUND: nope");
+  });
+
+  it("caps pixel size at maxPx and reports effective dpi", async () => {
+    const r = await renderPng(fileWith([], 2000, 2000, false), { dpi: 300 });
+    expect(Math.max(r.width, r.height)).toBeLessThanOrEqual(4096);
+    expect(r.dpi).toBeCloseTo((300 * 4096) / ((2000 * 300) / 25.4), 5);
+    expect(r.dpi).toBeLessThan(300);
+  });
+});
+
+describe("imageSize", () => {
+  it("reads PNG dimensions", async () => {
+    expect(await imageSize(fixture("images/red-4x2.png"))).toEqual({ width: 4, height: 2 });
+  });
+  it("garbage throws INVALID_IMAGE", async () => {
+    await expect(imageSize(new Uint8Array([1, 2, 3]))).rejects.toThrow("INVALID_IMAGE");
+  });
+});
