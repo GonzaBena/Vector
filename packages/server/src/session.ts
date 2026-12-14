@@ -250,9 +250,13 @@ export class DocumentSession {
     if (opts.fontNodeIds && opts.fontNodeIds.length > 0) {
       const simulated = applyCommand(this.doc, { type: "batch", label, commands }).doc;
       const texts: SceneNode[] = [];
+      const walk = (n: SceneNode): void => {
+        if (n.type === "text") texts.push(n);
+        else if (n.type === "group") n.children.forEach(walk);
+      };
       for (const id of opts.fontNodeIds) {
         const f = findNode(simulated, id);
-        if (f?.node.type === "text") texts.push(f.node);
+        if (f) walk(f.node);
       }
       if (texts.length > 0) {
         // Only the touched texts are checked: an unrelated missing font must not block this edit.
@@ -369,7 +373,7 @@ export class DocumentSession {
     const commands = op.commands.map((c) => validateCommand(c));
     const fontNodeIds = new Set<string>();
     const collect = (c: Command): void => {
-      if (c.type === "createNode" && c.node.type === "text") fontNodeIds.add(c.node.id);
+      if (c.type === "createNode") fontNodeIds.add(c.node.id);
       else if (c.type === "updateNode") fontNodeIds.add(c.id);
       else if (c.type === "batch") c.commands.forEach(collect);
     };

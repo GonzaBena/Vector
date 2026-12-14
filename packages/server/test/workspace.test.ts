@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createDocument, createRect, createText, readVct, writeVct, type SceneNode } from "@vector/core";
+import { createDocument, createGroup, createRect, createText, readVct, writeVct, type SceneNode } from "@vector/core";
 import { SystemFonts } from "../src/fonts/system";
 import { Workspace, type WorkspaceEvent } from "../src/workspace";
 import { canonicalPath } from "../src/paths";
@@ -847,6 +847,22 @@ describe("state and commands", () => {
     const commands = [{ type: "deleteNode", id: "x" }];
     await rejects(w.handle({ op: "commands", path: p, label: "", commands }), "INVALID_OPERATION");
     await rejects(w.handle({ op: "commands", path: p, label: "x".repeat(81), commands }), "INVALID_OPERATION");
+  });
+
+  it("embeds fonts of texts inside a created group in the same undo step", async () => {
+    const { p, w } = await setup();
+    await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    const layer = (await w.handle({ op: "state", path: p })).document.layers[0]!.id;
+    const before = await w.handle({ op: "state", path: p });
+    const node = { ...createGroup([{ ...createText({}, "cmyk"), id: "t1" }]), id: "g1" };
+    await w.handle({ op: "commands", path: p, label: "grupo", commands: [{ type: "createNode", parentId: layer, node }] });
+    const after = await w.handle({ op: "state", path: p });
+    expect(Object.values(after.document.assets).some((a) => a.kind === "font")).toBe(true);
+    expect(after.version).toBe(before.version + 1);
+    await w.handle({ op: "undo", path: p });
+    const undone = await w.handle({ op: "state", path: p });
+    expect(undone.document).toEqual(before.document);
+    expect(Object.values(undone.document.assets).some((a) => a.kind === "font")).toBe(false);
   });
 
   it("embeds the font of a text created by commands", async () => {

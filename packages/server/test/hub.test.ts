@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
+import { canonicalPath } from "../src/paths";
 import { SystemFonts } from "../src/fonts/system";
 import { Workspace } from "../src/workspace";
 import { startServer } from "../src/hub";
@@ -455,6 +456,27 @@ describe("editor authority", () => {
     expect(await e.next()).toEqual({ type: "conflict", path: p });
     // Not registered: the workspace keeps answering.
     expect(await c.request({ op: "summary", path: p })).toMatchObject({ ok: true });
+  });
+
+  it("conflicts on unsaved MCP changes reached through a symlinked directory, by either path", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    await mkdir(join(dir, "real"));
+    await symlink(join(dir, "real"), join(dir, "link"));
+    const viaLink = join(dir, "link", "a.vct");
+    const c = await mcp(server);
+    await c.request(createOp(viaLink));
+    await c.request({ op: "createNode", path: viaLink, node: { type: "rect" } });
+    const real = await canonicalPath(viaLink);
+    expect(workspace.isDirty(real)).toBe(true);
+
+    for (const path of [real, viaLink]) {
+      const e = new Client(server);
+      await e.open();
+      e.send({ type: "hello", role: "editor" });
+      e.send({ type: "opened", path });
+      expect(await e.next()).toEqual({ type: "conflict", path: real });
+    }
   });
 
   it("a second editor opening the same path gets a conflict", async () => {

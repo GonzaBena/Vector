@@ -118,7 +118,7 @@ export class Workspace {
     return () => void this.listeners.delete(fn);
   }
 
-  /** The source of the operation that opened `path` (open/create/newFromTemplate), if it said. */
+  /** The source of the operation that opened `path` (a canonical path), if it said. */
   openedBy(path: string): OperationSource | undefined {
     return this.openers.get(path);
   }
@@ -175,14 +175,17 @@ export class Workspace {
     return result!;
   }
 
+  /** Takes a canonical path (what `canonicalPath` returns): sessions are keyed by it. */
   isOpen(path: string): boolean {
     return this.sessions.has(path);
   }
 
+  /** Takes a canonical path (see `isOpen`). */
   isDirty(path: string): boolean {
     return this.sessions.get(path)?.session.dirty ?? false;
   }
 
+  /** The canonical paths of the open documents. */
   openPaths(): string[] {
     return [...this.sessions.keys()];
   }

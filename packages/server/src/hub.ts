@@ -3,6 +3,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import type { Duplex } from "node:stream";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
+import { canonicalPath } from "./paths";
 import { parseOperation, toVectorError, VectorError, type Operation } from "./protocol";
 import type { Workspace } from "./workspace";
 
@@ -213,9 +214,21 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     return undefined;
   }
 
-  function normalizeVct(path: unknown): string | undefined {
+  /**
+   * Canonicalization is async; running it one request at a time keeps messages in arrival order
+   * (the claims below depend on it). Everything the hub keys by is canonical, like the Workspace.
+   */
+  let canonGate: Promise<void> = Promise.resolve();
+  function canon<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = canonGate;
+    let pass!: () => void;
+    canonGate = new Promise<void>((r) => (pass = r));
+    return prev.then(fn).finally(pass);
+  }
+
+  async function normalizeVct(path: unknown): Promise<string | undefined> {
     if (typeof path !== "string" || !isAbsolute(path) || !/\.vct$/i.test(path)) return undefined;
-    return resolve(path);
+    return canon(() => canonicalPath(resolve(path)));
   }
 
   /**
@@ -224,7 +237,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
    * it is in flight; after a busy conflict the editor may retry.
    */
   async function onOpened(ws: WebSocket, state: ClientState, rawPath: unknown): Promise<void> {
-    const path = normalizeVct(rawPath);
+    const path = await normalizeVct(rawPath);
     if (path === undefined) {
       send(ws, { type: "error", path: rawPath, code: "INVALID_PATH" });
       return;
@@ -273,8 +286,8 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     send(ws, { type: "registered", path });
   }
 
-  function onClosed(ws: WebSocket, state: ClientState, rawPath: unknown): void {
-    const path = normalizeVct(rawPath);
+  async function onClosed(ws: WebSocket, state: ClientState, rawPath: unknown): Promise<void> {
+    const path = await normalizeVct(rawPath);
     if (path === undefined) {
       send(ws, { type: "error", path: rawPath, code: "INVALID_PATH" });
       return;
@@ -349,7 +362,13 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   async function onRequest(ws: WebSocket, id: RequestId, input: unknown): Promise<void> {
     let op: Operation;
     try {
-      op = parseOperation(input);
+      const parsed = parseOperation(input);
+      op = await canon(async () => {
+        const out = { ...parsed, path: await canonicalPath(parsed.path) } as Operation;
+        if (out.op === "newFromTemplate") out.templatePath = await canonicalPath(out.templatePath);
+        if (out.op === "save" && out.saveAs !== undefined) out.saveAs = await canonicalPath(out.saveAs);
+        return out;
+      });
     } catch (e) {
       respondError(ws, id, errorPayload(e));
       return;
@@ -440,7 +459,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
         if (editorOnly()) void onOpened(ws, state, msg.path);
         return;
       case "closed":
-        if (editorOnly()) onClosed(ws, state, msg.path);
+        if (editorOnly()) void onClosed(ws, state, msg.path);
         return;
       case "response":
         if (editorOnly()) onEditorResponse(ws, msg);
