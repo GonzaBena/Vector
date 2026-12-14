@@ -1,0 +1,431 @@
+import { describe, it, expect } from "vitest";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { PDFDocument } from "pdf-lib";
+import { createDocument, createText, type SceneNode, type SummaryNode, type VctFile } from "@vector/core";
+import { SystemFonts } from "../src/fonts/system";
+import { DocumentSession } from "../src/session";
+import { parseOperation, toVectorError, VectorError } from "../src/protocol";
+import { CommandError, ExportError, VctError } from "@vector/core";
+
+const fontFx = (n: string) => fileURLToPath(new URL(`../../core/test/fixtures/fonts/${n}`, import.meta.url));
+const imgFx = (n: string) => fileURLToPath(new URL(`../../core/test/fixtures/images/${n}`, import.meta.url));
+
+const systemFonts = () =>
+  new SystemFonts([
+    { family: "Noto Sans", weight: 400, style: "normal", path: fontFx("NotoSans-Regular.ttf") },
+    { family: "Noto Sans", weight: 700, style: "normal", path: fontFx("NotoSans-Bold.ttf") },
+  ]);
+
+const P = "/tmp/doc.vct";
+
+function newFile(): VctFile {
+  return { document: createDocument({ name: "Caja", width: 300, height: 200, colorMode: "cmyk" }), assets: new Map() };
+}
+
+function session(file: VctFile = newFile(), files: Record<string, Uint8Array> = {}) {
+  return new DocumentSession(file, {
+    systemFonts: systemFonts(),
+    readFile: async (p) => {
+      const hit = files[p];
+      if (hit) return hit;
+      return new Uint8Array(await readFile(p));
+    },
+  });
+}
+
+function flat(nodes: SummaryNode[] | undefined): SummaryNode[] {
+  return (nodes ?? []).flatMap((n) => [n, ...flat(n.children)]);
+}
+
+function nodeIn(s: DocumentSession, id: string): SceneNode | undefined {
+  const walk = (ns: SceneNode[]): SceneNode | undefined => {
+    for (const n of ns) {
+      if (n.id === id) return n;
+      if (n.type === "group") {
+        const hit = walk(n.children);
+        if (hit) return hit;
+      }
+    }
+    return undefined;
+  };
+  for (const l of s.file.document.layers) {
+    const hit = walk(l.children);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+async function rejects(p: Promise<unknown>, code: string): Promise<VectorError> {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(VectorError);
+    expect((e as VectorError).code).toBe(code);
+    return e as VectorError;
+  }
+  throw new Error(`expected ${code}`);
+}
+
+async function makePdf(pages = 1): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create();
+  for (let i = 0; i < pages; i++) pdf.addPage([595.28, 841.89]);
+  return pdf.save();
+}
+
+describe("createNode", () => {
+  it("creates a rect in the first layer with a CMYK default fill", async () => {
+    const s = session();
+    const r = await s.apply({ op: "createNode", path: P, node: { type: "rect", width: 20 } });
+    expect(r.ids).toHaveLength(1);
+    const id = r.ids![0]!;
+    expect(flat(r.summary.layers).map((n) => n.id)).toContain(id);
+    const node = nodeIn(s, id)!;
+    expect(node.type).toBe("rect");
+    expect(node.style.fill?.space).toBe("cmyk");
+    expect(s.dirty).toBe(true);
+  });
+
+  it("keeps a given id and merges a partial transform", async () => {
+    const s = session();
+    const r = await s.apply({ op: "createNode", path: P, node: { type: "ellipse", id: "e1", transform: { x: 5 } } });
+    expect(r.ids).toEqual(["e1"]);
+    expect(nodeIn(s, "e1")!.transform).toMatchObject({ x: 5, y: 0, rotation: 0, scaleX: 1 });
+  });
+
+  it("rejects unknown keys with INVALID_COMMAND and changes nothing", async () => {
+    const s = session();
+    const before = s.file.document;
+    await rejects(s.apply({ op: "createNode", path: P, node: { type: "rect", foo: 1 } }), "INVALID_COMMAND");
+    expect(s.file.document).toBe(before);
+    expect(s.dirty).toBe(false);
+    await rejects(s.apply({ op: "undo", path: P }), "NOTHING_TO_UNDO");
+  });
+
+  it("condenses zod details into short path: message lines", async () => {
+    const s = session();
+    const { ids } = await s.apply({ op: "createNode", path: P, node: { type: "rect" } });
+    // core's updateNode reports the raw zod issue JSON; the session must condense it
+    const e = await rejects(s.apply({ op: "updateNode", path: P, id: ids![0]!, patch: { width: -5, opacity: 7 } }), "INVALID_COMMAND");
+    expect(e.detail).toMatch(/^INVALID_VALUE: \w+: /);
+    expect(e.detail).toMatch(/(^|\n|: )width: Too small/);
+    expect(e.detail).toMatch(/(^|\n|: )opacity: Too big/);
+    expect(e.detail).not.toContain("[");
+    expect(e.detail!.length).toBeLessThanOrEqual(320);
+  });
+
+  it("rejects group children with INVALID_OPERATION", async () => {
+    const s = session();
+    await rejects(s.apply({ op: "createNode", path: P, node: { type: "group", children: [] } }), "INVALID_OPERATION");
+  });
+
+  it("creates a layer when the document has none", async () => {
+    const f = newFile();
+    f.document.layers = [];
+    const s = session(f);
+    const r = await s.apply({ op: "createNode", path: P, node: { type: "rect" } });
+    expect(s.file.document.layers).toHaveLength(1);
+    expect(s.file.document.layers[0]!.name).toBe("Capa 1");
+    expect(s.file.document.layers[0]!.children[0]!.id).toBe(r.ids![0]);
+    await s.apply({ op: "undo", path: P });
+    expect(s.file.document.layers).toHaveLength(0);
+  });
+});
+
+describe("fonts", () => {
+  it("embeds the font of a new text and one undo removes both", async () => {
+    const s = session();
+    const r = await s.apply({
+      op: "createNode",
+      path: P,
+      node: { type: "text", content: "Hola", font: { family: "Noto Sans", weight: 700, style: "normal", size: 12 } },
+    });
+    const fonts = Object.values(s.file.document.assets).filter((a) => a.kind === "font");
+    expect(fonts).toHaveLength(1);
+    expect(fonts[0]).toMatchObject({ family: "Noto Sans", weight: 700 });
+    expect(s.file.assets.get(fonts[0]!.id)?.byteLength).toBeGreaterThan(1000);
+    expect(flat(r.summary.layers).find((n) => n.type === "text")?.text).toBe("Hola");
+    await s.apply({ op: "undo", path: P });
+    expect(Object.keys(s.file.document.assets)).toHaveLength(0);
+    expect(s.file.document.layers[0]!.children).toHaveLength(0);
+    expect(s.file.assets.size).toBe(0);
+  });
+
+  it("FONT_NOT_FOUND for an unknown family and nothing changes", async () => {
+    const s = session();
+    const before = s.file.document;
+    await rejects(
+      s.apply({ op: "createNode", path: P, node: { type: "text", font: { family: "No Existe", weight: 400, style: "normal", size: 12 } } }),
+      "FONT_NOT_FOUND",
+    );
+    expect(s.file.document).toBe(before);
+    expect(s.dirty).toBe(false);
+  });
+
+  it("canonicalizes a lowercase family", async () => {
+    const s = session();
+    const r = await s.apply({
+      op: "createNode",
+      path: P,
+      node: { type: "text", font: { family: "noto sans", weight: 400, style: "normal", size: 12 } },
+    });
+    const node = nodeIn(s, r.ids![0]!);
+    expect(node?.type === "text" && node.font.family).toBe("Noto Sans");
+    expect(Object.values(s.file.document.assets).some((a) => a.kind === "font")).toBe(true);
+  });
+
+  it("embeds the new face when updateNode changes the weight, in one history entry", async () => {
+    const s = session();
+    const r = await s.apply({ op: "createNode", path: P, node: { type: "text", content: "x" } });
+    const id = r.ids![0]!;
+    expect(Object.keys(s.file.document.assets)).toHaveLength(1);
+    await s.apply({ op: "updateNode", path: P, id, patch: { font: { family: "noto sans", weight: 700, style: "normal", size: 12 } } });
+    const node = nodeIn(s, id);
+    expect(node?.type === "text" && node.font).toMatchObject({ family: "Noto Sans", weight: 700 });
+    expect(Object.values(s.file.document.assets).map((a) => a.weight).sort()).toEqual([400, 700]);
+    await s.apply({ op: "undo", path: P });
+    expect(Object.keys(s.file.document.assets)).toHaveLength(1);
+    const back = nodeIn(s, id);
+    expect(back?.type === "text" && back.font.weight).toBe(400);
+  });
+
+  it("export embeds missing fonts as their own history entry", async () => {
+    const f = newFile();
+    f.document.layers[0]!.children.push(createText({ content: "Hola" }, "cmyk"));
+    const s = session(f);
+    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    await s.apply({ op: "export", path: P, format: "svg", outPath: join(dir, "a.svg") });
+    expect(Object.values(s.file.document.assets).filter((a) => a.kind === "font")).toHaveLength(1);
+    expect(s.dirty).toBe(true);
+    await s.apply({ op: "undo", path: P });
+    expect(Object.keys(s.file.document.assets)).toHaveLength(0);
+    expect(s.file.document.layers[0]!.children).toHaveLength(1);
+  });
+});
+
+describe("edits", () => {
+  it("updateNode of an unknown id → NODE_NOT_FOUND", async () => {
+    await rejects(session().apply({ op: "updateNode", path: P, id: "nope", patch: { opacity: 0.5 } }), "NODE_NOT_FOUND");
+  });
+
+  it("setVariable + bindVariable are reflected in the summary; binding replaced by property", async () => {
+    const s = session();
+    const { ids } = await s.apply({ op: "createNode", path: P, node: { type: "rect" } });
+    const id = ids![0]!;
+    await s.apply({ op: "addVariable", path: P, variable: { name: "fondo", type: "color", value: { space: "cmyk", c: 0, m: 0, y: 0, k: 0, a: 1 } } });
+    await s.apply({ op: "addVariable", path: P, variable: { name: "otro", type: "color", value: { space: "cmyk", c: 0, m: 0, y: 0, k: 0, a: 1 } } });
+    await s.apply({ op: "setVariable", path: P, name: "fondo", value: { space: "cmyk", c: 100, m: 0, y: 0, k: 0, a: 1 } });
+    await s.apply({ op: "bindVariable", path: P, id, property: "style.fill", variable: "otro" });
+    const r = await s.apply({ op: "bindVariable", path: P, id, property: "style.fill", variable: "fondo" });
+    expect(r.summary.variables.find((v) => v.name === "fondo")?.value).toMatchObject({ c: 100 });
+    expect(flat(r.summary.layers).find((n) => n.id === id)?.bindings).toEqual([{ property: "style.fill", variable: "fondo" }]);
+  });
+
+  it("bindVariable to a missing variable → INVALID_COMMAND", async () => {
+    const s = session();
+    const { ids } = await s.apply({ op: "createNode", path: P, node: { type: "rect" } });
+    const e = await rejects(s.apply({ op: "bindVariable", path: P, id: ids![0]!, property: "style.fill", variable: "nada" }), "INVALID_COMMAND");
+    expect(e.detail).toContain("VARIABLE_NOT_FOUND");
+  });
+
+  it("groupNodes with clip makes one group holding both ids", async () => {
+    const s = session();
+    const a = (await s.apply({ op: "createNode", path: P, node: { type: "rect" } })).ids![0]!;
+    const b = (await s.apply({ op: "createNode", path: P, node: { type: "ellipse" } })).ids![0]!;
+    const r = await s.apply({ op: "groupNodes", path: P, ids: [a, b], clip: true });
+    const g = nodeIn(s, r.ids![0]!);
+    expect(g?.type).toBe("group");
+    if (g?.type !== "group") throw new Error();
+    expect(g.clip).toBe(true);
+    expect(g.children.map((c) => c.id)).toEqual([a, b]);
+    await s.apply({ op: "undo", path: P });
+    expect(s.file.document.layers[0]!.children.map((c) => c.id)).toEqual([a, b]);
+  });
+
+  it("reorderNode within the current parent; deleteNode", async () => {
+    const s = session();
+    const a = (await s.apply({ op: "createNode", path: P, node: { type: "rect" } })).ids![0]!;
+    const b = (await s.apply({ op: "createNode", path: P, node: { type: "rect" } })).ids![0]!;
+    await s.apply({ op: "reorderNode", path: P, id: b, index: 0 });
+    expect(s.file.document.layers[0]!.children.map((c) => c.id)).toEqual([b, a]);
+    await s.apply({ op: "deleteNode", path: P, id: a });
+    expect(s.file.document.layers[0]!.children.map((c) => c.id)).toEqual([b]);
+  });
+
+  it("undo with no history → NOTHING_TO_UNDO; redo → NOTHING_TO_REDO; undo/redo return the summary", async () => {
+    const s = session();
+    await rejects(s.apply({ op: "undo", path: P }), "NOTHING_TO_UNDO");
+    await rejects(s.apply({ op: "redo", path: P }), "NOTHING_TO_REDO");
+    await s.apply({ op: "createNode", path: P, node: { type: "rect" } });
+    s.markSaved();
+    expect(s.dirty).toBe(false);
+    const u = await s.apply({ op: "undo", path: P });
+    expect(flat(u.summary.layers)).toHaveLength(1);
+    expect(s.dirty).toBe(true);
+    const r = await s.apply({ op: "redo", path: P });
+    expect(flat(r.summary.layers)).toHaveLength(2);
+  });
+
+  it("a failed batch leaves doc, history and bytes untouched", async () => {
+    const s = session();
+    const before = s.file.document;
+    await rejects(
+      s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), parentId: "nope" }),
+      "NODE_NOT_FOUND",
+    );
+    expect(s.file.document).toBe(before);
+    expect((s as unknown as { bytes: Map<string, Uint8Array> }).bytes.size).toBe(0);
+    await rejects(s.apply({ op: "undo", path: P }), "NOTHING_TO_UNDO");
+  });
+});
+
+describe("reads", () => {
+  it("summary and getNode", async () => {
+    const s = session();
+    const id = (await s.apply({ op: "createNode", path: P, node: { type: "rect", width: 20, height: 10, transform: { x: 5, y: 6 } } })).ids![0]!;
+    const sum = await s.apply({ op: "summary", path: P });
+    expect(sum.summary.page).toEqual({ width: 300, height: 200 });
+    const g = await s.apply({ op: "getNode", path: P, id });
+    expect(g.node.id).toBe(id);
+    expect(g.bounds).toMatchObject({ x: 5, y: 6, width: 20, height: 10 });
+    await rejects(s.apply({ op: "getNode", path: P, id: "nope" }), "NODE_NOT_FOUND");
+  });
+
+  it("getNode resolves interpolated text", async () => {
+    const s = session();
+    await s.apply({ op: "addVariable", path: P, variable: { name: "nombre", type: "text", value: "Goku" } });
+    const id = (await s.apply({ op: "createNode", path: P, node: { type: "text", content: "Hola {{nombre}}" } })).ids![0]!;
+    const g = await s.apply({ op: "getNode", path: P, id });
+    expect(g.resolved?.text).toBe("Hola Goku");
+  });
+});
+
+describe("render and export", () => {
+  it("renderPreview returns a PNG at 96 dpi", async () => {
+    const r = await session().apply({ op: "renderPreview", path: P });
+    const png = Buffer.from(r.png, "base64");
+    expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect(r.width).toBe(Math.round((300 / 25.4) * 96));
+    expect(r.height).toBe(Math.round((200 / 25.4) * 96));
+    expect(r.dpi).toBe(96);
+  });
+
+  it("exports pdf, svg and png", async () => {
+    const s = session();
+    await s.apply({ op: "createNode", path: P, node: { type: "rect" } });
+    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    for (const format of ["pdf", "svg", "png"] as const) {
+      const outPath = join(dir, `out.${format}`);
+      const r = await s.apply({ op: "export", path: P, format, outPath });
+      expect(r.outPath).toBe(outPath);
+      expect((await stat(outPath)).size).toBe(r.bytes);
+    }
+    const pdf = await PDFDocument.load(await readFile(join(dir, "out.pdf")));
+    const box = pdf.getPage(0).getMediaBox();
+    expect(box.width).toBeCloseTo(850.394, 2);
+    expect(box.height).toBeCloseTo(566.929, 2);
+    expect((await readFile(join(dir, "out.svg"), "utf8")).startsWith("<")).toBe(true);
+    const png = await readFile(join(dir, "out.png"));
+    expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  it("export to a missing directory → EXPORT_FAILED", async () => {
+    await rejects(
+      session().apply({ op: "export", path: P, format: "svg", outPath: "/nonexistent-dir-xyz/a.svg" }),
+      "EXPORT_FAILED",
+    );
+  });
+});
+
+describe("imports", () => {
+  it("importImage sizes from 300 dpi and stores the bytes", async () => {
+    const s = session();
+    const r = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), x: 3 });
+    const node = nodeIn(s, r.ids![0]!);
+    expect(node?.type).toBe("image");
+    if (node?.type !== "image") throw new Error();
+    expect(node.width).toBeCloseTo((4 * 25.4) / 300, 6);
+    expect(node.height).toBeCloseTo((2 * 25.4) / 300, 6);
+    expect(node.transform.x).toBe(3);
+    const asset = s.file.document.assets[node.asset]!;
+    expect(asset).toMatchObject({ kind: "image", mime: "image/png", path: `assets/${node.asset}.png`, name: "red-4x2.png", width: 4, height: 2 });
+    expect(s.file.assets.get(node.asset)?.byteLength).toBeGreaterThan(0);
+  });
+
+  it("importImage with an explicit width keeps the aspect ratio", async () => {
+    const s = session();
+    const r = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), width: 40 });
+    const node = nodeIn(s, r.ids![0]!);
+    expect(node?.type === "image" && [node.width, node.height]).toEqual([40, 20]);
+  });
+
+  it("undo then redo of importImage keeps the same bytes; file.assets excludes undone assets", async () => {
+    const s = session();
+    const r = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png") });
+    const node = nodeIn(s, r.ids![0]!);
+    if (node?.type !== "image") throw new Error();
+    const bytes = s.file.assets.get(node.asset);
+    await s.apply({ op: "undo", path: P });
+    expect(s.file.assets.has(node.asset)).toBe(false);
+    await s.apply({ op: "redo", path: P });
+    expect(s.file.assets.get(node.asset)).toBe(bytes);
+  });
+
+  it("importImage of a non-image → INVALID_IMAGE", async () => {
+    const s = session(newFile(), { "/x/fake.png": new TextEncoder().encode("hello world") });
+    await rejects(s.apply({ op: "importImage", path: P, imagePath: "/x/fake.png" }), "INVALID_IMAGE");
+  });
+
+  it("importPdf makes a locked half-opaque A4 reference", async () => {
+    const s = session(newFile(), { "/x/a4.pdf": await makePdf(2) });
+    const r = await s.apply({ op: "importPdf", path: P, pdfPath: "/x/a4.pdf" });
+    const node = nodeIn(s, r.ids![0]!);
+    expect(node?.type).toBe("reference");
+    if (node?.type !== "reference") throw new Error();
+    expect(node.width).toBeCloseTo(210, 0);
+    expect(node.height).toBeCloseTo(297, 0);
+    expect(node).toMatchObject({ locked: true, opacity: 0.5, page: 1 });
+    expect(s.file.document.assets[node.asset]).toMatchObject({ kind: "pdf", mime: "application/pdf", path: `assets/${node.asset}.pdf` });
+    await rejects(s.apply({ op: "importPdf", path: P, pdfPath: "/x/a4.pdf", page: 3 }), "PAGE_OUT_OF_RANGE");
+  });
+
+  it("importPdf of garbage → INVALID_PDF", async () => {
+    const s = session(newFile(), { "/x/bad.pdf": new TextEncoder().encode("nope") });
+    await rejects(s.apply({ op: "importPdf", path: P, pdfPath: "/x/bad.pdf" }), "INVALID_PDF");
+  });
+});
+
+describe("protocol", () => {
+  it("parseOperation: relative path → INVALID_PATH", () => {
+    expect(() => parseOperation({ op: "summary", path: "rel.vct" })).toThrow(expect.objectContaining({ code: "INVALID_PATH" }));
+    expect(() => parseOperation({ op: "summary", path: "/abs/doc.txt" })).toThrow(expect.objectContaining({ code: "INVALID_PATH" }));
+    expect(() => parseOperation({ op: "save", path: "/a.vct", saveAs: "b.vct" })).toThrow(expect.objectContaining({ code: "INVALID_PATH" }));
+    expect(() => parseOperation({ op: "export", path: "/a.vct", format: "pdf", outPath: "out.pdf" })).toThrow(
+      expect.objectContaining({ code: "INVALID_PATH" }),
+    );
+  });
+
+  it("parseOperation: other problems → INVALID_OPERATION; valid ops parse", () => {
+    expect(() => parseOperation({ op: "nope", path: "/a.vct" })).toThrow(expect.objectContaining({ code: "INVALID_OPERATION" }));
+    expect(() => parseOperation({ op: "getNode", path: "/a.VCT" })).toThrow(expect.objectContaining({ code: "INVALID_OPERATION" }));
+    expect(parseOperation({ op: "getNode", path: "/a.VCT", id: "x" })).toEqual({ op: "getNode", path: "/a.VCT", id: "x" });
+    expect(parseOperation({ op: "export", path: "/a.vct", format: "png", outPath: "/o/x.png" })).toMatchObject({ op: "export" });
+  });
+
+  it("session rejects file operations", async () => {
+    await rejects(session().apply({ op: "close", path: P } as never), "INVALID_OPERATION");
+  });
+
+  it("toVectorError maps core errors", () => {
+    expect(toVectorError(new CommandError("NODE_NOT_FOUND", "x"))).toMatchObject({ code: "NODE_NOT_FOUND", detail: "x" });
+    expect(toVectorError(new CommandError("DUPLICATE_ID", "x"))).toMatchObject({ code: "INVALID_COMMAND", detail: "DUPLICATE_ID: x" });
+    expect(toVectorError(new VctError("NOT_A_ZIP"))).toMatchObject({ code: "INVALID_VCT", detail: "NOT_A_ZIP" });
+    expect(toVectorError(new ExportError("MISSING_FONT", "F"))).toMatchObject({ code: "FONT_NOT_FOUND" });
+    expect(toVectorError(new ExportError("MISSING_ASSET", "a"))).toMatchObject({ code: "EXPORT_FAILED", detail: "MISSING_ASSET: a" });
+    const v = new VectorError("NOT_OPEN");
+    expect(toVectorError(v)).toBe(v);
+    expect(toVectorError(new Error("boom"))).toMatchObject({ code: "INVALID_OPERATION", detail: "boom" });
+  });
+});

@@ -1,3 +1,16 @@
+import { isAbsolute } from "node:path";
+import { z } from "zod";
+import {
+  BindingPropertySchema,
+  ColorModeSchema,
+  CommandError,
+  ExportError,
+  VctError,
+  type Box,
+  type DocumentSummary,
+  type SceneNode,
+} from "@vector/core";
+
 export type VectorErrorCode =
   | "INVALID_PATH"
   | "INVALID_OPERATION"
@@ -28,3 +41,194 @@ export class VectorError extends Error {
     this.detail = detail;
   }
 }
+
+// ---------- errors from core ----------
+
+const MAX_DETAIL = 300;
+
+/** Zod dumps its issues as JSON: turn that into `path: message` lines, capped at ~300 chars. */
+export function condenseDetail(detail: string): string {
+  let out = detail;
+  const trimmed = detail.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const issues = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(issues) && issues.length > 0) {
+        out = issues
+          .map((i: { path?: unknown; message?: unknown }) => {
+            const path = Array.isArray(i.path) && i.path.length > 0 ? i.path.map(String).join(".") : "(root)";
+            return `${path}: ${typeof i.message === "string" ? i.message : "invalid"}`;
+          })
+          .join("\n");
+      }
+    } catch {
+      // not JSON: keep as is
+    }
+  } else {
+    // "CODE: [...json...]" (a core error message) — condense the JSON tail.
+    const m = /^([A-Z_]+): (\[[\s\S]*\])$/.exec(trimmed);
+    if (m) out = `${m[1]}: ${condenseDetail(m[2]!)}`;
+  }
+  return out.length > MAX_DETAIL ? `${out.slice(0, MAX_DETAIL - 1)}…` : out;
+}
+
+function withCode(code: string, detail: string | undefined): string {
+  return detail === undefined ? code : `${code}: ${condenseDetail(detail)}`;
+}
+
+/** Maps any thrown value to a VectorError (see the code table in the plan). */
+export function toVectorError(e: unknown): VectorError {
+  if (e instanceof VectorError) return e;
+  if (e instanceof CommandError) {
+    if (e.code === "NODE_NOT_FOUND") return new VectorError("NODE_NOT_FOUND", e.detail);
+    return new VectorError("INVALID_COMMAND", withCode(e.code, e.detail));
+  }
+  if (e instanceof VctError) return new VectorError("INVALID_VCT", withCode(e.code, e.detail));
+  if (e instanceof ExportError) {
+    if (e.code === "MISSING_FONT") return new VectorError("FONT_NOT_FOUND", e.detail);
+    return new VectorError("EXPORT_FAILED", withCode(e.code, e.detail));
+  }
+  const message = e instanceof Error ? e.message : String(e);
+  return new VectorError("INVALID_OPERATION", condenseDetail(message));
+}
+
+// ---------- operations ----------
+
+const PATH_KEYS = new Set(["path", "templatePath", "saveAs", "outPath", "imagePath", "pdfPath"]);
+const PATH_ISSUE = "must be an absolute path";
+
+const absolutePath = z.string().refine((p) => isAbsolute(p), { message: PATH_ISSUE });
+const vctPath = z.string().refine((p) => isAbsolute(p) && /\.vct$/i.test(p), {
+  message: `${PATH_ISSUE} ending in .vct`,
+});
+
+const id = z.string().min(1);
+const int = z.number().int();
+const nodeTypes = ["group", "rect", "ellipse", "line", "path", "text", "image", "reference"] as const;
+
+const op = <K extends string, S extends z.ZodRawShape>(name: K, shape: S) =>
+  z.strictObject({ op: z.literal(name), path: vctPath, ...shape });
+
+export const FileOperationSchema = [
+  op("create", {
+    name: z.string(),
+    width: z.number().positive(),
+    height: z.number().positive(),
+    colorMode: z.enum(ColorModeSchema.options),
+  }),
+  op("open", { recover: z.boolean().optional() }),
+  op("newFromTemplate", { templatePath: vctPath, name: z.string().optional() }),
+  op("save", { saveAs: vctPath.optional() }),
+  op("close", {}),
+] as const;
+
+export const ReadOperationSchema = [op("summary", {}), op("getNode", { id })] as const;
+
+export const EditOperationSchema = [
+  op("createNode", {
+    parentId: id.optional(),
+    index: int.optional(),
+    node: z.looseObject({ type: z.enum(nodeTypes) }),
+  }),
+  op("updateNode", { id, patch: z.record(z.string(), z.unknown()) }),
+  op("deleteNode", { id }),
+  op("groupNodes", { ids: z.array(id).min(1), clip: z.boolean().optional() }),
+  op("reorderNode", { id, parentId: id.optional(), index: int }),
+  op("addVariable", { variable: z.record(z.string(), z.unknown()) }),
+  op("setVariable", { name: z.string(), value: z.unknown() }),
+  op("bindVariable", { id, property: z.enum(BindingPropertySchema.options), variable: z.string() }),
+  op("undo", {}),
+  op("redo", {}),
+  op("importImage", {
+    imagePath: absolutePath,
+    parentId: id.optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    width: z.number().positive().optional(),
+  }),
+  op("importPdf", { pdfPath: absolutePath, page: int.optional(), parentId: id.optional() }),
+] as const;
+
+export const RenderOperationSchema = [
+  op("renderPreview", { nodeId: id.optional(), dpi: z.number().optional(), includeReferences: z.boolean().optional() }),
+  op("export", {
+    format: z.enum(["pdf", "svg", "png"]),
+    outPath: absolutePath,
+    dpi: z.number().optional(),
+    includeReferences: z.boolean().optional(),
+  }),
+] as const;
+
+export const OperationSchema = z.discriminatedUnion("op", [
+  ...FileOperationSchema,
+  ...ReadOperationSchema,
+  ...EditOperationSchema,
+  ...RenderOperationSchema,
+]);
+
+type Infer<T extends readonly z.ZodType[]> = z.infer<T[number]>;
+export type Operation = z.infer<typeof OperationSchema>;
+export type FileOperation = Infer<typeof FileOperationSchema>;
+export type ReadOperation = Infer<typeof ReadOperationSchema>;
+export type EditOperation = Infer<typeof EditOperationSchema>;
+export type RenderOperation = Infer<typeof RenderOperationSchema>;
+/** What a DocumentSession executes (file operations belong to the Workspace). */
+export type SessionOperation = EditOperation | ReadOperation | RenderOperation;
+export type OperationName = Operation["op"];
+
+/** Raises INVALID_PATH for path problems and INVALID_OPERATION for anything else. */
+export function parseOperation(input: unknown): Operation {
+  const r = OperationSchema.safeParse(input);
+  if (r.success) return r.data;
+  const issues = r.error.issues;
+  const pathIssue = issues.find((i) => {
+    const last = i.path.at(-1);
+    return typeof last === "string" && PATH_KEYS.has(last) && i.message.startsWith(PATH_ISSUE);
+  });
+  if (pathIssue) return throwError("INVALID_PATH", `${String(pathIssue.path.at(-1))}: ${pathIssue.message}`);
+  return throwError(
+    "INVALID_OPERATION",
+    condenseDetail(JSON.stringify(issues.map((i) => ({ path: i.path, message: i.message })))),
+  );
+}
+
+function throwError(code: VectorErrorCode, detail: string): never {
+  throw new VectorError(code, detail);
+}
+
+// ---------- results ----------
+
+export type EditResult = { ids?: string[]; summary: DocumentSummary };
+export type SummaryResult = { summary: DocumentSummary };
+export type GetNodeResult = { node: SceneNode; bounds: Box | null; resolved?: { text?: string } };
+export type RenderPreviewResult = { png: string; width: number; height: number; dpi: number };
+export type ExportResult = { outPath: string; bytes: number };
+export type OpenResult = { summary: DocumentSummary; recoveredAvailable: boolean };
+export type SaveResult = { path: string; bytes: number };
+export type CloseResult = { path: string };
+
+export type OperationResultMap = {
+  create: OpenResult;
+  open: OpenResult;
+  newFromTemplate: OpenResult;
+  save: SaveResult;
+  close: CloseResult;
+  summary: SummaryResult;
+  getNode: GetNodeResult;
+  createNode: EditResult;
+  updateNode: EditResult;
+  deleteNode: EditResult;
+  groupNodes: EditResult;
+  reorderNode: EditResult;
+  addVariable: EditResult;
+  setVariable: EditResult;
+  bindVariable: EditResult;
+  undo: EditResult;
+  redo: EditResult;
+  importImage: EditResult;
+  importPdf: EditResult;
+  renderPreview: RenderPreviewResult;
+  export: ExportResult;
+};
+export type ResultOf<K extends OperationName> = OperationResultMap[K];
+export type OperationResult = OperationResultMap[OperationName];

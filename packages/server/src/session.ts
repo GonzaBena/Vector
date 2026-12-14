@@ -1,0 +1,494 @@
+import { stat, writeFile } from "node:fs/promises";
+import { basename, dirname } from "node:path";
+import {
+  applyCommand,
+  CommandError,
+  createEllipse,
+  createGroup,
+  createImage,
+  createLayer,
+  createLine,
+  createPath,
+  createRect,
+  createReference,
+  createText,
+  exportPdf,
+  exportSvg,
+  findNode,
+  groupCommands,
+  History,
+  newId,
+  resolveDocument,
+  summarizeDocument,
+  type Asset,
+  type Command,
+  type SceneNode,
+  type SummaryNode,
+  type VctFile,
+  type VectorDocument,
+} from "@vector/core";
+import { ensureFontAssets, fontLibraryFor } from "./fonts/embed";
+import type { SystemFonts } from "./fonts/system";
+import { imageSize } from "./render/images";
+import { renderPng } from "./render/png";
+import { pdfInfo } from "./pdf/pdf";
+import {
+  toVectorError,
+  VectorError,
+  type EditResult,
+  type GetNodeResult,
+  type ResultOf,
+  type SessionOperation,
+} from "./protocol";
+
+export type SessionDeps = {
+  systemFonts: SystemFonts;
+  readFile(path: string): Promise<Uint8Array>;
+};
+
+type Of<K extends SessionOperation["op"]> = Extract<SessionOperation, { op: K }>;
+type Partial_ = Record<string, unknown>;
+
+const SESSION_OPS = new Set<string>([
+  "summary",
+  "getNode",
+  "createNode",
+  "updateNode",
+  "deleteNode",
+  "groupNodes",
+  "reorderNode",
+  "addVariable",
+  "setVariable",
+  "bindVariable",
+  "undo",
+  "redo",
+  "importImage",
+  "importPdf",
+  "renderPreview",
+  "export",
+]);
+
+const MM_PER_INCH = 25.4;
+const IMPORT_DPI = 300;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function findSummary(nodes: SummaryNode[] | undefined, id: string): SummaryNode | undefined {
+  for (const n of nodes ?? []) {
+    if (n.id === id) return n;
+    const hit = findSummary(n.children, id);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function sniffImage(bytes: Uint8Array): { mime: string; ext: string } {
+  const b = (i: number) => bytes[i];
+  if (b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4e && b(3) === 0x47) return { mime: "image/png", ext: "png" };
+  if (b(0) === 0xff && b(1) === 0xd8 && b(2) === 0xff) return { mime: "image/jpeg", ext: "jpg" };
+  throw new VectorError("INVALID_IMAGE", "not a PNG or JPEG");
+}
+
+/**
+ * One open document: its undo history and asset bytes. Executes edit, read and render operations;
+ * file operations (create/open/save/close) belong to the Workspace.
+ */
+export class DocumentSession {
+  private readonly history: History;
+  /** Asset bytes by id. Only grows: undone assets keep their bytes so redo finds the same object. */
+  private readonly bytes: Map<string, Uint8Array>;
+  private readonly preview: Uint8Array | undefined;
+  private isDirty = false;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    file: VctFile,
+    private readonly deps: SessionDeps,
+  ) {
+    this.history = new History(file.document);
+    this.bytes = new Map(file.assets);
+    this.preview = file.preview;
+  }
+
+  get file(): VctFile {
+    const doc = this.history.doc;
+    const assets = new Map<string, Uint8Array>();
+    for (const id of Object.keys(doc.assets)) {
+      const b = this.bytes.get(id);
+      if (b) assets.set(id, b);
+    }
+    return this.preview ? { document: doc, assets, preview: this.preview } : { document: doc, assets };
+  }
+
+  get dirty(): boolean {
+    return this.isDirty;
+  }
+
+  /** Called by the Workspace after a successful save. */
+  markSaved(): void {
+    this.isDirty = false;
+  }
+
+  /** Runs one operation (serialized with any other in flight). Every error is a VectorError. */
+  apply<O extends SessionOperation>(op: O): Promise<ResultOf<O["op"]>> {
+    const run = this.queue.then(async () => {
+      try {
+        if (!SESSION_OPS.has(op.op)) throw new VectorError("INVALID_OPERATION", `${op.op} is not a document operation`);
+        return (await this.dispatch(op)) as ResultOf<O["op"]>;
+      } catch (e) {
+        throw toVectorError(e);
+      }
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  // ---------- dispatch ----------
+
+  private async dispatch(op: SessionOperation): Promise<unknown> {
+    switch (op.op) {
+      case "summary":
+        return { summary: this.summary() };
+      case "getNode":
+        return this.getNode(op);
+      case "createNode":
+        return this.createNode(op);
+      case "updateNode":
+        return this.updateNode(op);
+      case "deleteNode":
+        return this.edit(op.op, [{ type: "deleteNode", id: op.id }]);
+      case "groupNodes":
+        return this.groupNodes(op);
+      case "reorderNode":
+        return this.reorderNode(op);
+      case "addVariable":
+        return this.edit(op.op, [{ type: "addVariable", variable: op.variable as never }]);
+      case "setVariable":
+        return this.edit(op.op, [{ type: "setVariable", name: op.name, value: op.value as never }]);
+      case "bindVariable":
+        return this.bindVariable(op);
+      case "undo":
+        if (!this.history.canUndo()) throw new VectorError("NOTHING_TO_UNDO");
+        this.history.undo();
+        this.isDirty = true;
+        return { summary: this.summary() };
+      case "redo":
+        if (!this.history.canRedo()) throw new VectorError("NOTHING_TO_REDO");
+        this.history.redo();
+        this.isDirty = true;
+        return { summary: this.summary() };
+      case "importImage":
+        return this.importImage(op);
+      case "importPdf":
+        return this.importPdf(op);
+      case "renderPreview":
+        return this.renderPreview(op);
+      case "export":
+        return this.export(op);
+    }
+  }
+
+  private get doc(): VectorDocument {
+    return this.history.doc;
+  }
+
+  private summary() {
+    return summarizeDocument(this.doc, fontLibraryFor(this.file));
+  }
+
+  /**
+   * Executes `commands` as one batch = one history entry. Fonts needed by the text nodes in
+   * `fontNodeIds` (as they are after the batch) are embedded in the same batch. Bytes enter the
+   * session only once the batch succeeded, so a failure changes nothing.
+   */
+  private async edit(
+    label: string,
+    commands: Command[],
+    opts: { bytes?: Map<string, Uint8Array>; fontNodeIds?: string[]; ids?: string[] } = {},
+  ): Promise<EditResult> {
+    const newBytes = new Map(opts.bytes);
+    let all = commands;
+    if (opts.fontNodeIds && opts.fontNodeIds.length > 0) {
+      const simulated = applyCommand(this.doc, { type: "batch", label, commands }).doc;
+      const texts: SceneNode[] = [];
+      for (const id of opts.fontNodeIds) {
+        const f = findNode(simulated, id);
+        if (f?.node.type === "text") texts.push(f.node);
+      }
+      if (texts.length > 0) {
+        // Only the touched texts are checked: an unrelated missing font must not block this edit.
+        const probe: VectorDocument = {
+          ...simulated,
+          layers: [{ id: "probe", name: "", visible: true, locked: false, children: texts }],
+        };
+        const fonts = await ensureFontAssets({ document: probe, assets: this.bytes }, this.deps.systemFonts);
+        all = [...commands, ...fonts.commands];
+        for (const [id, b] of fonts.assets) newBytes.set(id, b);
+      }
+    }
+    this.history.execute({ type: "batch", label, commands: all });
+    for (const [id, b] of newBytes) this.bytes.set(id, b);
+    this.isDirty = true;
+    const out: EditResult = { summary: this.summary() };
+    if (opts.ids) out.ids = opts.ids;
+    return out;
+  }
+
+  /** Parent for a new node: the given one, else the first layer (created in the batch if none). */
+  private target(parentId: string | undefined): { parentId: string; pre: Command[] } {
+    if (parentId !== undefined) return { parentId, pre: [] };
+    const first = this.doc.layers[0];
+    if (first) return { parentId: first.id, pre: [] };
+    const layer = createLayer("Capa 1");
+    return { parentId: layer.id, pre: [{ type: "createLayer", layer }] };
+  }
+
+  /** Rewrites a family that differs from a known one only by case to the exact known spelling. */
+  private canonicalFamily(family: string): string {
+    const known = [
+      ...Object.values(this.doc.assets).flatMap((a) => (a.kind === "font" && a.family ? [a.family] : [])),
+      ...this.deps.systemFonts.families(),
+    ];
+    if (known.includes(family)) return family;
+    const lower = family.toLowerCase();
+    return known.find((k) => k.toLowerCase() === lower) ?? family;
+  }
+
+  private canonicalFont(font: unknown): unknown {
+    if (isPlainObject(font) && typeof font.family === "string") {
+      return { ...font, family: this.canonicalFamily(font.family) };
+    }
+    return font;
+  }
+
+  // ---------- reads ----------
+
+  private getNode(op: Of<"getNode">): GetNodeResult {
+    const found = findNode(this.doc, op.id);
+    if (!found) throw new VectorError("NODE_NOT_FOUND", op.id);
+    const fonts = fontLibraryFor(this.file);
+    const bounds = findSummary(summarizeDocument(this.doc, fonts).layers, op.id)?.bounds ?? null;
+    const out: GetNodeResult = { node: found.node, bounds };
+    if (found.node.type === "text") {
+      const r = findNode(resolveDocument(this.doc, fonts).doc, op.id)?.node;
+      if (r?.type === "text") out.resolved = { text: r.content };
+    }
+    return out;
+  }
+
+  // ---------- edits ----------
+
+  private buildNode(input: Partial_): SceneNode {
+    const { type, ...partial } = input;
+    const mode = this.doc.colorMode;
+    if (type === "group" && "children" in partial) {
+      throw new VectorError("INVALID_OPERATION", "a group cannot be created with children: use groupNodes");
+    }
+    if (type === "text" && "font" in partial) partial.font = this.canonicalFont(partial.font);
+    if (partial.id === undefined) partial.id = newId();
+
+    // transform/style/font may be partial: merge them over the factory defaults.
+    const merge = (defaults: SceneNode): SceneNode => {
+      const out: Partial_ = { ...defaults, ...partial };
+      for (const k of ["transform", "style", "font"]) {
+        const d = (defaults as Partial_)[k];
+        const p = partial[k];
+        if (isPlainObject(d) && isPlainObject(p)) out[k] = { ...d, ...p };
+      }
+      return out as SceneNode;
+    };
+    const asset = (): string => {
+      const a = partial.asset;
+      if (typeof a !== "string") throw new VectorError("INVALID_OPERATION", `${String(type)} needs an "asset" id`);
+      if (!Object.prototype.hasOwnProperty.call(this.doc.assets, a)) throw new CommandError("ASSET_NOT_FOUND", a);
+      return a;
+    };
+    switch (type) {
+      case "rect":
+        return merge(createRect({}, mode));
+      case "ellipse":
+        return merge(createEllipse({}, mode));
+      case "line":
+        return merge(createLine({}, mode));
+      case "path":
+        return merge(createPath({}, mode));
+      case "text":
+        return merge(createText({}, mode));
+      case "image":
+        return merge(createImage(asset(), {}, mode));
+      case "reference":
+        return merge(createReference(asset(), {}, mode));
+      case "group":
+        return merge(createGroup([]));
+      default:
+        throw new VectorError("INVALID_OPERATION", `unknown node type ${String(type)}`);
+    }
+  }
+
+  private createNode(op: Of<"createNode">): Promise<EditResult> {
+    const node = this.buildNode(op.node);
+    const { parentId, pre } = this.target(op.parentId);
+    const create: Command =
+      op.index === undefined ? { type: "createNode", parentId, node } : { type: "createNode", parentId, index: op.index, node };
+    return this.edit(op.op, [...pre, create], { ids: [node.id], fontNodeIds: [node.id] });
+  }
+
+  private updateNode(op: Of<"updateNode">): Promise<EditResult> {
+    const found = findNode(this.doc, op.id);
+    if (!found) throw new VectorError("NODE_NOT_FOUND", op.id);
+    const patch = { ...op.patch };
+    if (found.node.type === "text" && "font" in patch) patch.font = this.canonicalFont(patch.font);
+    return this.edit(op.op, [{ type: "updateNode", id: op.id, patch }], { fontNodeIds: [op.id] });
+  }
+
+  private groupNodes(op: Of<"groupNodes">): Promise<EditResult> {
+    const group = groupCommands(this.doc, op.ids, op.clip === undefined ? {} : { clip: op.clip });
+    const first = group.type === "batch" ? group.commands[0] : undefined;
+    const ids = first?.type === "createNode" ? [first.node.id] : [];
+    return this.edit(op.op, [group], { ids });
+  }
+
+  private reorderNode(op: Of<"reorderNode">): Promise<EditResult> {
+    const found = findNode(this.doc, op.id);
+    if (!found) throw new VectorError("NODE_NOT_FOUND", op.id);
+    const parentId = op.parentId ?? found.parent.id;
+    return this.edit(op.op, [{ type: "moveNode", id: op.id, parentId, index: op.index }]);
+  }
+
+  private bindVariable(op: Of<"bindVariable">): Promise<EditResult> {
+    const found = findNode(this.doc, op.id);
+    if (!found) throw new VectorError("NODE_NOT_FOUND", op.id);
+    if (!this.doc.variables.some((v) => v.name === op.variable)) throw new CommandError("VARIABLE_NOT_FOUND", op.variable);
+    const bindings = [
+      ...found.node.bindings.filter((b) => b.property !== op.property),
+      { property: op.property, variable: op.variable },
+    ];
+    return this.edit(op.op, [{ type: "updateNode", id: op.id, patch: { bindings } }]);
+  }
+
+  // ---------- imports ----------
+
+  private async read(path: string): Promise<Uint8Array> {
+    try {
+      return await this.deps.readFile(path);
+    } catch (e) {
+      throw new VectorError("FILE_NOT_FOUND", `${path}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  private async importImage(op: Of<"importImage">): Promise<EditResult> {
+    const bytes = await this.read(op.imagePath);
+    const { mime, ext } = sniffImage(bytes);
+    const px = await imageSize(bytes);
+    const id = newId();
+    const asset: Asset = {
+      id,
+      kind: "image",
+      mime,
+      path: `assets/${id}.${ext}`,
+      name: basename(op.imagePath),
+      width: px.width,
+      height: px.height,
+    };
+    const width = op.width ?? (px.width * MM_PER_INCH) / IMPORT_DPI;
+    const height = px.width > 0 ? (width * px.height) / px.width : 0;
+    const node = createImage(
+      id,
+      {
+        name: asset.name,
+        width,
+        height,
+        transform: { x: op.x ?? 0, y: op.y ?? 0, rotation: 0, scaleX: 1, scaleY: 1 },
+      },
+      this.doc.colorMode,
+    );
+    const { parentId, pre } = this.target(op.parentId);
+    return this.edit(
+      op.op,
+      [...pre, { type: "addAsset", asset }, { type: "createNode", parentId, node }],
+      { bytes: new Map([[id, bytes]]), ids: [node.id] },
+    );
+  }
+
+  private async importPdf(op: Of<"importPdf">): Promise<EditResult> {
+    const bytes = await this.read(op.pdfPath);
+    const info = await pdfInfo(bytes);
+    const page = op.page ?? 1;
+    const size = info.pages[page - 1];
+    if (page < 1 || !size) throw new VectorError("PAGE_OUT_OF_RANGE", `page ${page} of ${info.pageCount}`);
+    const id = newId();
+    const asset: Asset = {
+      id,
+      kind: "pdf",
+      mime: "application/pdf",
+      path: `assets/${id}.pdf`,
+      name: basename(op.pdfPath),
+    };
+    const node = createReference(
+      id,
+      { name: asset.name, page, width: size.width, height: size.height, locked: true, opacity: 0.5 },
+      this.doc.colorMode,
+    );
+    const { parentId, pre } = this.target(op.parentId);
+    return this.edit(
+      op.op,
+      [...pre, { type: "addAsset", asset }, { type: "createNode", parentId, node }],
+      { bytes: new Map([[id, bytes]]), ids: [node.id] },
+    );
+  }
+
+  // ---------- render and export ----------
+
+  private async renderPreview(op: Of<"renderPreview">): Promise<ResultOf<"renderPreview">> {
+    const r = await renderPng(this.file, {
+      dpi: op.dpi ?? 96,
+      includeReferences: op.includeReferences ?? true,
+      maxPx: 4096,
+      ...(op.nodeId !== undefined ? { nodeId: op.nodeId } : {}),
+    });
+    return { png: Buffer.from(r.png).toString("base64"), width: r.width, height: r.height, dpi: r.dpi };
+  }
+
+  /** Embeds every font the document needs that is not embedded yet, as its own history entry. */
+  private async embedFonts(): Promise<void> {
+    const { commands, assets } = await ensureFontAssets(this.file, this.deps.systemFonts);
+    if (commands.length === 0) return;
+    this.history.execute({ type: "batch", label: "embedFonts", commands });
+    for (const [id, b] of assets) this.bytes.set(id, b);
+    this.isDirty = true;
+  }
+
+  private async export(op: Of<"export">): Promise<ResultOf<"export">> {
+    const dir = dirname(op.outPath);
+    try {
+      if (!(await stat(dir)).isDirectory()) throw new Error("not a directory");
+    } catch (e) {
+      throw new VectorError("EXPORT_FAILED", `${dir}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    await this.embedFonts();
+    const file = this.file;
+    const includeReferences = op.includeReferences ?? false;
+    let out: Uint8Array;
+    switch (op.format) {
+      case "pdf":
+        out = await exportPdf(file.document, { assets: file.assets, fonts: fontLibraryFor(file), includeReferences });
+        break;
+      case "svg":
+        out = new TextEncoder().encode(
+          exportSvg(file.document, { assets: file.assets, fonts: fontLibraryFor(file), includeReferences }),
+        );
+        break;
+      case "png":
+        out = (await renderPng(file, { dpi: op.dpi ?? 300, includeReferences })).png;
+        break;
+    }
+    try {
+      await writeFile(op.outPath, out);
+    } catch (e) {
+      throw new VectorError("EXPORT_FAILED", `${op.outPath}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return { outPath: op.outPath, bytes: out.byteLength };
+  }
+}
