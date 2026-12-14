@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
 import * as nodeFs from "node:fs/promises";
-import { mkdtemp, readFile, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,15 @@ const workspace = (fs?: Partial<FsFacade>, log?: (m: string) => void) =>
     ...(log ? { log } : {}),
   });
 
-const tmp = () => mkdtemp(join(tmpdir(), "vector-ws-"));
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+const tmp = async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vector-ws-"));
+  dirs.push(dir);
+  return dir;
+};
 const exists = (p: string) =>
   stat(p).then(
     () => true,

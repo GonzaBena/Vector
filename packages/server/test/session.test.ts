@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
 import * as fsp from "node:fs/promises";
-import { mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,16 @@ const systemFonts = () =>
   ]);
 
 const P = "/tmp/doc.vct";
+
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+async function tmp(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+  dirs.push(dir);
+  return dir;
+}
 
 function newFile(): VctFile {
   return { document: createDocument({ name: "Caja", width: 300, height: 200, colorMode: "cmyk" }), assets: new Map() };
@@ -205,7 +215,7 @@ describe("fonts", () => {
     const f = newFile();
     f.document.layers[0]!.children.push(createText({ content: "Hola" }, "cmyk"));
     const s = session(f);
-    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    const dir = await tmp();
     await s.apply({ op: "export", path: P, format: "svg", outPath: join(dir, "a.svg") });
     expect(Object.values(s.file.document.assets).filter((a) => a.kind === "font")).toHaveLength(1);
     expect(s.dirty).toBe(true);
@@ -325,7 +335,7 @@ describe("render and export", () => {
   it("exports pdf, svg and png", async () => {
     const s = session();
     await s.apply({ op: "createNode", path: P, node: { type: "rect" } });
-    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    const dir = await tmp();
     for (const format of ["pdf", "svg", "png"] as const) {
       const outPath = join(dir, `out.${format}`);
       const r = await s.apply({ op: "export", path: P, format, outPath });
@@ -344,7 +354,7 @@ describe("render and export", () => {
   it("PNG export of a 500 mm page honours 300 dpi and reports it", async () => {
     const f = newFile();
     f.document.page = { width: 500, height: 100 };
-    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    const dir = await tmp();
     const outPath = join(dir, "big.png");
     const r = await session(f).apply({ op: "export", path: P, format: "png", outPath });
     expect(r.dpi).toBe(300);
@@ -355,7 +365,7 @@ describe("render and export", () => {
   it("PNG export beyond 16384 px → EXPORT_FAILED and no file", async () => {
     const f = newFile();
     f.document.page = { width: 2000, height: 100 };
-    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    const dir = await tmp();
     const outPath = join(dir, "huge.png");
     const e = await rejects(session(f).apply({ op: "export", path: P, format: "png", outPath }), "EXPORT_FAILED");
     expect(e.detail).toContain("300");
@@ -365,7 +375,7 @@ describe("render and export", () => {
   });
 
   it("export is atomic: a failed rename leaves no .tmp", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    const dir = await tmp();
     const outPath = join(dir, "target.svg");
     await writeFile(outPath, "old");
     const s = new DocumentSession(newFile(), {
@@ -510,7 +520,7 @@ describe("protocol", () => {
     f.document.assets["img"] = { id: "img", kind: "image", mime: "image/png", path: "assets/img.png", name: "x.png" };
     f.assets.set("img", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
     f.document.layers[0]!.children.push(createImage("img", {}, "cmyk"));
-    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    const dir = await tmp();
     await rejects(session(f).apply({ op: "export", path: P, format: "png", outPath: join(dir, "x.png") }), "EXPORT_FAILED");
   });
 

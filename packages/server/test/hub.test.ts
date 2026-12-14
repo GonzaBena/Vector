@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect } from "vitest";
 import { spawn } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { mkdtemp, mkdir, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,6 @@ const fonts = new SystemFonts([
 ]);
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
-const tmp = () => mkdtemp(join(tmpdir(), "vector-hub-"));
 const createOp = (path: string) =>
   ({ op: "create", path, name: "Caja", width: 300, height: 200, colorMode: "cmyk" }) as const;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -29,6 +28,13 @@ const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!();
 });
+
+/** A fresh temp dir, removed after the test (after everything registered later is cleaned up). */
+async function tmp(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "vector-hub-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
 
 async function serve(opts: { editorDir?: string; editorTimeoutMs?: number } = {}) {
   const workspace = new Workspace({ systemFonts: fonts, log: () => {} });

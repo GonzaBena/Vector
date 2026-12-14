@@ -1,5 +1,5 @@
 import { createServer } from "node:net";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,6 @@ export const fonts = () =>
     { family: "Noto Sans", weight: 400, style: "normal", path: fontFx("NotoSans-Regular.ttf") },
     { family: "Noto Sans", weight: 700, style: "normal", path: fontFx("NotoSans-Bold.ttf") },
   ]);
-export const tmp = () => mkdtemp(join(tmpdir(), "vector-mcp-"));
 
 /** A port that was free a moment ago (fetch refuses some low ports such as 1). */
 export async function freePort(): Promise<number> {
@@ -31,6 +30,13 @@ export async function freePort(): Promise<number> {
 export const cleanups: Array<() => Promise<void>> = [];
 export async function runCleanups(): Promise<void> {
   while (cleanups.length) await cleanups.pop()!();
+}
+
+/** A fresh temp dir, removed by `runCleanups`. */
+export async function tmp(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "vector-mcp-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  return dir;
 }
 
 export async function connect(backend: Backend) {
