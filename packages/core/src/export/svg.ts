@@ -17,9 +17,9 @@ export type ExportOptions = {
 };
 
 export class ExportError extends Error {
-  readonly code: "MISSING_ASSET";
+  readonly code: "MISSING_ASSET" | "UNSUPPORTED_ASSET";
   readonly detail?: string;
-  constructor(code: "MISSING_ASSET", detail?: string) {
+  constructor(code: "MISSING_ASSET" | "UNSUPPORTED_ASSET", detail?: string) {
     super(detail ? `${code}: ${detail}` : code);
     this.name = "ExportError";
     this.code = code;

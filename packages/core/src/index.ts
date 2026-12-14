@@ -20,3 +20,4 @@ export { resolveDocument, type ResolveIssue, type ResolvedDocument } from "./var
 export * from "./vct/migrations";
 export * from "./vct/vct";
 export { exportSvg, ExportError, type ExportOptions } from "./export/svg";
+export { exportPdf } from "./export/pdf";
