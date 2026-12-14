@@ -23,6 +23,7 @@ function fakeApi(tree: Record<string, DirEntry[]>) {
     listDir: vi.fn(async (d?: string): Promise<DirListing> => {
       const at = d ?? HOME;
       const entries = tree[at];
+      if (at === "/net") throw new ApiError("NETWORK", "fetch failed");
       if (entries === undefined) throw new ApiError("FILE_NOT_FOUND", at);
       const parent = at === "/" ? null : at.slice(0, at.lastIndexOf("/")) || "/";
       return { dir: at, parent, entries };
@@ -371,5 +372,120 @@ describe("submenus", () => {
     expect(d.textContent).toContain("Podés deshacer el cambio con Ctrl+Z");
     fireEvent.click(within(d).getByRole("button", { name: "Convertir" }));
     await waitFor(() => expect(exec).toHaveBeenCalledWith([expect.objectContaining({})], "Modo de color"));
+  });
+});
+
+const makeDirty = async (store: { getSnapshot(): { dirty: boolean } }, hub: { path: string; emit(e: never): void }) => {
+  act(() => hub.emit({ type: "changed", path: hub.path, version: 1, dirty: true, op: "commands", source: "editor" } as never));
+  await waitFor(() => expect(store.getSnapshot().dirty).toBe(true));
+};
+
+describe("review fixes", () => {
+  it("switching from a clean document opens the new one without closing the old one", async () => {
+    const { store } = await setup({ open: true });
+    const close = vi.spyOn(store, "close");
+    const open = vi.spyOn(store, "open");
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    fireEvent.doubleClick(await within(await dialog("Abrir documento")).findByText("a.vct"));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(`${HOME}/a.vct`));
+    await waitFor(() => expect(store.getSnapshot().path).toBe(`${HOME}/a.vct`));
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("dirty + Guardar saves, then opens the new one, without closing", async () => {
+    const { store, hub } = await setup({ open: true });
+    await makeDirty(store, hub);
+    const calls: string[] = [];
+    vi.spyOn(store, "save").mockImplementation(async () => void calls.push("save"));
+    const close = vi.spyOn(store, "close");
+    vi.spyOn(store, "open").mockImplementation(async (p: string) => void calls.push(`open ${p}`));
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    fireEvent.doubleClick(await within(await dialog("Abrir documento")).findByText("a.vct"));
+    fireEvent.click(within(await dialog("¿Guardar los cambios?")).getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(calls).toEqual(["save", `open ${HOME}/a.vct`]));
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("a network failure listing a recent's folder shows Spanish text, no raw code", async () => {
+    localStorage.setItem("vector.recent", JSON.stringify(["/net/x.vct"]));
+    await setup();
+    fireEvent.click(within(screen.getByRole("list", { name: "Recientes" })).getByRole("button", { name: /x\.vct/ }));
+    const alert = await screen.findByText(/No hay conexión con el servidor/);
+    const text = alert.closest(".toasts")!.textContent!;
+    expect(text).not.toContain("HUB_UNKNOWN");
+    expect(text).not.toContain("NETWORK");
+  });
+
+  it("the top bar's Deshacer sends undo", async () => {
+    const { store, hub } = await setup({ open: true });
+    await makeDirty(store, hub);
+    const undo = vi.spyOn(store, "undo").mockResolvedValue();
+    const button = screen.getByRole("button", { name: "Deshacer" }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
+    expect((screen.getByRole("button", { name: "Rehacer" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("Esc does not dismiss the recovery dialog", async () => {
+    const { store, hub } = await setup();
+    const request = hub.request.bind(hub);
+    vi.spyOn(hub, "request").mockImplementation((op: Record<string, unknown>) =>
+      op.op === "open" && op.recover === undefined ? Promise.reject(new HubError("RECOVERY_AVAILABLE")) : request(op),
+    );
+    await act(async () => {
+      await store.open(hub.path);
+    });
+    const d = await dialog("Hay cambios sin guardar");
+    fireEvent.keyDown(d, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Hay cambios sin guardar" })).toBeTruthy();
+  });
+
+  it("a save still succeeds when storage throws", async () => {
+    const { store } = await setup({ open: true });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    const save = vi.spyOn(store, "save").mockResolvedValue();
+    const { FileFlows } = await import("../src/actions/file");
+    const flows = new FileFlows(store, fakeApi(TREE));
+    await expect(flows.save()).resolves.toBeUndefined();
+    expect(save).toHaveBeenCalled();
+    expect(flows.getSnapshot().recent[0]).toBe(store.getSnapshot().path);
+  });
+
+  it("an MCP close while the unsaved dialog is up drops the dialog and still opens what was asked", async () => {
+    const { store, hub } = await setup({ open: true });
+    await makeDirty(store, hub);
+    const open = vi.spyOn(store, "open");
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    fireEvent.doubleClick(await within(await dialog("Abrir documento")).findByText("a.vct"));
+    await dialog("¿Guardar los cambios?");
+    act(() => hub.emit({ type: "closed", path: hub.path }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(`${HOME}/a.vct`));
+    await waitFor(() => expect(store.getSnapshot().path).toBe(`${HOME}/a.vct`));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Ctrl+S during a save in flight sends no second save", async () => {
+    const { store } = await setup({ open: true });
+    let finish!: () => void;
+    const save = vi.spyOn(store, "save").mockImplementation(() => new Promise<void>((r) => (finish = r)));
+    key({ key: "s", code: "KeyS", ctrlKey: true });
+    key({ key: "s", code: "KeyS", ctrlKey: true });
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+  });
+
+  it("asks before unloading the page only while there are unsaved changes", async () => {
+    const { store, hub } = await setup({ open: true });
+    const unload = () => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(unload()).toBe(false);
+    await makeDirty(store, hub);
+    expect(unload()).toBe(true);
   });
 });

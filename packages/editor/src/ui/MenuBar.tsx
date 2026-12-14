@@ -277,13 +277,13 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null }: Props) {
         ))}
       </nav>
       <div className="vsep" />
-      <button type="button" className="btn" aria-label="Deshacer">
+      <button type="button" className="btn" aria-label="Deshacer" {...actionButton(registry, "edit.undo", state, ctx)}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
           <path d="M9 14L4 9l5-5" />
           <path d="M4 9h11a5 5 0 010 10h-3" />
         </svg>
       </button>
-      <button type="button" className="btn" aria-label="Rehacer">
+      <button type="button" className="btn" aria-label="Rehacer" {...actionButton(registry, "edit.redo", state, ctx)}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
           <path d="M15 14l5-5-5-5" />
           <path d="M20 9H9a5 5 0 000 10h3" />
@@ -314,6 +314,13 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null }: Props) {
       <ZoomControl registry={registry} state={state} ctx={ctx} />
     </header>
   );
+}
+
+/** A toolbar button's `disabled` and `onClick` from the registry's action `id`. */
+function actionButton(registry: ActionRegistry, id: string, state: EditorState, ctx: ActionContext) {
+  const a = registry.get(id);
+  const enabled = a !== undefined && !a.plan3b && a.enabled(state);
+  return { disabled: !enabled, onClick: () => enabled && void a.run(ctx) };
 }
 
 /** The design's "− 100% +": Alejar, the zoom, Acercar. */

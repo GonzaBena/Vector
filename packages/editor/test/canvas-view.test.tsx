@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRect } from "@vector/core";
 import { App } from "../src/App";
-import { fakeStore } from "./fake-hub";
+import { fakeStore, idleApi } from "./fake-hub";
 
 /** jsdom has no canvas, layout or ResizeObserver: give the canvas a recording context and a size. */
 class FakeResizeObserver {
@@ -44,7 +44,7 @@ afterEach(() => {
 
 async function openApp() {
   const { store, hub } = fakeStore();
-  const view = render(<App store={store} />);
+  const view = render(<App store={store} api={idleApi} />);
   await act(async () => {
     await store.open(hub.path);
   });
@@ -56,7 +56,7 @@ const tool = (name: string) => screen.getByRole("button", { name }).getAttribute
 
 describe("canvas", () => {
   it("without a document shows the empty state and no canvas", () => {
-    render(<App store={fakeStore().store} />);
+    render(<App store={fakeStore().store} api={idleApi} />);
     expect(screen.getByText("Abrí o creá un documento")).toBeTruthy();
     expect(document.querySelector("canvas")).toBeNull();
   });
@@ -147,7 +147,7 @@ describe("canvas", () => {
   });
 
   it("the view actions are disabled without a document, except rulers and panel", () => {
-    render(<App store={fakeStore().store} />);
+    render(<App store={fakeStore().store} api={idleApi} />);
     fireEvent.click(screen.getByRole("button", { name: "Ver" }));
     const menu = screen.getByRole("menu", { name: "Ver" });
     const enabled = (name: RegExp) => !(within(menu).getByRole("menuitem", { name }) as HTMLButtonElement).disabled;
@@ -233,7 +233,7 @@ describe("canvas", () => {
     const { store, hub } = fakeStore();
     const rect = createRect({ name: "fondo-frente", width: 70, height: 110, transform: { x: 70, y: 50, rotation: 0, scaleX: 1, scaleY: 1 } });
     hub.document.layers[0]!.children = [rect, createRect({ name: "otro" })];
-    render(<App store={store} />);
+    render(<App store={store} api={idleApi} />);
     await act(async () => {
       await store.open(hub.path);
     });
@@ -258,7 +258,7 @@ describe("canvas", () => {
   it("a pointercancel during a drag drops the preview and sends nothing", async () => {
     const { store, hub } = fakeStore();
     hub.document.layers[0]!.children = [createRect({ width: 210, height: 297 })];
-    render(<App store={store} />);
+    render(<App store={store} api={idleApi} />);
     await act(async () => {
       await store.open(hub.path);
     });

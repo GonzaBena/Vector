@@ -1,4 +1,5 @@
 import { createDocument } from "@vector/core";
+import type { FileApi } from "../src/net/api";
 import { DocStore } from "../src/doc/doc-store";
 import type { HubClient, HubStatus, WorkspaceEvent } from "../src/net/hub-client";
 
@@ -54,3 +55,6 @@ export function fakeStore(): { hub: FakeHub; store: DocStore } {
   const hub = new FakeHub();
   return { hub, store: new DocStore(hub as unknown as HubClient) };
 }
+
+/** An `/api` that never answers: App's folder and version requests stay pending (no network, no late renders). */
+export const idleApi: FileApi = { listDir: () => new Promise(() => {}), health: () => new Promise(() => {}) };

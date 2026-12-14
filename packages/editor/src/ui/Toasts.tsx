@@ -29,7 +29,7 @@ export function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-/** The editor's wording for the errors the file flows can hit (the rest show their code). */
+/** The editor's wording for error codes; any other code gets `FALLBACK` (no raw code is shown). */
 const ERROR_TEXT: Record<string, string> = {
   FILE_NOT_FOUND: "No se encontró el archivo",
   FILE_EXISTS: "Ya existe un archivo con ese nombre",
@@ -41,7 +41,13 @@ const ERROR_TEXT: Record<string, string> = {
   BUSY: "El servidor está ocupado; probá de nuevo",
   HUB_UNAVAILABLE: "No hay conexión con el servidor",
   NETWORK: "No hay conexión con el servidor",
+  NODE_NOT_FOUND: "El objeto ya no existe",
+  NOTHING_TO_UNDO: "No hay nada para deshacer",
+  NOTHING_TO_REDO: "No hay nada para rehacer",
 };
+const FALLBACK = "No se pudo completar la operación";
+/** Codes whose detail (a path, the system's reason) helps: shown after the text. */
+const WITH_DETAIL = new Set(["FILE_NOT_FOUND", "FILE_EXISTS", "FILE_CHANGED", "INVALID_VCT", "INVALID_PATH", "WRITE_FAILED"]);
 
 function text(n: Notice): string {
   switch (n.kind) {
@@ -49,10 +55,11 @@ function text(n: Notice): string {
       return `Claude editó «${n.label}»`;
     case "saved":
       return `Guardado · ${baseName(n.path)} · ${formatBytes(n.bytes)}`;
-    case "error":
+    case "error": {
       if (n.message !== undefined) return n.message;
-      if (ERROR_TEXT[n.code] !== undefined) return n.detail === undefined ? ERROR_TEXT[n.code]! : `${ERROR_TEXT[n.code]!} · ${n.detail}`;
-      return n.detail === undefined ? `Error: ${n.code}` : `Error: ${n.code} · ${n.detail}`;
+      const t = ERROR_TEXT[n.code] ?? FALLBACK;
+      return n.detail !== undefined && WITH_DETAIL.has(n.code) ? `${t} · ${n.detail}` : t;
+    }
     case "autosave-failed":
       return `No se pudo autoguardar: ${n.detail}`;
     case "closed":

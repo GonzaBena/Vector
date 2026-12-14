@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRect } from "@vector/core";
 import { App } from "../src/App";
-import { fakeStore } from "./fake-hub";
+import { fakeStore, idleApi } from "./fake-hub";
 
 // Counts the toolbar's renders: it stands for the layout around the canvas (menus, panels).
 const renders = vi.hoisted(() => ({ toolbar: 0 }));
@@ -39,7 +39,7 @@ afterEach(() => {
 describe("pointer moves over the canvas", () => {
   it("update the status bar's position without re-rendering the layout", async () => {
     const { store, hub } = fakeStore();
-    render(<App store={store} />);
+    render(<App store={store} api={idleApi} />);
     await act(async () => {
       await store.open(hub.path);
     });
@@ -58,7 +58,7 @@ describe("pointer moves over the canvas", () => {
     const { store, hub } = fakeStore();
     // A rect over the whole page: the canvas' center is on it.
     hub.document.layers[0]!.children = [createRect({ width: 210, height: 297 })];
-    render(<App store={store} />);
+    render(<App store={store} api={idleApi} />);
     await act(async () => {
       await store.open(hub.path);
     });

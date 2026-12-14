@@ -7,7 +7,8 @@ export function RecoveryDialog({ flows, path }: { flows: FileFlows; path: string
   return (
     <Dialog
       title="Hay cambios sin guardar"
-      onCancel={() => flows.dismiss()}
+      // No way out but an answer: dismissed, the pending recovery would never come back.
+      onCancel={() => {}}
       onDefault={() => void flows.recover(true)}
       footer={
         <>

@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { App } from "../src/App";
 import { formatBytes } from "../src/ui/Toasts";
-import { fakeStore } from "./fake-hub";
+import { fakeStore, idleApi } from "./fake-hub";
 
 afterEach(cleanup);
 
 async function setup() {
   const { hub, store } = fakeStore();
-  render(<App store={store} />);
+  render(<App store={store} api={idleApi} />);
   await act(async () => {
     hub.setStatus("open");
     await store.open(hub.path);

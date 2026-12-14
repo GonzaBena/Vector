@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { App } from "../src/App";
-import { fakeStore } from "./fake-hub";
+import { fakeStore, idleApi } from "./fake-hub";
 
 afterEach(cleanup);
 
-const renderApp = () => render(<App store={fakeStore().store} />);
+const renderApp = () => render(<App store={fakeStore().store} api={idleApi} />);
 
 describe("App shell", () => {
   it("opens no WebSocket: the connection is built outside App (main.tsx)", () => {

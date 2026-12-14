@@ -104,6 +104,17 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
     document.title = doc.path === null ? "Vector" : `${doc.dirty ? "• " : ""}${baseName(doc.path)} — Vector`;
   }, [doc.path, doc.dirty]);
 
+  // With unsaved changes the browser asks before leaving the page (Ctrl+W in a tab closes it).
+  useEffect(() => {
+    if (doc.path === null || !doc.dirty) return;
+    const onUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  }, [doc.path, doc.dirty]);
+
   return (
     <div className="app">
       <MenuBar registry={actions} state={state} ctx={ctx} aiEdit={aiEdit} home={home} />

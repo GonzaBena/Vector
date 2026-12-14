@@ -1,4 +1,5 @@
 import { applyCommand, type ColorMode, type Command, type VectorDocument } from "@vector/core";
+import { ApiError } from "../net/api";
 import { HubError, type HubClient, type HubStatus, type WorkspaceEvent } from "../net/hub-client";
 
 /**
@@ -107,9 +108,9 @@ export class DocStore {
     this.notify(n);
   }
 
-  /** Shows a failed operation as an error notice. */
+  /** Shows a failed operation (hub or `/api`) as an error notice. */
   reportError(e: unknown): void {
-    if (e instanceof HubError) {
+    if (e instanceof HubError || e instanceof ApiError) {
       this.notify({ kind: "error", code: e.code, ...(e.detail === undefined ? {} : { detail: e.detail }) });
     } else {
       this.notify({ kind: "error", code: "HUB_UNKNOWN", detail: e instanceof Error ? e.message : String(e) });

@@ -9,7 +9,7 @@ import { measureFrame } from "../src/tools/types";
 import { ContextBar } from "../src/ui/ContextBar";
 import { PropertiesPanel } from "../src/ui/PropertiesPanel";
 import { FakeDocStore } from "./fake-doc-store";
-import { fakeStore } from "./fake-hub";
+import { fakeStore, idleApi } from "./fake-hub";
 
 afterEach(() => {
   cleanup();
@@ -400,7 +400,7 @@ describe("shortcuts while a panel field has focus", () => {
   it("tool letters, Supr/Retroceso, Esc and Ctrl+Z stay with the field", async () => {
     const { store, hub } = fakeStore();
     hub.document.layers[0]!.children = [createRect({ width: 20, height: 10 })];
-    render(<App store={store} />);
+    render(<App store={store} api={idleApi} />);
     await act(async () => {
       await store.open(hub.path);
     });

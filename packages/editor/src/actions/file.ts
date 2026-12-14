@@ -17,8 +17,12 @@ export type DialogState =
   | { kind: "fileChanged"; path: string }
   | { kind: "fileExists"; target: string }
   | { kind: "recovery"; path: string }
-  /** `then`: what runs once the document is closed (opening another one; nothing for Ctrl+W). */
-  | { kind: "unsaved"; path: string; then: () => Promise<void> }
+  /**
+   * `then`: what the user asked for once the document is dealt with. `close` (Ctrl+W): Guardar
+   * saves and closes. `switch` (opening another one): Guardar saves and the old document stays open
+   * on the server; No guardar always closes it dropping the changes (the only way to discard them).
+   */
+  | { kind: "unsaved"; path: string; mode: "close" | "switch"; then: () => Promise<void> }
   | { kind: "colorMode"; mode: ColorMode }
   | { kind: "shortcuts" }
   | { kind: "about" };
@@ -71,9 +75,35 @@ const codeOf = (e: unknown): string | undefined => (e instanceof HubError || e i
 
 // ---------- storage ----------
 
-function readRecent(storage: Storage): string[] {
+/** `localStorage`, or null where it is disabled (reading it may throw). */
+function browserStorage(): Storage | null {
   try {
-    const v: unknown = JSON.parse(storage.getItem(RECENT_KEY) ?? "[]");
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readItem(storage: Storage | null, key: string): string | null {
+  try {
+    return storage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Storage failures (quota, disabled) never fail a flow: the value just isn't remembered. */
+function writeItem(storage: Storage | null, key: string, value: string): void {
+  try {
+    storage?.setItem(key, value);
+  } catch {
+    // not remembered
+  }
+}
+
+function readRecent(storage: Storage | null): string[] {
+  try {
+    const v: unknown = JSON.parse(readItem(storage, RECENT_KEY) ?? "[]");
     return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string").slice(0, MAX_RECENT) : [];
   } catch {
     return [];
@@ -84,14 +114,18 @@ export class FileFlows {
   private snap: FlowsSnapshot;
   private readonly listeners = new Set<() => void>();
   private lastRecovery: string | null;
+  private lastPath: string | null;
+  /** A save in flight: another one is not sent meanwhile. */
+  private saving = false;
 
   constructor(
     readonly store: DocStore,
     readonly api: FileApi,
-    private readonly storage: Storage = localStorage,
+    private readonly storage: Storage | null = browserStorage(),
   ) {
     this.snap = { dialog: null, home: null, recent: readRecent(storage) };
     this.lastRecovery = store.getSnapshot().pendingRecovery;
+    this.lastPath = store.getSnapshot().path;
   }
 
   subscribe = (fn: () => void): (() => void) => {
@@ -102,14 +136,21 @@ export class FileFlows {
   getSnapshot = (): FlowsSnapshot => this.snap;
 
   /**
-   * Starts following the store (a document that needs recovering shows its dialog) and asks the
-   * server for the home folder. Returns the stop function.
+   * Starts following the store and asks the server for the home folder. Returns the stop function.
+   * A document that needs recovering shows its dialog. When the document goes away or changes
+   * under a dialog about it (Claude closed it, another client saved it elsewhere) the dialog goes
+   * too; an unsaved-changes dialog that was switching documents goes on with the switch.
    */
   start(): () => void {
     const off = this.store.subscribe(() => {
-      const p = this.store.getSnapshot().pendingRecovery;
+      const s = this.store.getSnapshot();
+      const p = s.pendingRecovery;
       if (p !== this.lastRecovery && p !== null) this.show({ kind: "recovery", path: p });
       this.lastRecovery = p;
+      if (s.path !== this.lastPath) {
+        this.lastPath = s.path;
+        this.documentChanged();
+      }
     });
     let live = true;
     this.api.listDir().then(
@@ -124,6 +165,16 @@ export class FileFlows {
     };
   }
 
+  private documentChanged(): void {
+    const d = this.snap.dialog;
+    if (d === null) return;
+    if (d.kind === "fileChanged" || d.kind === "saveAs" || d.kind === "colorMode") this.dismiss();
+    else if (d.kind === "unsaved") {
+      this.dismiss();
+      if (d.mode === "switch") void d.then();
+    }
+  }
+
   show(dialog: DialogState): void {
     this.update({ dialog });
   }
@@ -134,11 +185,11 @@ export class FileFlows {
 
   /** Where the folder browsers start: the last folder listed, else the home folder. */
   get lastDir(): string | undefined {
-    return this.storage.getItem(LAST_DIR_KEY) ?? undefined;
+    return readItem(this.storage, LAST_DIR_KEY) ?? undefined;
   }
 
   rememberDir(dir: string): void {
-    this.storage.setItem(LAST_DIR_KEY, dir);
+    writeItem(this.storage, LAST_DIR_KEY, dir);
   }
 
   // ---------- recent ----------
@@ -153,7 +204,7 @@ export class FileFlows {
   }
 
   private setRecent(recent: string[]): void {
-    this.storage.setItem(RECENT_KEY, JSON.stringify(recent));
+    writeItem(this.storage, RECENT_KEY, JSON.stringify(recent));
     this.update({ recent });
   }
 
@@ -228,14 +279,14 @@ export class FileFlows {
   }
 
   /**
-   * Runs `next` once the current document is closed: right away when there is none, after
-   * closing it when it has no unsaved changes, after the unsaved-changes dialog otherwise.
+   * Runs `next` (opening or creating another document) right away, unless the current document
+   * has unsaved changes: then after the unsaved-changes dialog. The current document is not
+   * closed on the server (Claude may have it open too); the store just stops following it.
    */
   private async replaceCurrent(next: () => Promise<void>): Promise<void> {
     const s = this.store.getSnapshot();
-    if (s.path === null) return next();
-    if (s.dirty) return this.show({ kind: "unsaved", path: s.path, then: next });
-    if (await this.closeQuietly(false)) await next();
+    if (s.path !== null && s.dirty) return this.show({ kind: "unsaved", path: s.path, mode: "switch", then: next });
+    await next();
   }
 
   // ---------- saving ----------
@@ -258,7 +309,9 @@ export class FileFlows {
 
   /** Resolves true when saved; a conflict opens its dialog, other errors become a notice. */
   private async trySave(opts: { saveAs?: string; force?: boolean; overwrite?: boolean }): Promise<boolean> {
+    if (this.saving) return false;
     const path = this.store.getSnapshot().path;
+    this.saving = true;
     try {
       await this.store.save(opts);
     } catch (e) {
@@ -267,6 +320,8 @@ export class FileFlows {
       else if (code === "FILE_EXISTS" && opts.saveAs !== undefined) this.show({ kind: "fileExists", target: opts.saveAs });
       else this.store.reportError(e);
       return false;
+    } finally {
+      this.saving = false;
     }
     this.addRecent(this.store.getSnapshot().path);
     return true;
@@ -274,16 +329,25 @@ export class FileFlows {
 
   // ---------- closing ----------
 
+  /** Ctrl+W: closes the document on the server; with unsaved changes, asks first. */
   async close(): Promise<void> {
-    await this.replaceCurrent(() => Promise.resolve());
+    const s = this.store.getSnapshot();
+    if (s.path === null) return;
+    if (s.dirty) return this.show({ kind: "unsaved", path: s.path, mode: "close", then: () => Promise.resolve() });
+    await this.closeQuietly(false);
   }
 
-  /** The unsaved-changes dialog's answers: save (then close) or discard (close dropping them). */
+  /**
+   * The unsaved-changes dialog's answers: Guardar saves (then closes, for Ctrl+W, or goes on with
+   * the switch); No guardar closes dropping the changes, then goes on.
+   */
   async closeSaving(): Promise<void> {
     const d = this.snap.dialog;
     if (d?.kind !== "unsaved") return;
     this.dismiss();
-    if ((await this.trySave({})) && (await this.closeQuietly(false))) await d.then();
+    if (!(await this.trySave({}))) return;
+    if (d.mode === "close" && !(await this.closeQuietly(false))) return;
+    await d.then();
   }
 
   async closeDiscarding(): Promise<void> {
@@ -293,11 +357,13 @@ export class FileFlows {
     if (await this.closeQuietly(true)) await d.then();
   }
 
+  /** Resolves true once the document is closed (NOT_OPEN: someone else already closed it). */
   private async closeQuietly(discard: boolean): Promise<boolean> {
     try {
       await this.store.close(discard || undefined);
       return true;
     } catch (e) {
+      if (codeOf(e) === "NOT_OPEN") return true;
       this.store.reportError(e);
       return false;
     }
