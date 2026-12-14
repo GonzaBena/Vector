@@ -117,6 +117,8 @@ describe("parseChannel / parseHex", () => {
   it("parseChannel takes a plain number from 0 to 100; no letter, no sign", () => {
     expect(parseChannel("80")).toBe(80);
     expect(parseChannel("12,5")).toBe(12.5);
+    expect(parseChannel("20,55")).toBe(Number(formatChannel(20.55).replace(",", ".")));
+    expect(parseChannel("12,34")).toBe(12.3);
     expect(parseChannel("0")).toBe(0);
     expect(parseChannel("100")).toBe(100);
     expect(parseChannel("M 80")).toBeNull();

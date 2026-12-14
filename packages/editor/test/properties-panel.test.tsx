@@ -377,6 +377,51 @@ describe("properties panel", () => {
     expect((store.doc.layers[0]!.children[0] as typeof rect).height).toBe(0);
   });
 
+  it("arrow presses faster than the edits accumulate: two Up give +2, two Shift+Up +20", async () => {
+    const rect = createRect({ width: 20, height: 10, transform: at(5, 5) });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    const x = input("X");
+    fireEvent.focus(x);
+    fireEvent.keyDown(x, { key: "ArrowUp" });
+    fireEvent.keyDown(x, { key: "ArrowUp" });
+    await settle();
+    expect((store.doc.layers[0]!.children[0] as typeof rect).transform.x).toBe(7);
+    expect(store.execs).toHaveLength(2);
+    fireEvent.keyDown(x, { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(x, { key: "ArrowUp", shiftKey: true });
+    await settle();
+    expect((store.doc.layers[0]!.children[0] as typeof rect).transform.x).toBe(27);
+    expect(input("X").value).toBe("27");
+    // A press after the first edit landed but before the second did still adds up.
+    const exec = store.exec.bind(store);
+    const held: (() => void)[] = [];
+    vi.spyOn(store, "exec").mockImplementation((commands, label) =>
+      new Promise<void>((r) => held.push(() => void exec(commands, label).then(r))));
+    fireEvent.keyDown(x, { key: "ArrowUp" });
+    fireEvent.keyDown(x, { key: "ArrowUp" });
+    await settle();
+    act(() => held.shift()!()); // the first lands: X shows 28 while 29 is on its way
+    await settle();
+    expect(input("X").value).toBe("28");
+    fireEvent.keyDown(x, { key: "ArrowUp" });
+    for (let i = 0; i < 2; i++) {
+      await settle();
+      act(() => held.shift()!());
+    }
+    await settle();
+    expect((store.doc.layers[0]!.children[0] as typeof rect).transform.x).toBe(30);
+  });
+
+  it("a channel typed with two decimals applies the one-decimal value it shows", async () => {
+    const rect = createRect({ width: 20, height: 10 }, "cmyk");
+    const { store } = setup(docWith([rect], "cmyk"), [rect.id]);
+    await type(input("M", group("Relleno")), "20,55");
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: rect.id, patch: { style: { fill: { space: "cmyk", c: 0, m: 20.6, y: 0, k: 0, a: 1 } } } },
+    ]);
+    expect(input("M", group("Relleno")).value).toBe("20,6");
+  });
+
   it("CMYK fields: only digits and a separator can be typed; 120 reverts and sends nothing", async () => {
     const rect = createRect({ width: 20, height: 10 }, "cmyk");
     const { store } = setup(docWith([rect], "cmyk"), [rect.id]);

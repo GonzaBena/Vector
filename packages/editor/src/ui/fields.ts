@@ -67,10 +67,14 @@ export function parsePercent(text: string): number | null {
 /** `100` (whole percent) */
 export const formatPercent = (n: number): string => plain(n, 0);
 
-/** A color channel field: a plain number from 0 to 100, no sign, no letter. */
+/**
+ * A color channel field: a plain number from 0 to 100, no sign, no letter; rounded to one decimal
+ * as `formatChannel` shows it, so what is applied is what the field reads.
+ */
 export function parseChannel(text: string): number | null {
   const t = text.trim();
-  return /[+\-%]/.test(t) ? null : parsePercent(t);
+  const n = /[+\-%]/.test(t) ? null : parsePercent(t);
+  return n === null ? null : Math.round(n * 10) / 10 + 0;
 }
 
 /** `80`, `12,5` */

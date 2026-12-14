@@ -202,6 +202,33 @@ describe("color picker dialog", () => {
     ]);
   });
 
+  it("CMYK: a channel typed with two decimals applies the value it shows", async () => {
+    const rect = createRect({ width: 20, height: 10 }, "cmyk");
+    const { store } = setup(docWith([rect], "cmyk"), [rect.id]);
+    fireEvent.click(screen.getByRole("button", { name: "Elegir color de relleno" }));
+    await type(input("M", picker()), "20,55");
+    expect(input("M", picker()).value).toBe("20,6");
+    fireEvent.click(within(picker()).getByRole("button", { name: "Aplicar" }));
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: rect.id, patch: { style: { fill: cmyk(0, 20.6, 0, 0) } } },
+    ]);
+  });
+
+  it("the document switching to CMYK while it is open: Aplicar sends the color in CMYK", async () => {
+    const rect = createRect({ width: 20, height: 10 });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    fireEvent.click(screen.getByRole("button", { name: "Elegir color de relleno" }));
+    await type(input("Hexadecimal", picker()), "#ff0000");
+    const converted = docWith([{ ...rect, style: { ...rect.style, fill: cmyk(0, 0, 0, 0) } } as SceneNode], "cmyk");
+    act(() => store.setDocument(converted));
+    fireEvent.click(within(picker()).getByRole("button", { name: "Aplicar" }));
+    await settle();
+    expect(store.execs).toEqual([
+      { label: "Relleno", commands: [{ type: "updateNode", id: rect.id, patch: { style: { fill: cmyk(0, 100, 100, 0) } } }] },
+    ]);
+  });
+
   it("the stroke swatch edits the stroke (Trazo)", async () => {
     const rect = createRect({ width: 20, height: 10 });
     const { store } = setup(docWith([rect]), [rect.id]);

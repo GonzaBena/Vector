@@ -29,6 +29,15 @@ type Props = {
 export function Field({ label, value, onCommit, number, allowed = number?.allowed, prefix, style, className = "vin" }: Props) {
   // The draft lives in a ref too: Enter/Esc followed by blur must see it already cleared.
   const draft = useRef<string | null>(null);
+  /**
+   * The last arrow step sent while `value` has not caught up with it: the next step starts from it,
+   * so presses faster than the edits add up. `on` holds the values `value` may show meanwhile (the
+   * one before the first step, then each earlier step); any other value is someone else's change.
+   */
+  const stepped = useRef<{ text: string; on: (string | null)[] } | null>(null);
+  if (stepped.current !== null && (value === stepped.current.text || !stepped.current.on.includes(value))) {
+    stepped.current = null;
+  }
   const [shown, setShown] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
   const ref = useRef<HTMLInputElement>(null);
@@ -61,12 +70,15 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
       setInvalid(false);
     } else if (number && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
-      const base = number.parse(draft.current ?? value ?? "");
+      const base = number.parse(draft.current ?? stepped.current?.text ?? value ?? "");
       if (base === null) return;
       const step = (e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : 1);
       const next = Math.min(number.max, Math.max(number.min, base + step));
       setDraft(null);
-      send(number.format(next));
+      const text = number.format(next);
+      const was = stepped.current;
+      if (text !== (was?.text ?? value)) stepped.current = { text, on: was ? [...was.on, was.text] : [value] };
+      send(text);
     }
   };
 

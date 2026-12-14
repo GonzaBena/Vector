@@ -70,6 +70,10 @@ export function ColorPicker({ title, mode, initial, onPreview, onApply, onClose 
   });
   // Mirrors `state` synchronously: Enter in a field commits it and then applies, in one event.
   const current = useRef(state);
+  // The document's mode may change while the dialog is open (the mode switch, Claude): what is
+  // previewed and applied is always in the current one.
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const previewRef = useRef(onPreview);
   previewRef.current = onPreview;
   const frame = useRef(0);
@@ -91,7 +95,7 @@ export function ColorPicker({ title, mode, initial, onPreview, onApply, onClose 
     frame.current ||= requestAnimationFrame(() => {
       frame.current = 0;
       previewed.current = true;
-      previewRef.current(current.current.color);
+      previewRef.current(convertColor(current.current.color, modeRef.current));
     });
   };
   /** From the square or the slider. */
@@ -109,7 +113,7 @@ export function ColorPicker({ title, mode, initial, onPreview, onApply, onClose 
     applied.current = true;
     cancelAnimationFrame(frame.current);
     frame.current = 0;
-    onApply(current.current.color);
+    onApply(convertColor(current.current.color, modeRef.current));
     onClose();
   };
 
