@@ -37,8 +37,8 @@ const RADIUS_LABELS = ["Superior izquierda", "Superior derecha", "Inferior derec
 const sameColor = (a: Color | null, b: Color | null) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * The commands that apply `patchFor` to the objects of `ids` still selectable in `doc` (one that
- * was deleted, locked or hidden meanwhile is skipped).
+ * The commands that apply `patchFor` to the objects of `ids` still editable in `doc` (one that was
+ * deleted or locked meanwhile is skipped; hidden ones are kept).
  */
 function commandsFor(doc: VectorDocument, ids: readonly string[], patchFor: PatchFor): Command[] {
   const out: Command[] = [];
