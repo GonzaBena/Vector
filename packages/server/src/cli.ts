@@ -65,7 +65,11 @@ export async function main(argv: string[]): Promise<void> {
 
   let stopping = false;
   const stop = () => {
-    if (stopping) return;
+    if (stopping) {
+      // A second signal while closing: give up waiting.
+      process.stderr.write("cierre forzado\n");
+      process.exit(1);
+    }
     stopping = true;
     server.close().then(
       () => process.exit(0),

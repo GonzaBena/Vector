@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect } from "vitest";
 import { spawn } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { mkdtemp, mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,23 @@ async function serve(opts: { editorDir?: string; editorTimeoutMs?: number } = {}
   const server = await startServer({ port: 0, workspace, ...opts });
   cleanups.push(() => server.close());
   return { server, workspace };
+}
+
+/** Makes every workspace operation take `ms` longer, so a test can act while one is in flight. */
+function slowDown(workspace: Workspace, ms: number) {
+  const orig = workspace.handle.bind(workspace) as (op: unknown) => Promise<unknown>;
+  workspace.handle = (async (op: unknown) => {
+    await sleep(ms);
+    return orig(op);
+  }) as typeof workspace.handle;
+}
+
+/** Sends hello + opened without waiting for the answer. */
+async function rawEditor(server: Server): Promise<Client> {
+  const e = new Client(server);
+  await e.open();
+  e.send({ type: "hello", role: "editor" });
+  return e;
 }
 
 /** A real `ws` client with a message queue. */
@@ -115,9 +132,13 @@ async function editor(server: Server, ...paths: string[]): Promise<Client> {
   return c;
 }
 
-function rawGet(port: number, path: string): Promise<{ status: number; body: string; type: string | undefined }> {
+function rawGet(
+  port: number,
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; body: string; type: string | undefined }> {
   return new Promise((res, rej) => {
-    const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET" }, (r) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET", headers }, (r) => {
       let body = "";
       r.on("data", (c) => (body += String(c)));
       r.on("end", () => res({ status: r.statusCode ?? 0, body, type: r.headers["content-type"] }));
@@ -165,6 +186,24 @@ describe("HTTP", () => {
     expect((await rawGet(server.port, "/../package.json")).status).toBe(404);
     expect((await rawGet(server.port, "/%2e%2e/package.json")).status).toBe(404);
     expect((await rawGet(server.port, "/missing.js")).status).toBe(404);
+
+    // A symlink inside editorDir that leads outside it.
+    await symlink(join(root, "package.json"), join(editorDir, "leak.json"));
+    expect((await rawGet(server.port, "/leak.json")).status).toBe(404);
+    await symlink(root, join(editorDir, "up"));
+    expect((await rawGet(server.port, "/up/package.json")).status).toBe(404);
+
+    await writeFile(join(editorDir, "m.mjs"), "export {}");
+    await writeFile(join(editorDir, "w.wasm"), "");
+    expect((await rawGet(server.port, "/m.mjs")).type).toMatch(/javascript/);
+    expect((await rawGet(server.port, "/w.wasm")).type).toBe("application/wasm");
+  });
+
+  it("refuses a foreign Host header with 403 (DNS rebinding)", async () => {
+    const { server } = await serve();
+    expect((await rawGet(server.port, "/health", { Host: "evil.example" })).status).toBe(403);
+    expect((await rawGet(server.port, "/health", { Host: `evil.example:${server.port}` })).status).toBe(403);
+    expect((await rawGet(server.port, "/health", { Host: `localhost:${server.port}` })).status).toBe(200);
   });
 
   it("answers other methods with 405", async () => {
@@ -190,6 +229,26 @@ describe("WebSocket security", () => {
     await new Client(server, { Origin: `http://localhost:${server.port}` }).open();
     await new Client(server, { Origin: `http://127.0.0.1:${server.port}` }).open();
     await new Client(server).open();
+  });
+
+  it("rejects an upgrade with a foreign Host (403)", async () => {
+    const { server } = await serve();
+    const c = new Client(server, { Host: `rebind.example:${server.port}` });
+    const status = await new Promise<number>((res) => {
+      c.ws.on("unexpected-response", (_req, r) => res(r.statusCode ?? 0));
+      c.ws.on("error", () => res(-1));
+    });
+    expect(status).toBe(403);
+  });
+
+  it("refuses a second hello with another role", async () => {
+    const { server } = await serve();
+    const c = await mcp(server);
+    c.send({ type: "hello", role: "mcp" });
+    c.send({ type: "hello", role: "editor" });
+    expect(await c.next()).toMatchObject({ type: "error", code: "INVALID_OPERATION" });
+    c.send({ type: "opened", path: "/tmp/x.vct" });
+    expect(await c.next()).toMatchObject({ type: "error", code: "INVALID_OPERATION" });
   });
 
   it("answers another upgrade path with 404", async () => {
@@ -295,7 +354,7 @@ describe("editor authority", () => {
     expect((await stat(p)).mtimeMs).toBe(before);
   });
 
-  it("times out a silent editor, unregisters its paths and drops the late reply", async () => {
+  it("times out a silent editor: unregisters its paths and closes its socket", async () => {
     const { server, workspace } = await serve({ editorTimeoutMs: 200 });
     const dir = await tmp();
     const p = join(dir, "a.vct");
@@ -314,13 +373,22 @@ describe("editor authority", () => {
     expect(elapsed).toBeGreaterThanOrEqual(180);
     expect(elapsed).toBeLessThan(1500);
 
-    e.send({ type: "response", id: fwd.id, ok: true, result: { late: true } });
-    await c.none((m) => m.type === "response", 100);
+    // The editor is told it lost its paths: its socket is closed.
+    await e.closed;
+    expect(fwd.id).toBeDefined();
+    await c.none((m) => m.type === "response", 50);
 
-    // Both paths went back to the workspace, which answers (reopening the file from disk).
+    // Both paths went back to the workspace, which answers (reopening the files from disk).
+    expect(await c.request({ op: "summary", path: p })).toMatchObject({ ok: true });
     expect(await c.request({ op: "summary", path: q })).toMatchObject({ ok: true });
+    expect(workspace.isOpen(p)).toBe(true);
     expect(workspace.isOpen(q)).toBe(true);
-    await e.none((m) => m.type === "request", 50);
+
+    // A reconnecting editor must register again, through the conflict check.
+    await c.request({ op: "createNode", path: p, node: { type: "rect" } });
+    const e2 = await rawEditor(server);
+    e2.send({ type: "opened", path: p });
+    expect(await e2.next()).toEqual({ type: "conflict", path: p });
   });
 
   it("an editor disconnect fails pending requests and hands paths back to the workspace", async () => {
@@ -413,6 +481,101 @@ describe("editor authority", () => {
     await e.none((m) => m.type === "request", 20);
   });
 
+  it("closed fails the requests still pending on that path", async () => {
+    const { server } = await serve();
+    const p = join(await tmp(), "a.vct");
+    const e = await editor(server, p);
+    const c = await mcp(server);
+    const pending = c.request({ op: "summary", path: p });
+    await e.next((m) => m.type === "request");
+    e.send({ type: "closed", path: p });
+    expect(await pending).toMatchObject({ ok: false, error: { code: "EDITOR_UNAVAILABLE" } });
+  });
+
+  it("race: opened right after an MCP edit is a busy conflict; the workspace keeps the file", async () => {
+    // The reviewer's sequence: createNode, then immediately opened.
+    const { server, workspace } = await serve();
+    const p = join(await tmp(), "a.vct");
+    const c = await mcp(server);
+    await c.request(createOp(p));
+    const e = await rawEditor(server);
+    await sleep(20);
+    const edit = c.request({ op: "createNode", path: p, node: { type: "rect" } });
+    e.send({ type: "opened", path: p });
+    expect(await e.next()).toMatchObject({ type: "conflict", path: p });
+    expect(await edit).toMatchObject({ ok: true });
+    expect(workspace.isOpen(p)).toBe(true);
+    expect(workspace.isDirty(p)).toBe(true);
+    const s = await c.request({ op: "summary", path: p });
+    expect(s).toMatchObject({ ok: true });
+    await e.none((m) => m.type === "request", 20);
+  });
+
+  for (const closedFirst of [false, true]) {
+    it(`race (deterministic, closedFirst=${closedFirst}): an in-flight op makes opened busy`, async () => {
+      const { server, workspace } = await serve();
+      const p = join(await tmp(), "a.vct");
+      const c = await mcp(server);
+      await c.request(createOp(p));
+      if (closedFirst) await c.request({ op: "close", path: p });
+      slowDown(workspace, 150);
+      const e = await rawEditor(server);
+      const edit = c.request({ op: "createNode", path: p, node: { type: "rect" } });
+      await sleep(40); // the request reached the hub and is in flight
+      e.send({ type: "opened", path: p });
+      expect(await e.next()).toEqual({ type: "conflict", path: p, reason: "busy" });
+      expect(await edit).toMatchObject({ ok: true });
+      expect(workspace.isDirty(p)).toBe(true);
+    });
+  }
+
+  it("race: an op queued behind the hub's close makes opened busy", async () => {
+    const { server, workspace } = await serve();
+    const p = join(await tmp(), "a.vct");
+    const c = await mcp(server);
+    await c.request(createOp(p));
+    slowDown(workspace, 150);
+    const e = await rawEditor(server);
+    e.send({ type: "opened", path: p });
+    await sleep(40); // the hub is closing the clean session
+    const s = c.request({ op: "summary", path: p });
+    expect(await e.next()).toEqual({ type: "conflict", path: p, reason: "busy" });
+    expect(await s).toMatchObject({ ok: true });
+    expect(workspace.isOpen(p)).toBe(true);
+  });
+
+  it("two opened in a row from the same editor both get a clean answer", async () => {
+    const { server, workspace } = await serve();
+    const p = join(await tmp(), "a.vct");
+    const c = await mcp(server);
+    await c.request(createOp(p));
+    const e = await rawEditor(server);
+    e.send({ type: "opened", path: p });
+    e.send({ type: "opened", path: p });
+    expect(await e.next()).toEqual({ type: "registered", path: p });
+    expect(await e.next()).toEqual({ type: "registered", path: p });
+    expect(workspace.isOpen(p)).toBe(false);
+  });
+
+  it("forwarded saveAs onto a path open elsewhere is FILE_EXISTS", async () => {
+    const { server } = await serve();
+    const dir = await tmp();
+    const [a, b, w] = ["a.vct", "b.vct", "w.vct"].map((n) => join(dir, n)) as [string, string, string];
+    const c = await mcp(server);
+    await c.request(createOp(w)); // open (clean) in the workspace
+    const e1 = await editor(server, a);
+    await editor(server, b);
+    expect(await c.request({ op: "save", path: a, saveAs: b })).toMatchObject({
+      ok: false,
+      error: { code: "FILE_EXISTS" },
+    });
+    expect(await c.request({ op: "save", path: a, saveAs: w })).toMatchObject({
+      ok: false,
+      error: { code: "FILE_EXISTS" },
+    });
+    await e1.none((m) => m.type === "request", 20);
+  });
+
   it("saveAs or newFromTemplate onto an editor's path is FILE_EXISTS", async () => {
     const { server } = await serve();
     const dir = await tmp();
@@ -472,16 +635,39 @@ describe("cli", () => {
       const child = spawn("pnpm", ["vector", "serve", "--port", "0"], {
         cwd: repoRoot,
         stdio: ["ignore", "pipe", "pipe"],
+        detached: true, // own process group, so cleanup can kill pnpm, tsx and node together
       });
-      const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+      let done = false;
+      const exited = new Promise<number | null>((r) =>
+        child.on("exit", (code) => {
+          done = true;
+          r(code);
+        }),
+      );
+      cleanups.push(() => {
+        if (!done && child.pid !== undefined) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            // already gone
+          }
+        }
+      });
       let out = "";
       const url = await new Promise<string>((res, rej) => {
+        const t = setTimeout(() => rej(new Error(`no "Vector en" line within 15 s: ${out}`)), 15_000);
         child.stdout.on("data", (d) => {
           out += String(d);
           const m = /Vector en (http:\/\/127\.0\.0\.1:\d+)/.exec(out);
-          if (m) res(m[1]!);
+          if (m) {
+            clearTimeout(t);
+            res(m[1]!);
+          }
         });
-        child.on("exit", () => rej(new Error(`exited early: ${out}`)));
+        child.on("exit", () => {
+          clearTimeout(t);
+          rej(new Error(`exited early: ${out}`));
+        });
       });
       const r = await fetch(`${url}/health`);
       expect(await r.json()).toMatchObject({ ok: true, name: "vector" });

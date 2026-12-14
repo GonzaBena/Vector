@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import type { Duplex } from "node:stream";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
@@ -16,8 +16,13 @@ import type { Workspace } from "./workspace";
  *   `error` message and the socket is closed with 1008.
  * - mcp → hub: `{type:"request", id, operation}`; hub → mcp: `{type:"response", id, ok:true, result}`
  *   or `{type:"response", id, ok:false, error:{code, detail}}`.
- * - editor → hub: `{type:"opened", path}` (answered with `registered`, `conflict` or `error`) and
- *   `{type:"closed", path}` (no answer).
+ * - editor → hub: `{type:"opened", path}` (answered with `registered`, `conflict` or `error`; a
+ *   `{type:"conflict", path, reason:"busy"}` means a workspace operation on the path was in flight
+ *   and the editor may retry) and `{type:"closed", path}` (no answer; fails requests still pending
+ *   on that path). A second `hello` with another role is refused with an `error`.
+ * - An editor that does not answer a forwarded request in time loses all its paths and its socket
+ *   is terminated; after reconnecting it must register again.
+ * - HTTP and the upgrade require `Host: 127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding).
  * - hub → editor: `{type:"request", id, operation}` (id is hub-side); editor → hub:
  *   `{type:"response", id, ok, result | error}`.
  *
@@ -49,11 +54,19 @@ const DEFAULT_EDITOR_TIMEOUT_MS = 10_000;
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".json": "application/json; charset=utf-8",
   ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".wasm": "application/wasm",
+  ".ico": "image/x-icon",
+  ".map": "application/json; charset=utf-8",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
 };
 
 const PLACEHOLDER = `<!DOCTYPE html>
@@ -68,6 +81,8 @@ type ClientState = { role: Role | undefined; paths: Set<string> };
 type RequestId = string | number;
 type Pending = {
   editor: WebSocket;
+  /** The registered path the request was routed by. */
+  path: string;
   client: WebSocket;
   clientId: RequestId;
   timer: NodeJS.Timeout;
@@ -123,44 +138,78 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     }
   }
 
+  /**
+   * Paths touched by workspace operations the hub is running (source and targets), counted. An
+   * editor cannot register a path while it is here: the workspace is (or is about to be) using it.
+   */
+  const inflight = new Map<string, number>();
+  /** Paths whose `opened` is being processed (closing the workspace session) → that editor. */
+  const opening = new Map<string, { ws: WebSocket; done: Promise<void> }>();
+
+  const claim = (paths: string[]) => {
+    for (const p of paths) inflight.set(p, (inflight.get(p) ?? 0) + 1);
+  };
+  const release = (paths: string[]) => {
+    for (const p of paths) {
+      const n = (inflight.get(p) ?? 0) - 1;
+      if (n > 0) inflight.set(p, n);
+      else inflight.delete(p);
+    }
+  };
+
   function normalizeVct(path: unknown): string | undefined {
     if (typeof path !== "string" || !isAbsolute(path) || !/\.vct$/i.test(path)) return undefined;
     return resolve(path);
   }
 
+  /**
+   * Registers `path` for the editor. Answers `registered`, or `conflict` when another editor has
+   * it, the workspace has unsaved changes on it, or (`reason: "busy"`) a workspace operation on
+   * it is in flight; after a busy conflict the editor may retry.
+   */
   async function onOpened(ws: WebSocket, state: ClientState, rawPath: unknown): Promise<void> {
     const path = normalizeVct(rawPath);
     if (path === undefined) {
       send(ws, { type: "error", path: rawPath, code: "INVALID_PATH" });
       return;
     }
+    const conflict = (busy = false) => send(ws, { type: "conflict", path, ...(busy ? { reason: "busy" } : {}) });
     const owner = registry.get(path);
     if (owner === ws) {
       send(ws, { type: "registered", path });
       return;
     }
-    if (owner !== undefined) {
-      send(ws, { type: "conflict", path });
-      return;
+    if (owner !== undefined) return conflict();
+    const inProgress = opening.get(path);
+    if (inProgress !== undefined) {
+      if (inProgress.ws !== ws) return conflict(true);
+      // A repeated `opened` from the same editor: answer once the first one settled.
+      await inProgress.done;
+      return onOpened(ws, state, path);
     }
+    if (inflight.has(path)) return conflict(true);
     if (workspace.isOpen(path)) {
       // The editor does not take over a file with unsaved MCP changes; plan 3 decides the UI.
-      if (workspace.isDirty(path)) {
-        send(ws, { type: "conflict", path });
-        return;
-      }
+      if (workspace.isDirty(path)) return conflict();
+      let finish!: () => void;
+      opening.set(path, { ws, done: new Promise<void>((r) => (finish = r)) });
       try {
         await workspace.handle({ op: "close", path });
       } catch (e) {
-        send(ws, { type: "error", path, ...errorPayload(e) });
-        return;
+        const err = toVectorError(e);
+        if (err.code !== "NOT_OPEN") {
+          send(ws, { type: "error", path, ...errorPayload(err) });
+          return;
+        }
+      } finally {
+        opening.delete(path);
+        finish();
       }
       if (ws.readyState !== WebSocket.OPEN) return;
-      // Something may have happened during the close.
-      if ((registry.has(path) && registry.get(path) !== ws) || workspace.isOpen(path)) {
-        send(ws, { type: "conflict", path });
-        return;
-      }
+      // Something may have happened during the close (an MCP operation queued behind it, another
+      // editor...). Everything below is synchronous: nothing can interleave.
+      if (inflight.has(path)) return conflict(true);
+      if (registry.has(path) || workspace.isOpen(path)) return conflict();
     }
     registry.set(path, ws);
     state.paths.add(path);
@@ -175,6 +224,12 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     }
     if (registry.get(path) === ws) registry.delete(path);
     state.paths.delete(path);
+    for (const [hubId, req] of pending) {
+      if (req.editor !== ws || req.path !== path) continue;
+      clearTimeout(req.timer);
+      pending.delete(hubId);
+      respondError(req.client, req.clientId, unavailable("the editor closed the document"));
+    }
   }
 
   function onEditorResponse(ws: WebSocket, msg: Record<string, unknown>): void {
@@ -195,19 +250,24 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
 
   // ---------- routing ----------
 
-  function forward(editor: WebSocket, client: WebSocket, clientId: RequestId, operation: Operation): void {
+  function forward(editor: WebSocket, path: string, client: WebSocket, clientId: RequestId, operation: Operation): void {
     const hubId = `h${++nextHubId}`;
     const timer = setTimeout(() => {
       const req = pending.get(hubId);
       if (req === undefined) return;
       pending.delete(hubId);
       respondError(client, clientId, unavailable(`the editor did not answer within ${editorTimeoutMs} ms`));
-      // Presumed hung: its paths go back to the workspace and its other requests fail now.
+      // Presumed hung: its paths go back to the workspace, its other requests fail now, and its
+      // socket is closed so it knows it lost them (it must register again after reconnecting).
       dropEditor(editor, "the editor stopped answering");
+      editor.terminate();
     }, editorTimeoutMs);
-    pending.set(hubId, { editor, client, clientId, timer });
+    pending.set(hubId, { editor, path, client, clientId, timer });
     send(editor, { type: "request", id: hubId, operation });
   }
+
+  const fileExists = (target: string, why: string) =>
+    errorPayload(new VectorError("FILE_EXISTS", `${target} ${why}`));
 
   async function onRequest(ws: WebSocket, id: RequestId, input: unknown): Promise<void> {
     let op: Operation;
@@ -224,17 +284,30 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     const target = op.op === "save" ? op.saveAs : op.op === "newFromTemplate" ? op.path : undefined;
     const editor = registry.get(source);
     if (editor !== undefined) {
-      forward(editor, ws, id, op);
+      if (target !== undefined && target !== source) {
+        const targetOwner = registry.get(target);
+        if (targetOwner !== undefined && targetOwner !== editor) {
+          return respondError(ws, id, fileExists(target, "is open in another editor"));
+        }
+        if (workspace.isOpen(target) || inflight.has(target)) {
+          return respondError(ws, id, fileExists(target, "is open in the workspace"));
+        }
+      }
+      forward(editor, source, ws, id, op);
       return;
     }
     if (target !== undefined && registry.has(target)) {
-      respondError(ws, id, errorPayload(new VectorError("FILE_EXISTS", `${target} is open in the editor`)));
-      return;
+      return respondError(ws, id, fileExists(target, "is open in the editor"));
     }
+    // Claimed synchronously, before any await, so an `opened` arriving now sees them busy.
+    const touched = [...new Set([op.path, source, ...(target === undefined ? [] : [target])])];
+    claim(touched);
     try {
       respondOk(ws, id, await workspace.handle(op));
     } catch (e) {
       respondError(ws, id, errorPayload(e));
+    } finally {
+      release(touched);
     }
   }
 
@@ -264,7 +337,12 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
 
     switch (type) {
       case "hello":
-        if (msg.role === "mcp" || msg.role === "editor") {
+        if (state.role !== undefined) {
+          // The role is fixed once set (by `hello` or by a first `request`); a repeat is ignored.
+          if (msg.role !== state.role) {
+            send(ws, { type: "error", code: "INVALID_OPERATION", detail: `role is already ${state.role}` });
+          }
+        } else if (msg.role === "mcp" || msg.role === "editor") {
           state.role = msg.role;
         } else {
           send(ws, { type: "error", code: "INVALID_OPERATION", detail: `unknown role ${JSON.stringify(msg.role)}` });
@@ -297,7 +375,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     ws.on("message", (data) => onMessage(ws, state, data));
     ws.on("error", () => {});
     ws.on("close", () => {
-      if (state.role === "editor") dropEditor(ws, "the editor disconnected");
+      dropEditor(ws, "the editor disconnected");
       clients.delete(ws);
       // Pending requests of a closed MCP client stay until answered; their replies are dropped by send().
     });
@@ -323,11 +401,18 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       return notFound();
     }
     if (decoded.includes("\0")) return notFound();
+    const inside = (root: string, p: string) => {
+      const rel = relative(root, p);
+      return !(rel.startsWith(`..${sep}`) || rel === ".." || isAbsolute(rel));
+    };
     let file = resolve(editorDir, `.${decoded}`);
-    const rel = relative(editorDir, file);
-    if (rel.startsWith(`..${sep}`) || rel === ".." || isAbsolute(rel)) return notFound();
+    if (!inside(editorDir, file)) return notFound();
     try {
-      if ((await stat(file)).isDirectory()) file = join(file, "index.html");
+      // Compare real paths too: a symlink inside editorDir must not lead outside it.
+      const root = await realpath(editorDir);
+      file = await realpath(file);
+      if ((await stat(file)).isDirectory()) file = await realpath(join(file, "index.html"));
+      if (!inside(root, file)) return notFound();
       const body = await readFile(file);
       res.writeHead(200, {
         "content-type": CONTENT_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream",
@@ -339,7 +424,20 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     }
   }
 
+  let actualPort = 0;
+
+  /** Only our own host names: a page on another domain that DNS-rebinds to 127.0.0.1 is refused. */
+  const hostAllowed = (req: IncomingMessage) => {
+    const host = req.headers.host;
+    return host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}`;
+  };
+
   const server = createServer((req, res) => {
+    if (!hostAllowed(req)) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+      res.end("forbidden");
+      return;
+    }
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405, { allow: "GET, HEAD" });
       res.end();
@@ -357,8 +455,6 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     });
   });
 
-  let actualPort = 0;
-
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const reject = (status: string) => {
       socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -367,6 +463,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     socket.on("error", () => {});
     if ((req.url ?? "").split("?")[0] !== "/hub") return reject("404 Not Found");
     const origin = req.headers.origin;
+    if (!hostAllowed(req)) return reject("403 Forbidden");
     if (
       origin !== undefined &&
       origin !== `http://127.0.0.1:${actualPort}` &&
