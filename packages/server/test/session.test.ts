@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PDFDocument } from "pdf-lib";
-import { createDocument, createText, type SceneNode, type SummaryNode, type VctFile } from "@vector/core";
+import { createDocument, createImage, createText, type SceneNode, type SummaryNode, type VctFile } from "@vector/core";
 import { SystemFonts } from "../src/fonts/system";
 import { DocumentSession } from "../src/session";
 import { parseOperation, toVectorError, VectorError } from "../src/protocol";
@@ -191,6 +191,15 @@ describe("fonts", () => {
     expect(back?.type === "text" && back.font.weight).toBe(400);
   });
 
+  it("updateNode with a partial font keeps the family and embeds Bold", async () => {
+    const s = session();
+    const id = (await s.apply({ op: "createNode", path: P, node: { type: "text", content: "x" } })).ids![0]!;
+    await s.apply({ op: "updateNode", path: P, id, patch: { font: { weight: 700 } } });
+    const node = nodeIn(s, id);
+    expect(node?.type === "text" && node.font).toEqual({ family: "Noto Sans", weight: 700, style: "normal", size: 12 });
+    expect(Object.values(s.file.document.assets).map((a) => a.weight).sort()).toEqual([400, 700]);
+  });
+
   it("export embeds missing fonts as their own history entry", async () => {
     const f = newFile();
     f.document.layers[0]!.children.push(createText({ content: "Hola" }, "cmyk"));
@@ -331,6 +340,29 @@ describe("render and export", () => {
     expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
   });
 
+  it("PNG export of a 500 mm page honours 300 dpi and reports it", async () => {
+    const f = newFile();
+    f.document.page = { width: 500, height: 100 };
+    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    const outPath = join(dir, "big.png");
+    const r = await session(f).apply({ op: "export", path: P, format: "png", outPath });
+    expect(r.dpi).toBe(300);
+    const png = await readFile(outPath);
+    expect(png.readUInt32BE(16)).toBe(5906);
+  });
+
+  it("PNG export beyond 16384 px → EXPORT_FAILED and no file", async () => {
+    const f = newFile();
+    f.document.page = { width: 2000, height: 100 };
+    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    const outPath = join(dir, "huge.png");
+    const e = await rejects(session(f).apply({ op: "export", path: P, format: "png", outPath }), "EXPORT_FAILED");
+    expect(e.detail).toContain("300");
+    expect(e.detail).toContain("208");
+    expect(e.detail).toContain("16384");
+    await expect(stat(outPath)).rejects.toThrow();
+  });
+
   it("export to a missing directory → EXPORT_FAILED", async () => {
     await rejects(
       session().apply({ op: "export", path: P, format: "svg", outPath: "/nonexistent-dir-xyz/a.svg" }),
@@ -378,6 +410,12 @@ describe("imports", () => {
     await rejects(s.apply({ op: "importImage", path: P, imagePath: "/x/fake.png" }), "INVALID_IMAGE");
   });
 
+  it("importImage of a truncated PNG → INVALID_IMAGE", async () => {
+    const png = new Uint8Array(await readFile(imgFx("red-4x2.png")));
+    const s = session(newFile(), { "/x/cut.png": png.subarray(0, 20) });
+    await rejects(s.apply({ op: "importImage", path: P, imagePath: "/x/cut.png" }), "INVALID_IMAGE");
+  });
+
   it("importPdf makes a locked half-opaque A4 reference", async () => {
     const s = session(newFile(), { "/x/a4.pdf": await makePdf(2) });
     const r = await s.apply({ op: "importPdf", path: P, pdfPath: "/x/a4.pdf" });
@@ -412,6 +450,23 @@ describe("protocol", () => {
     expect(() => parseOperation({ op: "getNode", path: "/a.VCT" })).toThrow(expect.objectContaining({ code: "INVALID_OPERATION" }));
     expect(parseOperation({ op: "getNode", path: "/a.VCT", id: "x" })).toEqual({ op: "getNode", path: "/a.VCT", id: "x" });
     expect(parseOperation({ op: "export", path: "/a.vct", format: "png", outPath: "/o/x.png" })).toMatchObject({ op: "export" });
+  });
+
+  it("setVariable requires a value", () => {
+    expect(() => parseOperation({ op: "setVariable", path: "/a.vct", name: "x" })).toThrow(
+      expect.objectContaining({ code: "INVALID_OPERATION" }),
+    );
+    expect(parseOperation({ op: "setVariable", path: "/a.vct", name: "x", value: 0 })).toMatchObject({ value: 0 });
+  });
+
+  it("export maps unexpected errors to EXPORT_FAILED", async () => {
+    const f = newFile();
+    // an image asset whose bytes are not decodable: renderPng's loadImage throws a plain Error
+    f.document.assets["img"] = { id: "img", kind: "image", mime: "image/png", path: "assets/img.png", name: "x.png" };
+    f.assets.set("img", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+    f.document.layers[0]!.children.push(createImage("img", {}, "cmyk"));
+    const dir = await mkdtemp(join(tmpdir(), "vector-session-"));
+    await rejects(session(f).apply({ op: "export", path: P, format: "png", outPath: join(dir, "x.png") }), "EXPORT_FAILED");
   });
 
   it("session rejects file operations", async () => {

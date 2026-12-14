@@ -14,6 +14,7 @@ import {
   createText,
   exportPdf,
   exportSvg,
+  ExportError,
   findNode,
   groupCommands,
   History,
@@ -69,6 +70,8 @@ const SESSION_OPS = new Set<string>([
 ]);
 
 const MM_PER_INCH = 25.4;
+/** Largest PNG side an export may produce; beyond it the export fails instead of lowering the dpi. */
+const EXPORT_MAX_PX = 16384;
 const IMPORT_DPI = 300;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -339,7 +342,11 @@ export class DocumentSession {
     const found = findNode(this.doc, op.id);
     if (!found) throw new VectorError("NODE_NOT_FOUND", op.id);
     const patch = { ...op.patch };
-    if (found.node.type === "text" && "font" in patch) patch.font = this.canonicalFont(patch.font);
+    if (found.node.type === "text" && "font" in patch) {
+      // A partial font is completed from the current one before canonicalizing.
+      const font = isPlainObject(patch.font) ? { ...found.node.font, ...patch.font } : patch.font;
+      patch.font = this.canonicalFont(font);
+    }
     return this.edit(op.op, [{ type: "updateNode", id: op.id, patch }], { fontNodeIds: [op.id] });
   }
 
@@ -381,7 +388,12 @@ export class DocumentSession {
   private async importImage(op: Of<"importImage">): Promise<EditResult> {
     const bytes = await this.read(op.imagePath);
     const { mime, ext } = sniffImage(bytes);
-    const px = await imageSize(bytes);
+    let px: { width: number; height: number };
+    try {
+      px = await imageSize(bytes);
+    } catch (e) {
+      throw new VectorError("INVALID_IMAGE", e instanceof VectorError ? e.detail : "cannot decode image");
+    }
     const id = newId();
     const asset: Asset = {
       id,
@@ -468,6 +480,23 @@ export class DocumentSession {
       throw new VectorError("EXPORT_FAILED", `${dir}: ${e instanceof Error ? e.message : String(e)}`);
     }
     await this.embedFonts();
+    let result: { out: Uint8Array; dpi?: number };
+    try {
+      result = await this.render(op);
+    } catch (e) {
+      if (e instanceof VectorError || e instanceof ExportError) throw e;
+      throw new VectorError("EXPORT_FAILED", e instanceof Error ? e.message : String(e));
+    }
+    const { out, dpi } = result;
+    try {
+      await writeFile(op.outPath, out);
+    } catch (e) {
+      throw new VectorError("EXPORT_FAILED", `${op.outPath}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return dpi === undefined ? { outPath: op.outPath, bytes: out.byteLength } : { outPath: op.outPath, bytes: out.byteLength, dpi };
+  }
+
+  private async render(op: Of<"export">): Promise<{ out: Uint8Array; dpi?: number }> {
     const file = this.file;
     const includeReferences = op.includeReferences ?? false;
     let out: Uint8Array;
@@ -480,15 +509,23 @@ export class DocumentSession {
           exportSvg(file.document, { assets: file.assets, fonts: fontLibraryFor(file), includeReferences }),
         );
         break;
-      case "png":
-        out = (await renderPng(file, { dpi: op.dpi ?? 300, includeReferences })).png;
-        break;
+      case "png": {
+        const requested = op.dpi ?? 300;
+        const { width, height } = file.document.page;
+        const tooBig = () => {
+          const maxDpi = Math.floor((EXPORT_MAX_PX * MM_PER_INCH) / Math.max(width, height));
+          return new VectorError(
+            "EXPORT_FAILED",
+            `png at ${requested} dpi is too large: this page allows at most ${maxDpi} dpi (limited to ${EXPORT_MAX_PX} px per side)`,
+          );
+        };
+        // Checked up front so an oversized page is not rendered at all; renderPng's dpi is the final word.
+        if ((Math.max(width, height) * requested) / MM_PER_INCH > EXPORT_MAX_PX + 0.5) throw tooBig();
+        const r = await renderPng(file, { dpi: requested, includeReferences, maxPx: EXPORT_MAX_PX });
+        if (r.dpi < requested - 0.01) throw tooBig();
+        return { out: r.png, dpi: r.dpi };
+      }
     }
-    try {
-      await writeFile(op.outPath, out);
-    } catch (e) {
-      throw new VectorError("EXPORT_FAILED", `${op.outPath}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    return { outPath: op.outPath, bytes: out.byteLength };
+    return { out };
   }
 }

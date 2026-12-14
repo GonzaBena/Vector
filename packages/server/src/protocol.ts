@@ -135,7 +135,10 @@ export const EditOperationSchema = [
   op("groupNodes", { ids: z.array(id).min(1), clip: z.boolean().optional() }),
   op("reorderNode", { id, parentId: id.optional(), index: int }),
   op("addVariable", { variable: z.record(z.string(), z.unknown()) }),
-  op("setVariable", { name: z.string(), value: z.unknown() }),
+  op("setVariable", {
+    name: z.string(),
+    value: z.unknown().refine((v) => v !== undefined, { message: "value is required" }),
+  }),
   op("bindVariable", { id, property: z.enum(BindingPropertySchema.options), variable: z.string() }),
   op("undo", {}),
   op("redo", {}),
@@ -202,7 +205,8 @@ export type EditResult = { ids?: string[]; summary: DocumentSummary };
 export type SummaryResult = { summary: DocumentSummary };
 export type GetNodeResult = { node: SceneNode; bounds: Box | null; resolved?: { text?: string } };
 export type RenderPreviewResult = { png: string; width: number; height: number; dpi: number };
-export type ExportResult = { outPath: string; bytes: number };
+/** `dpi` is reported for png exports. */
+export type ExportResult = { outPath: string; bytes: number; dpi?: number };
 export type OpenResult = { summary: DocumentSummary; recoveredAvailable: boolean };
 export type SaveResult = { path: string; bytes: number };
 export type CloseResult = { path: string };
