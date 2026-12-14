@@ -110,7 +110,9 @@ export function registerObjectActions(r: ActionRegistry): void {
           },
           "Desagrupar",
         ).then((done) => {
-          if (done) selection.set(next);
+          // A freed child that is hidden or locked never enters the selection.
+          const doc = store.getSnapshot().document;
+          if (done && doc !== null) selection.set(live(doc, next));
         });
       },
     },

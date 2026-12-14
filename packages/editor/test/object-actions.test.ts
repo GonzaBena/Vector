@@ -137,6 +137,23 @@ describe("Objeto menu", () => {
     for (const a of registry.list("objeto")) expect(a.enabled(state())).toBe(false);
   });
 
+  it("Desagrupar does not select a freed child that is hidden or locked", async () => {
+    const doc = createDocument();
+    const shown = createRect({ name: "shown" });
+    const hidden = createRect({ name: "hidden", visible: false });
+    const locked = createRect({ name: "locked", locked: true });
+    const g = createGroup([shown, hidden, locked]);
+    doc.layers[0]!.children = [g];
+    const fake = new FakeDocStore(doc);
+    const selection = new Selection();
+    const registry = new ActionRegistry();
+    registerObjectActions(registry);
+    selection.set([g.id]);
+    await registry.get("object.ungroup")!.run({ store: fake as unknown as DocStore, view: new ViewState(), selection });
+    expect(fake.execs).toHaveLength(1);
+    expect(selection.ids).toEqual([shown.id]);
+  });
+
   it("Desagrupar two sibling groups in one exec keeps every child", async () => {
     const doc = createDocument();
     const r = [0, 1, 2, 3].map((i) => createRect({ name: `r${i}`, transform: at(i * 20, 0) }));
