@@ -52,5 +52,10 @@ export interface Tool {
   onPointerDown(e: ToolPointer, ctx: ToolContext): void;
   onPointerMove(e: ToolPointer, ctx: ToolContext): void;
   onPointerUp(e: ToolPointer, ctx: ToolContext): void;
+  /**
+   * The gesture was taken away (pointercancel: a touch or pen cancel, the browser taking over).
+   * Undo what the gesture showed and commit nothing. Without it, the canvas calls `onPointerUp`.
+   */
+  onPointerCancel?(ctx: ToolContext): void;
   onKey?(e: KeyboardEvent, ctx: ToolContext): boolean;
 }

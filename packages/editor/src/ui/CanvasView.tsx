@@ -269,6 +269,14 @@ function mountSurface(m: Mount): () => void {
     tool.onPointerUp(pointer(e), ctx);
     updateCursor();
   };
+  const onCancel = (e: PointerEvent) => {
+    const tool = gesture;
+    if (tool === null) return;
+    gesture = null;
+    if (tool.onPointerCancel) tool.onPointerCancel(ctx);
+    else tool.onPointerUp(pointer(e), ctx);
+    updateCursor();
+  };
   const onLeave = () => {
     view.cursor.set(null);
     invalidate(false);
@@ -276,13 +284,13 @@ function mountSurface(m: Mount): () => void {
   scene.addEventListener("pointerdown", onDown);
   scene.addEventListener("pointermove", onMove);
   scene.addEventListener("pointerup", onUp);
-  scene.addEventListener("pointercancel", onUp);
+  scene.addEventListener("pointercancel", onCancel);
   scene.addEventListener("pointerleave", onLeave);
   offs.push(() => {
     scene.removeEventListener("pointerdown", onDown);
     scene.removeEventListener("pointermove", onMove);
     scene.removeEventListener("pointerup", onUp);
-    scene.removeEventListener("pointercancel", onUp);
+    scene.removeEventListener("pointercancel", onCancel);
     scene.removeEventListener("pointerleave", onLeave);
   });
 

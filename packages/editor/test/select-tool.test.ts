@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   applyCommand,
+  applyToPoint,
+  createGroup,
+  nodeWorldMatrix,
+  selectionBox,
   createDocument,
   createRect,
   findNode,
@@ -13,9 +17,15 @@ import { registerEditActions } from "../src/actions/edit";
 import { ActionRegistry, type ActionContext, type EditorState } from "../src/actions/registry";
 import type { DocSnapshot, DocStore, Notice } from "../src/doc/doc-store";
 import { Selection } from "../src/edit/selection";
+import { HubError, type HubClient } from "../src/net/hub-client";
+import { DocStore as RealDocStore } from "../src/doc/doc-store";
 import { selectTool } from "../src/tools/select";
 import type { Overlay, ToolContext, ToolPointer } from "../src/tools/types";
+import { drawOverlay } from "../src/view/draw";
+import { frameGeometry } from "../src/view/handles";
 import { ViewState } from "../src/view/view-state";
+import { FakeHub } from "./fake-hub";
+import { recordingContext } from "./recording-ctx";
 
 /** A DocStore stand-in: applies execs to its document and records previews, execs and notices. */
 class FakeDocStore {
@@ -44,12 +54,16 @@ class FakeDocStore {
     this.preview = c && c.length > 0 ? c : null;
     this.changed();
   }
-  exec(commands: Command[], label: string): Promise<void> {
+  /** Set: the next exec waits for this promise before applying. */
+  hold: Promise<void> | null = null;
+  async exec(commands: Command[], label: string): Promise<void> {
     this.execs.push({ commands, label });
+    const wait = this.hold;
+    this.hold = null;
+    if (wait) await wait;
     this.doc = applyCommand(this.doc, { type: "batch", commands }).doc;
     this.preview = null;
     this.changed();
-    return Promise.resolve();
   }
   undo = () => Promise.resolve();
   redo = () => Promise.resolve();
@@ -320,5 +334,155 @@ describe("edit actions", () => {
     expect(selection.ids).toHaveLength(1);
     expect(selection.ids[0]).not.toBe(a.id);
     expect(findNode(fake.doc, selection.ids[0]!)).not.toBeNull();
+  });
+});
+
+describe("select tool: cancelled and deferred commits", () => {
+  it("a pointercancel mid-drag clears the preview and sends nothing", async () => {
+    const { fake, ctx, at, overlays } = setup();
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 5, y: 5 }), ctx);
+    tool.onPointerMove(at({ x: 10, y: 5 }), ctx);
+    tool.onPointerCancel!(ctx);
+    expect(fake.previews.at(-1)).toBeNull();
+    expect(overlays.at(-1)).toBeNull();
+    tool.onPointerUp(at({ x: 12, y: 5 }), ctx);
+    await tick();
+    expect(fake.execs).toHaveLength(0);
+  });
+
+  it("a node locked while the commit waits behind another edit is not moved", async () => {
+    const { fake, ctx, at, a, b, selection, action, actx, rect } = setup();
+    // An arrow nudge of b is in flight…
+    let release!: () => void;
+    fake.hold = new Promise<void>((r) => (release = r));
+    selection.set([b.id]);
+    void action({ key: "ArrowRight", code: "ArrowRight" })!.run(actx);
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    // …while a is dragged and released: its commit waits.
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 5, y: 5 }), ctx);
+    tool.onPointerMove(at({ x: 15, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 15, y: 5 }), ctx);
+    // An MCP edit locks a meanwhile.
+    fake.setDocument(applyCommand(fake.doc, { type: "updateNode", id: a.id, patch: { locked: true } }).doc);
+    release();
+    await tick();
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Mover"]); // only the nudge
+    expect(rect(a.id).transform.x).toBe(0);
+    expect(fake.preview).toBeNull();
+    expect(fake.previews.at(-1)).toBeNull();
+    expect(fake.notices).toContainEqual(expect.objectContaining({ kind: "error", message: "El objeto se bloqueó o se ocultó" }));
+  });
+
+  it("an object deleted while the commit waits: nothing is sent, El objeto ya no existe", async () => {
+    const { fake, ctx, at, a, b, selection, action, actx } = setup();
+    let release!: () => void;
+    fake.hold = new Promise<void>((r) => (release = r));
+    selection.set([b.id]);
+    void action({ key: "ArrowRight", code: "ArrowRight" })!.run(actx);
+    await tick();
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 5, y: 5 }), ctx);
+    tool.onPointerMove(at({ x: 15, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 15, y: 5 }), ctx);
+    fake.setDocument(applyCommand(fake.doc, { type: "deleteNode", id: a.id }).doc);
+    release();
+    await tick();
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.previews.at(-1)).toBeNull();
+    expect(fake.notices).toContainEqual(expect.objectContaining({ kind: "error", message: "El objeto ya no existe" }));
+  });
+
+  it("a failed commit (HUB_UNAVAILABLE) clears the preview, says so and is not re-sent", async () => {
+    const hub = new FakeHub();
+    hub.document.layers[0]!.children = [createRect()];
+    const store = new RealDocStore(hub as unknown as HubClient);
+    await store.open(hub.path);
+    const notices: Notice[] = [];
+    store.onNotice((n) => notices.push(n));
+    const request = hub.request.bind(hub);
+    hub.request = <T,>(op: Record<string, unknown>): Promise<T> => {
+      if (op.op === "commands") {
+        hub.requests.push(op);
+        return Promise.reject(new HubError("HUB_UNAVAILABLE"));
+      }
+      return request<T>(op);
+    };
+    const { ctx, at } = setup();
+    const real = { ...ctx, store };
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 5, y: 5 }), real);
+    tool.onPointerMove(at({ x: 15, y: 5 }), real);
+    expect(store.getSnapshot().preview).not.toBeNull();
+    tool.onPointerUp(at({ x: 15, y: 5 }), real);
+    await tick();
+    await tick();
+    expect(store.getSnapshot().preview).toBeNull();
+    expect(notices).toContainEqual(expect.objectContaining({ kind: "error", code: "HUB_UNAVAILABLE" }));
+    await tick();
+    expect(hub.requests.filter((r) => r.op === "commands")).toHaveLength(1);
+  });
+});
+
+describe("select tool: a rotated rect inside a translated, rotated group", () => {
+  function rotated() {
+    const env = setup();
+    const r = createRect({ width: 20, height: 10, transform: { x: 5, y: 5, rotation: 30, scaleX: 1, scaleY: 1 } });
+    const g = createGroup([r], { transform: { x: 60, y: 40, rotation: 20, scaleX: 1, scaleY: 1 } });
+    env.fake.setDocument({ ...env.fake.doc, layers: [{ ...env.fake.doc.layers[0]!, children: [g] }] });
+    env.selection.set([r.id]);
+    return { ...env, r };
+  }
+  const corner = (doc: VectorDocument, id: string, u: number, v: number) => {
+    const n = findNode(doc, id)!.node as RectNode;
+    return applyToPoint(nodeWorldMatrix(doc, id), { x: u * n.width, y: v * n.height });
+  };
+
+  it("places the outline and handles through the node's world matrix", () => {
+    const { fake, r, viewport } = rotated();
+    const sel = selectionBox(fake.doc, [r.id])!;
+    expect(sel.rotation).toBeCloseTo(50, 9);
+    const g = frameGeometry(sel, viewport);
+    const se = viewport.toScreen(applyToPoint(sel.matrix, { x: sel.box.x + sel.box.width, y: sel.box.y + sel.box.height }));
+    const h = g.handles.find((x) => x.handle === "se")!.at;
+    expect(h.x).toBeCloseTo(se.x, 9);
+    expect(h.y).toBeCloseTo(se.y, 9);
+    const nw = viewport.toScreen(corner(fake.doc, r.id, 0, 0));
+    const ctx = recordingContext();
+    drawOverlay(ctx, { selection: sel }, viewport);
+    const move = ctx.calls.find((c) => c.name === "moveTo")!.args as number[];
+    expect(move[0]).toBeCloseTo(nw.x, 9);
+    expect(move[1]).toBeCloseTo(nw.y, 9);
+  });
+
+  it("dragging the se handle to P puts that corner at P; with Alt the opposite corner mirrors it", async () => {
+    for (const alt of [false, true]) {
+      const { fake, ctx, at, r, viewport } = rotated();
+      const tool = selectTool();
+      const from = corner(fake.doc, r.id, 1, 1);
+      const nwBefore = corner(fake.doc, r.id, 0, 0);
+      const P = { x: from.x + 6, y: from.y + 4 };
+      // Press exactly on the handle (screen and page agree).
+      tool.onPointerDown(at(viewport.toPage(viewport.toScreen(from)), { alt }), ctx);
+      tool.onPointerMove(at(P, { alt }), ctx);
+      tool.onPointerUp(at(P, { alt }), ctx);
+      await tick();
+      expect(fake.execs.map((e) => e.label)).toEqual(["Escalar"]);
+      const se = corner(fake.doc, r.id, 1, 1);
+      expect(se.x).toBeCloseTo(P.x, 6);
+      expect(se.y).toBeCloseTo(P.y, 6);
+      const nw = corner(fake.doc, r.id, 0, 0);
+      if (alt) {
+        expect(nw.x).toBeCloseTo(nwBefore.x - 6, 6);
+        expect(nw.y).toBeCloseTo(nwBefore.y - 4, 6);
+      } else {
+        expect(nw.x).toBeCloseTo(nwBefore.x, 6);
+        expect(nw.y).toBeCloseTo(nwBefore.y, 6);
+      }
+    }
   });
 });

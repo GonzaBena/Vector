@@ -106,6 +106,17 @@ describe("zoom tool", () => {
     expect((a.y + b.y) / 2).toBeCloseTo(400, 6);
   });
 
+  it("a pointercancel ends the gesture without zooming", () => {
+    const { viewport, ctx, overlays, at } = setup();
+    const zoom = zoomTool();
+    zoom.onPointerDown(at({ x: 300, y: 200 }), ctx);
+    zoom.onPointerMove(at({ x: 100, y: 100 }), ctx);
+    zoom.onPointerCancel!(ctx);
+    expect(overlays.at(-1)).toBeNull();
+    zoom.onPointerUp(at({ x: 100, y: 100 }), ctx);
+    expect(viewport.zoom).toBe(1);
+  });
+
   it("Esc during a drag cancels the box", () => {
     const { viewport, ctx, overlays, at } = setup();
     const zoom = zoomTool();

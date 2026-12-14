@@ -15,6 +15,12 @@ export function zoomTool(): Tool {
     return { x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), width: Math.abs(q.x - p.x), height: Math.abs(q.y - p.y) };
   };
 
+  const cancel = (ctx: ToolContext) => {
+    start = null;
+    dragging = false;
+    ctx.setOverlay(null);
+  };
+
   return {
     id: "zoom",
     cursor: "zoom-in",
@@ -41,11 +47,12 @@ export function zoomTool(): Tool {
       const b = box(from, e.screen, ctx);
       if (b.width > 0 && b.height > 0) ctx.viewport.fitRect(b, ctx.viewport, 0);
     },
+    onPointerCancel(ctx) {
+      cancel(ctx);
+    },
     onKey(e, ctx) {
       if (e.key !== "Escape" || start === null) return false;
-      start = null;
-      dragging = false;
-      ctx.setOverlay(null);
+      cancel(ctx);
       return true;
     },
   };

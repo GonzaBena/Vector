@@ -237,4 +237,24 @@ describe("canvas", () => {
     key({ key: "Escape", code: "Escape" });
     expect(bar().querySelector(".what")).toBeNull();
   });
+
+  it("a pointercancel during a drag drops the preview and sends nothing", async () => {
+    const { store, hub } = fakeStore();
+    hub.document.layers[0]!.children = [createRect({ width: 210, height: 297 })];
+    render(<App store={store} />);
+    await act(async () => {
+      await store.open(hub.path);
+    });
+    const canvas = screen.getByLabelText("Lienzo");
+    fireEvent.pointerDown(canvas, { clientX: 500, clientY: 400, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(canvas, { clientX: 540, clientY: 400, pointerId: 1 });
+    expect(store.getSnapshot().preview).not.toBeNull();
+    await act(async () => {
+      fireEvent.pointerCancel(canvas, { clientX: 540, clientY: 400, pointerId: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(store.getSnapshot().preview).toBeNull();
+    expect(hub.requests.some((r) => r.op === "commands")).toBe(false);
+  });
 });
+

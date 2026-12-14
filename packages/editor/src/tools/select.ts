@@ -83,6 +83,16 @@ export function selectTool(): Tool {
     ctx.setOverlay(null);
   };
 
+  /** Says that `lost`, one of the objects being edited, is gone from `doc` or can no longer be edited. */
+  const reportLost = (ctx: ToolContext, doc: VectorDocument | null, lost: string) => {
+    const gone = doc === null || findNode(doc, lost) === null;
+    ctx.store.report({
+      kind: "error",
+      code: "NODE_GONE",
+      message: gone ? "El objeto ya no existe" : "El objeto se bloqueó o se ocultó",
+    });
+  };
+
   /** Cancels the drag when a new document lacks (or locks, or hides) an object being dragged. */
   const watch = (ctx: ToolContext, ids: readonly string[]) => {
     let seen = ctx.store.getSnapshot().document;
@@ -94,13 +104,7 @@ export function selectTool(): Tool {
       if (lost === undefined) return;
       const shown = dragging;
       cancel(ctx);
-      if (!shown) return;
-      const gone = doc === null || findNode(doc, lost) === null;
-      ctx.store.report({
-        kind: "error",
-        code: "NODE_GONE",
-        message: gone ? "El objeto ya no existe" : "El objeto se bloqueó o se ocultó",
-      });
+      if (shown) reportLost(ctx, doc, lost);
     });
   };
 
@@ -224,15 +228,23 @@ export function selectTool(): Tool {
         ctx.selection.set([...g.base, ...inside]);
         return;
       }
+      // The commit may wait behind another edit; the document may have lost, locked or hidden a
+      // dragged object by its turn (the watch ended with the gesture): then nothing is sent.
       void execEdit(
         ctx.store,
         (now) => {
-          const { commands } = edit(now, from, e, g, ctx);
+          const lost = g.ids.find((id) => !isSelectable(now, id));
+          const { commands } = lost === undefined ? edit(now, from, e, g, ctx) : { commands: [] };
           if (commands.length === 0) ctx.store.setPreview(null);
+          if (lost !== undefined) reportLost(ctx, now, lost);
           return commands;
         },
         LABELS[g.kind],
       );
+    },
+
+    onPointerCancel(ctx) {
+      if (start !== null) cancel(ctx);
     },
 
     onKey(e, ctx) {
