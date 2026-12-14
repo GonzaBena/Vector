@@ -170,14 +170,13 @@ a:hover {
 /* ---------- cursors ---------- */
 
 /* One place for them: whatever is clickable shows the hand (buttons cover the menus, the tools,
-   the tabs, the toggles and the color picker's trigger); a disabled control never does, 3b
+   the tabs, the toggles and the color swatches); a disabled control never does, 3b
    entries included; text fields keep the browser's I-beam. The canvas sets its own from code. */
 button,
 a[href],
 select,
 input[type="checkbox"],
 input[type="radio"],
-input[type="color"],
 input[type="range"],
 label:has(> input[type="checkbox"], > input[type="radio"]),
 [role="option"] {
@@ -718,6 +717,14 @@ label:has(> input:disabled) {
   border: 1px solid #555;
   box-sizing: border-box;
 }
+/* The swatch opens the color picker. */
+.chip.swatch {
+  padding: 0;
+}
+.chip.swatch:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
 .cmyk {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -760,15 +767,6 @@ select.vin {
   flex: none;
   padding: 0;
   justify-content: center;
-}
-.picker {
-  width: 32px;
-  height: 26px;
-  flex: none;
-  padding: 0 2px;
-  border: 1px solid var(--field-border);
-  border-radius: 4px;
-  background: var(--field-bg);
 }
 .stroke-row {
   display: grid;
@@ -1216,4 +1214,80 @@ dialog.dlg::backdrop {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---------- color picker (a dialog: centered, never off screen) ---------- */
+
+dialog.dlg.color-dlg {
+  width: 340px;
+}
+.cp-sv {
+  position: relative;
+  height: 180px;
+  border-radius: 6px;
+  border: 1px solid var(--field-border);
+  cursor: crosshair;
+  touch-action: none;
+}
+.cp-hue {
+  position: relative;
+  height: 14px;
+  border-radius: 7px;
+  border: 1px solid var(--field-border);
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  cursor: pointer;
+  touch-action: none;
+}
+.cp-sv:focus-visible,
+.cp-hue:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.cp-knob,
+.cp-thumb {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.cp-thumb {
+  top: 50%;
+}
+.cp-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.cp-compare {
+  display: flex;
+  flex-direction: column;
+  width: 52px;
+  height: 64px;
+  flex: none;
+  border: 1px solid #555;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.cp-compare span {
+  flex: 1;
+}
+.cp-fields {
+  flex: 1;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.cp-fields.cmyk {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.cp-fields.rgb {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.cp-fields.rgb > .affix:first-child {
+  grid-column: 1 / -1;
 }

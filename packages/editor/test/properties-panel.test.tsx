@@ -186,7 +186,7 @@ describe("properties panel", () => {
     expect(input("M", fill).value).toBe("80");
   });
 
-  it("RGB document: hex field and native color picker; Sin relleno clears the fill", async () => {
+  it("RGB document: hex field; Sin relleno clears the fill", async () => {
     const rect = createRect({ width: 20, height: 10 });
     const { store } = setup(docWith([rect]), [rect.id]);
     const fill = group("Relleno");
@@ -198,18 +198,6 @@ describe("properties panel", () => {
     await type(input("Hexadecimal", fill), "#ff80", "blur");
     expect(store.execs).toHaveLength(1);
     expect(input("Hexadecimal", fill).getAttribute("aria-invalid")).toBe("true");
-
-    const picker = within(fill).getByLabelText("Elegir color") as HTMLInputElement;
-    expect(picker.value).toBe("#ff8000");
-    fireEvent.input(picker, { target: { value: "#00ff00" } });
-    expect(store.execs).toHaveLength(1);
-    expect(store.preview).toEqual([
-      { type: "updateNode", id: rect.id, patch: { style: { fill: { space: "rgb", r: 0, g: 255, b: 0, a: 1 } } } },
-    ]);
-    fireEvent.change(picker, { target: { value: "#00ff00" } });
-    await settle();
-    expect(store.execs).toHaveLength(2);
-    expect(store.execs[1]!.label).toBe("Relleno");
 
     fireEvent.click(within(fill).getByRole("button", { name: "Sin relleno" }));
     await settle();
@@ -331,20 +319,6 @@ describe("properties panel", () => {
     await settle();
     expect(store.execs).toEqual([]);
     expect(input("X").value).toBe("5");
-  });
-
-  it("cancelling the native color picker (blur without change) drops its preview", async () => {
-    const rect = createRect({ width: 20, height: 10 });
-    const { store } = setup(docWith([rect]), [rect.id]);
-    const picker = within(group("Relleno")).getByLabelText("Elegir color") as HTMLInputElement;
-    fireEvent.focus(picker);
-    fireEvent.input(picker, { target: { value: "#00ff00" } });
-    expect(store.preview).not.toBeNull();
-    fireEvent.blur(picker);
-    await settle();
-    expect(store.preview).toBeNull();
-    expect(store.execs).toEqual([]);
-    expect(picker.value).toBe("#ffffff");
   });
 
   it("context bar: 20 cm in An resizes to 200 mm and then shows 200; the unit is a label outside", async () => {

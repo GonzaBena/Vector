@@ -96,6 +96,7 @@ function SelectionProps({ doc, nodes, edit }: { doc: VectorDocument; nodes: Scen
           <ColorField
             mode={doc.colorMode}
             colors={filled.map((n) => n.style.fill)}
+            what="relleno"
             noneLabel="Sin relleno"
             onChange={(update) => void edit.apply("Relleno", fillPatch(update))}
             onPreview={(update) => edit.preview(update && fillPatch(update))}
@@ -196,6 +197,7 @@ function StrokeGroup({ mode, nodes, edit }: { mode: ColorMode; nodes: SceneNode[
       <ColorField
         mode={mode}
         colors={strokes.map((s) => s?.color ?? null)}
+        what="trazo"
         noneLabel="Sin trazo"
         onChange={(update) => void edit.apply("Trazo", colorStroke(update))}
         onPreview={(update) => edit.preview(update && colorStroke(update))}

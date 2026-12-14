@@ -161,3 +161,12 @@ export const channel: NumberKind = {
   min: 0,
   max: 100,
 };
+
+/** An R, G or B channel: a whole number from 0 to 255. */
+export const byte: NumberKind = {
+  allowed: /[0-9]/,
+  parse: (t) => (/^\s*\d{1,3}\s*$/.test(t) && Number(t) <= 255 ? Number(t) : null),
+  format: (n) => String(Math.round(n)),
+  min: 0,
+  max: 255,
+};

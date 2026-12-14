@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { convertColor, toCssColor, type Color, type ColorMode } from "@vector/core";
+import { ColorPicker, NONE_BG } from "./ColorPicker";
 import { Field } from "./Field";
 import { channel, formatHex, HEX_CHARS, parseHex } from "./fields";
 
@@ -7,20 +8,21 @@ import { channel, formatHex, HEX_CHARS, parseHex } from "./fields";
 export type ColorUpdate = (current: Color | null) => Color | null;
 
 type Props = {
-  /** The document's color mode: CMYK shows C, M, Y, K; RGB shows a hex field and the picker. */
+  /** The document's color mode: CMYK shows C, M, Y, K; RGB shows a hex field. */
   mode: ColorMode;
   /** The current color of each target object (null: none). */
   colors: (Color | null)[];
+  /** `relleno`, `trazo`: names the swatch (`Elegir color de relleno`) and the picker. */
+  what: string;
   /** `Sin relleno`, `Sin trazo`. */
   noneLabel: string;
   /** One user action: becomes one exec. */
   onChange(update: ColorUpdate): void;
-  /** While the native picker is open: shows `update` without sending it (null clears). */
+  /** While the picker is open: shows `update` without sending it (null clears). */
   onPreview(update: ColorUpdate | null): void;
 };
 
 const CHANNELS = ["c", "m", "y", "k"] as const;
-const NONE_BG = "linear-gradient(135deg,#1a1b1f 46%,#e05555 48%,#e05555 52%,#1a1b1f 54%)";
 const MIXED_BG = "repeating-linear-gradient(45deg,#555 0 3px,#1a1b1f 3px 6px)";
 
 /** The one value all of `values` share; undefined if they differ (or there are none). */
@@ -32,8 +34,10 @@ export function common<T>(values: T[]): T | undefined {
 /**
  * A fill or stroke color: swatch, a "none" button and fields in the document's color mode. With
  * several objects, a channel they do not share reads "mixto"; editing it sets it on all of them.
+ * The swatch opens the color picker, starting from the first object's color.
  */
-export function ColorField({ mode, colors, noneLabel, onChange, onPreview }: Props) {
+export function ColorField({ mode, colors, what, noneLabel, onChange, onPreview }: Props) {
+  const [picking, setPicking] = useState(false);
   const allNone = colors.every((c) => c === null);
   const someNone = colors.some((c) => c === null);
   const set = colors.filter((c): c is Color => c !== null);
@@ -47,11 +51,13 @@ export function ColorField({ mode, colors, noneLabel, onChange, onPreview }: Pro
   const swatch = shared((c) => toCssColor(c));
   const background = allNone ? NONE_BG : swatch === null ? MIXED_BG : swatch;
 
-  const picked = set[0] ? hex(set[0]) : "#000000";
+  /** Every object gets `color`, keeping its own opacity. */
+  const toAll = (color: Color): ColorUpdate => (c) => ({ ...color, a: c?.a ?? color.a });
 
   return (
     <div className="color-row">
-      <span className="chip" style={{ background }} />
+      <button type="button" className="chip swatch" aria-label={`Elegir color de ${what}`} title={`Elegir color de ${what}`}
+        style={{ background }} onClick={() => setPicking(true)} />
       <button type="button" className="btn none-btn" aria-label={noneLabel} title={noneLabel} aria-pressed={allNone}
         onClick={() => onChange(() => null)}>
         ⌀
@@ -81,64 +87,29 @@ export function ColorField({ mode, colors, noneLabel, onChange, onPreview }: Pro
           })}
         </div>
       ) : (
-        <>
-          <Field
-            label="Hexadecimal"
-            allowed={HEX_CHARS}
-            value={shared(hex)}
-            style={{ flex: 1 }}
-            onCommit={(text) => {
-              const rgb = parseHex(text);
-              if (rgb === null) return false;
-              onChange((c) => ({ space: "rgb", ...rgb, a: c?.a ?? 1 }));
-              return true;
-            }}
-          />
-          <Picker value={picked} onChange={onChange} onPreview={onPreview} />
-        </>
+        <Field
+          label="Hexadecimal"
+          allowed={HEX_CHARS}
+          value={shared(hex)}
+          style={{ flex: 1 }}
+          onCommit={(text) => {
+            const rgb = parseHex(text);
+            if (rgb === null) return false;
+            onChange((c) => ({ space: "rgb", ...rgb, a: c?.a ?? 1 }));
+            return true;
+          }}
+        />
+      )}
+      {picking && (
+        <ColorPicker
+          title={`Color de ${what}`}
+          mode={mode}
+          initial={set[0] ?? null}
+          onPreview={(color) => onPreview(color && toAll(color))}
+          onApply={(color) => onChange(toAll(color))}
+          onClose={() => setPicking(false)}
+        />
       )}
     </div>
-  );
-}
-
-/** The native color picker: previews while it is open and sends one change when it closes. */
-function Picker({ value, onChange, onPreview }: { value: string } & Pick<Props, "onChange" | "onPreview">) {
-  const ref = useRef<HTMLInputElement>(null);
-  const [picking, setPicking] = useState<string | null>(null);
-  const toColor = (text: string): ColorUpdate | null => {
-    const rgb = parseHex(text);
-    return rgb && ((c) => ({ space: "rgb", ...rgb, a: c?.a ?? 1 }));
-  };
-  // The native `change` fires once, when the picker closes (React's onChange fires on each input).
-  const commit = useRef<(text: string) => void>(() => {});
-  commit.current = (text) => {
-    setPicking(null);
-    const update = toColor(text);
-    if (update) onChange(update);
-  };
-  useEffect(() => {
-    const el = ref.current!;
-    const fn = () => commit.current(el.value);
-    el.addEventListener("change", fn);
-    return () => el.removeEventListener("change", fn);
-  }, []);
-  return (
-    <input
-      ref={ref}
-      type="color"
-      className="picker"
-      aria-label="Elegir color"
-      value={picking ?? value}
-      onChange={(e) => {
-        setPicking(e.target.value);
-        onPreview(toColor(e.target.value));
-      }}
-      onBlur={() => {
-        // Cancelled (no `change` came): drop the preview and show the document's color again.
-        if (picking === null) return;
-        setPicking(null);
-        onPreview(null);
-      }}
-    />
   );
 }
