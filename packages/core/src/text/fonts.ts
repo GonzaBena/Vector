@@ -1,5 +1,15 @@
 /// <reference path="./opentype.d.ts" />
-import * as opentype from "opentype.js";
+import * as opentypeNs from "opentype.js";
+
+/**
+ * opentype.js ships a UMD build as `main` and an ESM one as `module`. Bundlers (Vite, vitest)
+ * take the ESM one and give named exports; Node's ESM loader (`vector serve` runs under tsx)
+ * loads the UMD build as CommonJS, whose namespace only carries `default`. Take whichever has
+ * `parse`.
+ */
+type OpenType = typeof opentypeNs;
+const opentype: OpenType =
+  typeof opentypeNs.parse === "function" ? opentypeNs : (opentypeNs as unknown as { default: OpenType }).default;
 
 export class FontNotFoundError extends Error {
   constructor(
@@ -13,9 +23,9 @@ export class FontNotFoundError extends Error {
 }
 
 type FontStyle = "normal" | "italic";
-type Entry = { assetId: string; font: opentype.Font; family: string; weight: number; style: FontStyle };
+type Entry = { assetId: string; font: opentypeNs.Font; family: string; weight: number; style: FontStyle };
 
-function nameOf(font: opentype.Font, key: string): string | undefined {
+function nameOf(font: opentypeNs.Font, key: string): string | undefined {
   const names = font.names as unknown as Record<string, unknown>;
   const pick = (rec: unknown): string | undefined => {
     if (!rec || typeof rec !== "object") return undefined;
@@ -48,7 +58,7 @@ export class FontLibrary {
     return { family, weight, style };
   }
 
-  match(family: string, weight: number, style: FontStyle): { assetId: string; font: opentype.Font } {
+  match(family: string, weight: number, style: FontStyle): { assetId: string; font: opentypeNs.Font } {
     const same = this.entries.filter((e) => e.family === family);
     const pool = same.some((e) => e.style === style) ? same.filter((e) => e.style === style) : same;
     let best: Entry | undefined;
