@@ -23,3 +23,5 @@ export * from "./vct/migrations";
 export * from "./vct/vct";
 export { exportSvg, ExportError, type ExportErrorCode, type ExportOptions } from "./export/svg";
 export { exportPdf } from "./export/pdf";
+export type { Render2DContext } from "./render/context";
+export { renderToContext, type RenderOptions } from "./render/canvas";
