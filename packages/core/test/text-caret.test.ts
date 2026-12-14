@@ -51,4 +51,23 @@ describe("text caret", () => {
     expect(selectionRects(n, "ab cd", lib, 0, 2)).toHaveLength(1);
     expect(selectionRects(n, "ab cd", lib, 2, 2)).toHaveLength(0);
   });
+  it("counts trailing spaces", () => {
+    const n = node();
+    const a = caretRect(n, "ab", lib, 2).x;
+    const b = caretRect(n, "ab ", lib, 3).x;
+    expect(b).toBeGreaterThan(a);
+    expect(indexAtPoint(n, "ab ", lib, { x: 1000, y: 1 })).toBe(3);
+    const r = selectionRects(n, "ab ", lib, 2, 3);
+    expect(r).toHaveLength(1);
+    expect(r[0]!.width).toBeCloseTo(b - a, 9);
+  });
+  it("wrapped line keeps its trailing space; the next line starts at its own start", () => {
+    const n = wrapped();
+    const l = layoutText(n, "ab cd", lib);
+    const afterSpace = caretRect(n, "ab cd", lib, 3);
+    expect(afterSpace.top).toBeGreaterThan(caretRect(n, "ab cd", lib, 0).top);
+    expect(afterSpace.x).toBeCloseTo(l.lines[1]!.x, 9);
+    // far right of line 1 lands at the end of its text (before the separator), not at the next line
+    expect(indexAtPoint(n, "ab cd", lib, { x: 1000, y: caretRect(n, "ab cd", lib, 0).top + 1 })).toBe(2);
+  });
 });
