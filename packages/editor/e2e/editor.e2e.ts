@@ -30,6 +30,9 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  // Close the server (its Workspace flushes and closes the documents) before the temp folders go:
+  // cleanup runs last-in first-out, and the test's document folder was made after serve().
+  await server?.close();
   await cleanup();
 });
 
