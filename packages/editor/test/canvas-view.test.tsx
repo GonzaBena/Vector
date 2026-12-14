@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRect } from "@vector/core";
 import { App } from "../src/App";
+import { ROTATE_CURSOR } from "../src/view/cursors";
 import { fakeStore, idleApi } from "./fake-hub";
 
 /** jsdom has no canvas, layout or ResizeObserver: give the canvas a recording context and a size. */
@@ -275,3 +276,117 @@ describe("canvas", () => {
   });
 });
 
+
+/** Waits for the next animation frame (the hover cursor is computed at most once per frame). */
+const frame = () => act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
+
+describe("canvas cursors", () => {
+  /** A 50×40 mm rect at (80,120) mm, selected, at 100 %; `at(page)` gives its client point. */
+  async function selectedRect(rotation = 0) {
+    const { store, hub } = fakeStore();
+    const rect = createRect({ width: 50, height: 40, transform: { x: 80, y: 120, rotation, scaleX: 1, scaleY: 1 } });
+    hub.document.layers[0]!.children = [rect];
+    render(<App store={store} api={idleApi} />);
+    await act(async () => {
+      await store.open(hub.path);
+    });
+    key({ key: "1", code: "Digit1", ctrlKey: true });
+    const canvas = screen.getByLabelText("Lienzo");
+    // Read the page point under (500, 400) back from the status bar: at 100 % that fixes the mapping.
+    fireEvent.pointerMove(canvas, { clientX: 500, clientY: 400 });
+    const m = /X (-?\d+,\d\d) · Y (-?\d+,\d\d)/.exec(screen.getByRole("contentinfo").textContent!)!;
+    const [x0, y0] = [Number(m[1]!.replace(",", ".")), Number(m[2]!.replace(",", "."))];
+    const k = 96 / 25.4;
+    const at = (x: number, y: number, dy = 0) => ({ clientX: 500 + (x - x0) * k, clientY: 400 + (y - y0) * k + dy });
+    key({ key: "a", code: "KeyA", ctrlKey: true });
+    const hover = async (p: { clientX: number; clientY: number }) => {
+      fireEvent.pointerMove(canvas, p);
+      await frame();
+      return canvas.style.cursor;
+    };
+    return { store, hub, canvas, at, hover };
+  }
+
+  it("select: nwse over the se handle, move inside, default on empty space, rotate over the circle", async () => {
+    const { at, hover } = await selectedRect();
+    expect(await hover(at(130, 160))).toBe("nwse-resize");
+    expect(await hover(at(105, 140))).toBe("move");
+    expect(await hover(at(20, 20))).toBe("default");
+    expect(await hover(at(105, 120, -20))).toBe(ROTATE_CURSOR);
+    expect(await hover(at(130, 140))).toBe("ew-resize");
+  });
+
+  it("a 60° selection's e handle is nwse", async () => {
+    const { at, hover } = await selectedRect(60);
+    // e is at (50, 20) in the rect's frame, rotated 60° about its origin (80,120).
+    const t = (60 * Math.PI) / 180;
+    expect(await hover(at(80 + 50 * Math.cos(t) - 20 * Math.sin(t), 120 + 50 * Math.sin(t) + 20 * Math.cos(t)))).toBe("nwse-resize");
+  });
+
+  it("a resize keeps its cursor off the handle; Esc gives the hover cursor back", async () => {
+    const { canvas, at, hover } = await selectedRect();
+    fireEvent.pointerDown(canvas, { ...at(130, 140), button: 0, pointerId: 1 });
+    expect(canvas.style.cursor).toBe("ew-resize");
+    expect(await hover({ ...at(132, 250), pointerId: 1 } as never)).toBe("ew-resize");
+    key({ key: "Escape", code: "Escape" });
+    expect(canvas.style.cursor).toBe("default");
+    fireEvent.pointerUp(canvas, { ...at(132, 250), button: 0, pointerId: 1 });
+    expect(canvas.style.cursor).toBe("default");
+  });
+
+  it("a rotation keeps its cursor until release; released over empty space it's default", async () => {
+    const { canvas, at, hover } = await selectedRect();
+    fireEvent.pointerDown(canvas, { ...at(105, 120, -20), button: 0, pointerId: 1 });
+    expect(canvas.style.cursor).toBe(ROTATE_CURSOR);
+    // Straight up from the center: the angle doesn't change, the pointer leaves the circle.
+    expect(await hover({ ...at(105, 20), pointerId: 1 } as never)).toBe(ROTATE_CURSOR);
+    await act(async () => {
+      fireEvent.pointerUp(canvas, { ...at(105, 20), button: 0, pointerId: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(canvas.style.cursor).toBe("default");
+  });
+
+  it("pointercancel during a move gives the hover cursor back", async () => {
+    const { canvas, at, hover } = await selectedRect();
+    fireEvent.pointerDown(canvas, { ...at(105, 140), button: 0, pointerId: 1 });
+    expect(await hover({ ...at(20, 20), pointerId: 1 } as never)).toBe("move");
+    await act(async () => {
+      fireEvent.pointerCancel(canvas, { ...at(20, 20), pointerId: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(canvas.style.cursor).toBe("default");
+  });
+
+  it("many moves within a frame ask for one hover update (and one redraw)", async () => {
+    const { canvas, at, hover } = await selectedRect();
+    expect(await hover(at(20, 20))).toBe("default");
+    const pending: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => pending.push(cb));
+    for (let i = 0; i < 10; i++) fireEvent.pointerMove(canvas, at(100 + i, 140));
+    expect(pending.length).toBeLessThanOrEqual(2);
+    expect(canvas.style.cursor).not.toBe("move");
+    act(() => pending.forEach((cb) => cb(0)));
+    expect(canvas.style.cursor).toBe("move");
+  });
+
+  it("zoom: zoom-in, zoom-out while Alt is held, without moving the pointer", async () => {
+    await openApp();
+    const canvas = screen.getByLabelText("Lienzo");
+    key({ key: "z", code: "KeyZ" });
+    expect(canvas.style.cursor).toBe("zoom-in");
+    fireEvent.keyDown(document.body, { key: "Alt", code: "AltLeft", altKey: true });
+    expect(canvas.style.cursor).toBe("zoom-out");
+    fireEvent.keyUp(document.body, { key: "Alt", code: "AltLeft" });
+    expect(canvas.style.cursor).toBe("zoom-in");
+  });
+
+  it("the middle button drags with the hand's grabbing, then back to the tool's cursor", async () => {
+    await openApp();
+    const canvas = screen.getByLabelText("Lienzo");
+    fireEvent.pointerDown(canvas, { clientX: 100, clientY: 100, button: 1, pointerId: 1 });
+    expect(canvas.style.cursor).toBe("grabbing");
+    fireEvent.pointerUp(canvas, { clientX: 150, clientY: 100, button: 1, pointerId: 1 });
+    expect(canvas.style.cursor).toBe("default");
+  });
+});

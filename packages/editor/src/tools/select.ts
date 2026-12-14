@@ -15,8 +15,9 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { execEdit } from "../edit/run-edit";
+import { handleCursor, ROTATE_CURSOR } from "../view/cursors";
 import { degrees } from "../view/format";
-import { frameGeometry, handleAt, sizeLabel } from "../view/handles";
+import { frameGeometry, handleAt, insideFrame, sizeLabel } from "../view/handles";
 import type { Tool, ToolContext, ToolPointer } from "./types";
 
 /** A drag shorter than this (screen px, both axes) is a click. */
@@ -58,6 +59,10 @@ const boxOf = (a: Point, b: Point): Box => ({
  * handles resize (Shift keeps the ratio, Alt scales from the center) and the circle above them
  * rotates around the box's center (Shift: 15° steps). The drag is a preview; releasing sends one
  * edit, Esc cancels it. If the document loses a dragged object meanwhile, the drag is cancelled.
+ *
+ * Cursors: over a handle the resize arrow along its direction on screen, over the circle the
+ * rotate arrow, inside the selection `move`, elsewhere `default` (an unselected object too: no
+ * hit-test on hover). A drag keeps the cursor it started with until it ends.
  */
 export function selectTool(): Tool {
   let start: ToolPointer | null = null;
@@ -65,6 +70,8 @@ export function selectTool(): Tool {
   let click: Click = null;
   let dragging = false;
   let unwatch: (() => void) | null = null;
+  /** The cursor of the gesture in progress (null: none). */
+  let held: string | null = null;
 
   const reset = () => {
     unwatch?.();
@@ -73,6 +80,7 @@ export function selectTool(): Tool {
     grab = null;
     click = null;
     dragging = false;
+    held = null;
   };
 
   /** Ends the gesture without sending anything. */
@@ -143,7 +151,23 @@ export function selectTool(): Tool {
 
   return {
     id: "select",
-    cursor: "default",
+    get cursor() {
+      return held ?? "default";
+    },
+
+    cursorAt(h, ctx) {
+      if (held !== null) return held;
+      const doc = ctx.store.displayDocument;
+      const ids = ctx.selection.ids;
+      if (h.screen === null || doc === null || ids.length === 0) return "default";
+      const sel = selectionBox(doc, [...ids], ctx.measureText);
+      if (sel === null) return "default";
+      const g = frameGeometry(sel, ctx.viewport);
+      const handle = handleAt(g, h.screen);
+      if (handle === "rotate") return ROTATE_CURSOR;
+      if (handle !== null) return handleCursor(handle, sel.matrix);
+      return insideFrame(g, h.screen, HIT_PX) ? "move" : "default";
+    },
 
     onPointerDown(e, ctx) {
       reset();
@@ -161,8 +185,10 @@ export function selectTool(): Tool {
           const { box, matrix } = sel;
           const center = applyToPoint(matrix, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
           grab = { kind: "rotate", ids, center, rotation: sel.rotation };
+          held = ROTATE_CURSOR;
         } else {
           grab = { kind: "resize", ids, handle };
+          held = handleCursor(handle, sel.matrix);
         }
         watch(ctx, ids);
         return;
@@ -172,6 +198,7 @@ export function selectTool(): Tool {
       if (hit === null) {
         grab = { kind: "marquee", base: e.shift ? selected : [] };
         click = e.shift ? null : { kind: "clear" };
+        held = "default";
         return;
       }
       if (e.shift) {
@@ -182,6 +209,7 @@ export function selectTool(): Tool {
         else if (selected.length > 1) click = { kind: "only", id: hit };
         grab = { kind: "move", ids: [...ctx.selection.ids] };
       }
+      held = "move";
       watch(ctx, grab.ids);
     },
 

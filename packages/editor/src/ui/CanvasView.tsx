@@ -8,7 +8,16 @@ import type { Selection } from "../edit/selection";
 import { handTool } from "../tools/hand";
 import { selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
-import { measureFrame, type CanvasToolId, type MeasureText, type Overlay, type Tool, type ToolContext, type ToolPointer } from "../tools/types";
+import {
+  measureFrame,
+  type CanvasToolId,
+  type Hover,
+  type MeasureText,
+  type Overlay,
+  type Tool,
+  type ToolContext,
+  type ToolPointer,
+} from "../tools/types";
 import { zoomTool } from "../tools/zoom";
 import { modalOpen } from "./dialogs/Dialog";
 import { drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
@@ -219,6 +228,9 @@ function mountSurface(m: Mount): () => void {
   };
   let gesture: Tool | null = null;
   let spaceHeld = false;
+  /** Where the pointer is and whether Alt is held: what the hover cursor depends on. */
+  const hover: Hover = { screen: null, alt: false };
+  let hoverFrame = 0;
 
   function measureText(n: TextNode): Box {
     const frameBox = { x: 0, y: 0, width: n.width, height: n.height };
@@ -246,15 +258,34 @@ function mountSurface(m: Mount): () => void {
     if (spaceHeld) return hand;
     return tools[view.getSnapshot().tool as CanvasToolId] ?? null;
   };
+  // The cursor is written straight to the canvas (never React state): moves don't re-render.
   const updateCursor = () => {
-    scene.style.cursor = (gesture ?? activeTool())?.cursor ?? "default";
+    if (hoverFrame) cancelAnimationFrame(hoverFrame);
+    hoverFrame = 0;
+    const tool = gesture ?? activeTool();
+    const cursor = tool === null ? "default" : (tool.cursorAt?.(hover, ctx) ?? tool.cursor);
+    if (scene.style.cursor !== cursor) scene.style.cursor = cursor;
+  };
+  /** Recomputes the cursor at the next frame: at most once per frame however many moves come. */
+  const scheduleCursor = () => {
+    hoverFrame ||= requestAnimationFrame(updateCursor);
   };
   updateCursor();
-  offs.push(view.subscribe(updateCursor));
+  offs.push(
+    view.subscribe(updateCursor),
+    // What is under the pointer changes when the selection, the document or the view does.
+    m.selection.onChange(scheduleCursor),
+    store.subscribe(scheduleCursor),
+    vp.onChange(scheduleCursor),
+    () => cancelAnimationFrame(hoverFrame),
+  );
 
+  /** The event as the tools see it; it also moves the hover point. */
   const pointer = (e: PointerEvent): ToolPointer => {
     const r = scene.getBoundingClientRect();
     const screen = { x: e.clientX - r.left, y: e.clientY - r.top };
+    hover.screen = screen;
+    hover.alt = e.altKey;
     return { screen, page: vp.toPage(screen), shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, button: e.button };
   };
 
@@ -273,6 +304,7 @@ function mountSurface(m: Mount): () => void {
     view.cursor.set(p.page);
     invalidate(false);
     gesture?.onPointerMove(p, ctx);
+    scheduleCursor();
   };
   const onUp = (e: PointerEvent) => {
     const tool = gesture;
@@ -292,6 +324,7 @@ function mountSurface(m: Mount): () => void {
   const onLeave = () => {
     view.cursor.set(null);
     invalidate(false);
+    hover.screen = null;
   };
   scene.addEventListener("pointerdown", onDown);
   scene.addEventListener("pointermove", onMove);
@@ -323,7 +356,13 @@ function mountSurface(m: Mount): () => void {
 
   // Keys go to the tool before the shortcuts (capture phase): a tool that uses one prevents its
   // default, and App's shortcut handler skips prevented events. Space held = temporary hand.
+  const onAlt = (e: KeyboardEvent) => {
+    if (e.key !== "Alt" || hover.alt === (e.type === "keydown")) return;
+    hover.alt = e.type === "keydown";
+    updateCursor();
+  };
   const onKeyDown = (e: KeyboardEvent) => {
+    onAlt(e);
     if (inTextField(e.target) || modalOpen()) return;
     if (e.code === "Space") {
       e.preventDefault();
@@ -334,9 +373,14 @@ function mountSurface(m: Mount): () => void {
       return;
     }
     const tool = gesture ?? activeTool();
-    if (tool?.onKey?.(e, ctx)) e.preventDefault();
+    if (tool?.onKey?.(e, ctx)) {
+      e.preventDefault();
+      // Esc ends a drag: the cursor is the hover's again.
+      updateCursor();
+    }
   };
   const onKeyUp = (e: KeyboardEvent) => {
+    onAlt(e);
     if (e.code !== "Space" || !spaceHeld) return;
     e.preventDefault();
     spaceHeld = false;
@@ -344,6 +388,7 @@ function mountSurface(m: Mount): () => void {
   };
   const onBlur = () => {
     spaceHeld = false;
+    hover.alt = false;
     updateCursor();
   };
   window.addEventListener("keydown", onKeyDown, true);

@@ -136,6 +136,40 @@ a:hover {
   gap: 6px;
 }
 
+/* ---------- cursors ---------- */
+
+/* One place for them: whatever is clickable shows the hand (buttons cover the menus, the tools,
+   the tabs, the toggles and the color picker's trigger); a disabled control never does, 3b
+   entries included; text fields keep the browser's I-beam. The canvas sets its own from code. */
+button,
+a[href],
+select,
+input[type="checkbox"],
+input[type="radio"],
+input[type="color"],
+input[type="range"],
+label:has(> input[type="checkbox"], > input[type="radio"]),
+[role="option"] {
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-thumb {
+  cursor: grab;
+}
+input[type="range"]::-moz-range-thumb {
+  cursor: grab;
+}
+input[type="range"]:active::-webkit-slider-thumb {
+  cursor: grabbing;
+}
+input[type="range"]:active::-moz-range-thumb {
+  cursor: grabbing;
+}
+:is(button, input, select, textarea):disabled,
+[aria-disabled="true"],
+label:has(> input:disabled) {
+  cursor: default;
+}
+
 .vsep {
   width: 1px;
   height: 20px;
@@ -420,11 +454,9 @@ a:hover {
   font: inherit;
   padding: 0 6px;
   height: 100%;
-  cursor: pointer;
 }
 .zoom-step:disabled {
   color: var(--text-dim);
-  cursor: default;
 }
 
 /* ---------- canvas area ---------- */
@@ -441,6 +473,7 @@ a:hover {
   background: var(--bar-bg);
   color: var(--text-dim);
   font-size: 10px;
+  cursor: default;
 }
 .ruler-top {
   left: var(--ruler);
@@ -1074,7 +1107,6 @@ dialog.dlg::backdrop {
   padding: 0 10px;
   border-bottom: 1px solid var(--border);
   color: var(--text);
-  cursor: default;
   user-select: none;
 }
 .file-row:last-child {

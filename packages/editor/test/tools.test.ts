@@ -60,6 +60,14 @@ describe("hand tool", () => {
 });
 
 describe("zoom tool", () => {
+  it("shows zoom-in, zoom-out while Alt is held (with or without the pointer on the canvas)", () => {
+    const { ctx } = setup();
+    const zoom = zoomTool();
+    expect(zoom.cursorAt!({ screen: null, alt: false }, ctx)).toBe("zoom-in");
+    expect(zoom.cursorAt!({ screen: null, alt: true }, ctx)).toBe("zoom-out");
+    expect(zoom.cursorAt!({ screen: { x: 10, y: 10 }, alt: true }, ctx)).toBe("zoom-out");
+  });
+
   it("a click zooms in ×2 keeping the clicked point; Alt+click zooms out", () => {
     const { viewport, ctx, at } = setup(1, 30, 40);
     const zoom = zoomTool();

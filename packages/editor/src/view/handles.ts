@@ -62,6 +62,35 @@ export function handleAt(g: FrameGeometry, p: Point): Handle | "rotate" | null {
   return null;
 }
 
+/**
+ * Whether the screen point `p` is inside the frame's outline (a quad, rotated or mirrored), or
+ * within `pad` px of it: a flat box (a horizontal line's) has no inside but still has a reach.
+ */
+export function insideFrame(g: FrameGeometry, p: Point, pad: number): boolean {
+  const c = g.corners;
+  let pos = false;
+  let neg = false;
+  for (let i = 0; i < 4; i++) {
+    const a = c[i]!;
+    const b = c[(i + 1) % 4]!;
+    const cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    if (cross > 0) pos = true;
+    if (cross < 0) neg = true;
+  }
+  // Strictly on one side of every edge (a flat or empty quad has no such side: only the reach counts).
+  if (pos !== neg) return true;
+  for (let i = 0; i < 4; i++) if (segmentDistance(p, c[i]!, c[(i + 1) % 4]!) <= pad) return true;
+  return false;
+}
+
+function segmentDistance(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
 /** The frame's size on the page, mm (its box scaled by the matrix' axes). */
 export function frameSize(f: Frame): { width: number; height: number } {
   const m = f.matrix;

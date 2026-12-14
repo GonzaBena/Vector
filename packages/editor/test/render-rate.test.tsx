@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRect } from "@vector/core";
 import { App } from "../src/App";
+import { ROTATE_CURSOR } from "../src/view/cursors";
 import { fakeStore, idleApi } from "./fake-hub";
 
 // Counts the toolbar's renders: it stands for the layout around the canvas (menus, panels).
@@ -74,5 +75,34 @@ describe("pointer moves over the canvas", () => {
       await new Promise((r) => setTimeout(r, 0));
     });
     expect(hub.requests.find((r) => r.op === "commands")).toMatchObject({ label: "Mover" });
+  });
+
+  it("hovering over the selection's handles and inside it sets cursors without re-rendering the layout", async () => {
+    const { store, hub } = fakeStore();
+    hub.document.layers[0]!.children = [createRect({ width: 210, height: 297 })];
+    render(<App store={store} api={idleApi} />);
+    await act(async () => {
+      await store.open(hub.path);
+    });
+    fireEvent.keyDown(document.body, { key: "a", code: "KeyA", ctrlKey: true });
+    const canvas = screen.getByLabelText("Lienzo");
+    const frame = () => act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
+    fireEvent.pointerMove(canvas, { clientX: 500, clientY: 400 });
+    await frame();
+    expect(canvas.style.cursor).toBe("move");
+    const before = renders.toolbar;
+    const seen = new Set<string>();
+    // No ResizeObserver here, so no fit: 100 %, the page's corner at the canvas'. Sweep across the
+    // top edge's middle (the rotation circle, the n handle, the inside).
+    const midX = (210 * 96) / 25.4 / 2;
+    for (let y = -30; y <= 30; y += 3) {
+      fireEvent.pointerMove(canvas, { clientX: midX, clientY: y });
+      await frame();
+      seen.add(canvas.style.cursor);
+    }
+    expect(seen).toContain(ROTATE_CURSOR);
+    expect(seen).toContain("ns-resize");
+    expect(seen).toContain("move");
+    expect(renders.toolbar).toBe(before);
   });
 });

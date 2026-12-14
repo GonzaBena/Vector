@@ -4,7 +4,10 @@ import type { Tool, ToolContext } from "./types";
 /** A drag shorter than this (screen px, both axes) is a click. */
 const CLICK_PX = 4;
 
-/** Zoom (Z): a click zooms in ×2, Alt+click zooms out, a drag zooms to the dragged box. */
+/**
+ * Zoom (Z): a click zooms in ×2, Alt+click zooms out, a drag zooms to the dragged box. The cursor
+ * says which: zoom-out while Alt is held.
+ */
 export function zoomTool(): Tool {
   let start: Point | null = null;
   let dragging = false;
@@ -24,6 +27,7 @@ export function zoomTool(): Tool {
   return {
     id: "zoom",
     cursor: "zoom-in",
+    cursorAt: (h) => (h.alt ? "zoom-out" : "zoom-in"),
     onPointerDown(e) {
       start = e.screen;
       dragging = false;

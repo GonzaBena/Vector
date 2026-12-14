@@ -40,6 +40,9 @@ export type ToolContext = {
   measureText: MeasureText;
 };
 
+/** Where the pointer is over the canvas (CSS px; null: not over it) and whether Alt is held. */
+export type Hover = { screen: Point | null; alt: boolean };
+
 /**
  * A canvas tool. The canvas sends the pointer events of a gesture (down, moves, up) to the tool
  * that was active when it started, and keydowns to the active tool first: `onKey` returns true
@@ -49,6 +52,12 @@ export interface Tool {
   id: CanvasToolId;
   /** CSS cursor; read on every pointer event, so a tool may change it during a gesture. */
   readonly cursor: string;
+  /**
+   * The cursor for the pointer at `h`, when it depends on where the pointer is or on Alt (else
+   * `cursor` is used). The canvas asks at most once per animation frame on pointer moves, and on
+   * presses, releases and Alt; during its own gesture the tool keeps that gesture's cursor.
+   */
+  cursorAt?(h: Hover, ctx: ToolContext): string;
   onPointerDown(e: ToolPointer, ctx: ToolContext): void;
   onPointerMove(e: ToolPointer, ctx: ToolContext): void;
   onPointerUp(e: ToolPointer, ctx: ToolContext): void;

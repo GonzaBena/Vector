@@ -23,6 +23,7 @@ import { DocStore as RealDocStore } from "../src/doc/doc-store";
 import { selectTool } from "../src/tools/select";
 import type { Overlay, ToolContext, ToolPointer } from "../src/tools/types";
 import { drawOverlay } from "../src/view/draw";
+import { ROTATE_CURSOR } from "../src/view/cursors";
 import { frameGeometry } from "../src/view/handles";
 import { ViewState } from "../src/view/view-state";
 import { FakeHub } from "./fake-hub";
@@ -418,5 +419,75 @@ describe("select tool: a rotated rect inside a translated, rotated group", () =>
         expect(nw.y).toBeCloseTo(nwBefore.y, 6);
       }
     }
+  });
+});
+
+describe("select tool: cursors", () => {
+  /** The hover cursor with the pointer at page point `page` (no button down). */
+  const hover = (tool: ReturnType<typeof selectTool>, env: ReturnType<typeof setup>, page: Point) =>
+    tool.cursorAt!({ screen: env.viewport.toScreen(page), alt: false }, env.ctx);
+
+  it("over the se handle nwse, inside the selection move, outside default; nothing selected is default", () => {
+    const env = setup();
+    const tool = selectTool();
+    expect(hover(tool, env, { x: 5, y: 5 })).toBe("default");
+    env.selection.set([env.a.id]);
+    expect(hover(tool, env, { x: 10, y: 10 })).toBe("nwse-resize");
+    expect(hover(tool, env, { x: 10, y: 5 })).toBe("ew-resize");
+    expect(hover(tool, env, { x: 5, y: 5 })).toBe("move");
+    expect(hover(tool, env, { x: 50, y: 50 })).toBe("default");
+    // The other, unselected rect: default too (no hitTest on hover).
+    expect(hover(tool, env, { x: 25, y: 5 })).toBe("default");
+  });
+
+  it("over the rotation circle the rotate cursor", () => {
+    const env = setup();
+    env.selection.set([env.a.id]);
+    const tool = selectTool();
+    expect(hover(tool, env, { x: 5, y: -20 / env.viewport.pxPerMm() })).toBe(ROTATE_CURSOR);
+  });
+
+  it("a line's flat box still shows move along it", () => {
+    const env = setup();
+    const flat = createRect({ width: 30, height: 0, transform: { x: 0, y: 40, rotation: 0, scaleX: 1, scaleY: 1 } });
+    env.fake.setDocument({ ...env.fake.doc, layers: [{ ...env.fake.doc.layers[0]!, children: [flat] }] });
+    env.selection.set([flat.id]);
+    const tool = selectTool();
+    expect(hover(tool, env, { x: 8, y: 40 })).toBe("move");
+    expect(hover(tool, env, { x: 8, y: 45 })).toBe("default");
+  });
+
+  it("a rotated selection: e at 20° is ew, at 60° nwse", () => {
+    for (const [rotation, want] of [
+      [20, "ew-resize"],
+      [60, "nwse-resize"],
+    ] as const) {
+      const env = setup();
+      const r = createRect({ width: 20, height: 10, transform: { x: 50, y: 50, rotation, scaleX: 1, scaleY: 1 } });
+      env.fake.setDocument({ ...env.fake.doc, layers: [{ ...env.fake.doc.layers[0]!, children: [r] }] });
+      env.selection.set([r.id]);
+      const e = frameGeometry(selectionBox(env.fake.doc, [r.id])!, env.viewport).handles.find((h) => h.handle === "e")!.at;
+      expect(selectTool().cursorAt!({ screen: e, alt: false }, env.ctx)).toBe(want);
+    }
+  });
+
+  it("during a drag the grab's cursor stays wherever the pointer goes; Esc and release give the hover back", async () => {
+    const env = setup();
+    env.selection.set([env.a.id]);
+    const tool = selectTool();
+    const far = { screen: env.viewport.toScreen({ x: 80, y: 80 }), alt: false };
+    tool.onPointerDown(env.at({ x: 10, y: 5 }), env.ctx);
+    expect(tool.cursorAt!(far, env.ctx)).toBe("ew-resize");
+    tool.onPointerMove(env.at({ x: 12, y: 60 }), env.ctx);
+    expect(tool.cursorAt!(far, env.ctx)).toBe("ew-resize");
+    tool.onKey!(new KeyboardEvent("keydown", { key: "Escape" }), env.ctx);
+    expect(tool.cursorAt!(far, env.ctx)).toBe("default");
+
+    tool.onPointerDown(env.at({ x: 5, y: 5 }), env.ctx);
+    tool.onPointerMove(env.at({ x: 60, y: 60 }), env.ctx);
+    expect(tool.cursorAt!(far, env.ctx)).toBe("move");
+    tool.onPointerUp(env.at({ x: 60, y: 60 }), env.ctx);
+    await tick();
+    expect(tool.cursorAt!(far, env.ctx)).toBe("default");
   });
 });
