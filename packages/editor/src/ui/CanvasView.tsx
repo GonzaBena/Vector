@@ -141,7 +141,7 @@ function mountSurface(m: Mount): () => void {
     }
     if (rulersDirty) {
       rulersDirty = false;
-      const cursor = view.getSnapshot().cursor;
+      const cursor = view.cursor.get();
       const top = m.topRef.current;
       const left = m.leftRef.current;
       const gt = top && (sizeCanvas(top, vp.width, RULER_SIZE, dpr), top.getContext("2d"));
@@ -251,7 +251,7 @@ function mountSurface(m: Mount): () => void {
   };
   const onMove = (e: PointerEvent) => {
     const p = pointer(e);
-    view.setCursor(p.page);
+    view.cursor.set(p.page);
     invalidate(false);
     gesture?.onPointerMove(p, ctx);
   };
@@ -263,7 +263,7 @@ function mountSurface(m: Mount): () => void {
     updateCursor();
   };
   const onLeave = () => {
-    view.setCursor(null);
+    view.cursor.set(null);
     invalidate(false);
   };
   scene.addEventListener("pointerdown", onDown);
@@ -335,6 +335,6 @@ function mountSurface(m: Mount): () => void {
     if (frame) cancelAnimationFrame(frame);
     m.invalidateRef.current = () => {};
     cache.dispose();
-    view.setCursor(null);
+    view.cursor.set(null);
   };
 }

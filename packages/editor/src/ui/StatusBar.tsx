@@ -1,5 +1,5 @@
 import { useDocSnapshot } from "../doc/store-context";
-import { useViewSnapshot } from "../view/view-state";
+import { useCursor, useViewSnapshot } from "../view/view-state";
 
 type Props = { /** The hub's port (the server always listens on 127.0.0.1). */ port: string };
 
@@ -12,7 +12,8 @@ const mmShort = (n: number) => String(Math.round(n * 100) / 100).replace(".", ",
 /** Page size and color mode, pointer position, zoom, last autosave and server connection. */
 export function StatusBar({ port }: Props) {
   const { document, connection, autosavedAt } = useDocSnapshot();
-  const { cursor, zoom } = useViewSnapshot();
+  const { zoom } = useViewSnapshot();
+  const cursor = useCursor();
   const open = connection === "open";
   return (
     <footer className="statusbar">

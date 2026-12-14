@@ -5,21 +5,43 @@ import { Viewport } from "./viewport";
 
 export type ViewSnapshot = {
   zoom: number;
-  /** The pointer over the canvas, page mm; null when it is elsewhere. */
-  cursor: Point | null;
   rulers: boolean;
   panel: boolean;
   tool: ToolId;
 };
 
 /**
- * How the editor shows the document: the viewport, the pointer position, rulers and side panel
- * on/off, and the active tool. Same subscribe/getSnapshot pattern as DocStore; panning alone
- * makes no new snapshot (nothing outside the canvas shows the pan).
+ * The pointer over the canvas (page mm; null when it is elsewhere). A store of its own: it changes
+ * at pointer rate and only the status bar (and the rulers' mark) show it.
+ */
+export class CursorStore {
+  private current: Point | null = null;
+  private readonly listeners = new Set<() => void>();
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  };
+
+  get = (): Point | null => this.current;
+
+  set(p: Point | null): void {
+    const c = this.current;
+    if (p === c || (p && c && p.x === c.x && p.y === c.y)) return;
+    this.current = p;
+    for (const fn of [...this.listeners]) fn();
+  }
+}
+
+/**
+ * How the editor shows the document: the viewport, rulers and side panel on/off, and the active
+ * tool, plus the pointer position in its own store (`cursor`). Same subscribe/getSnapshot pattern
+ * as DocStore; panning and pointer moves make no new snapshot (the layout does not show them).
  */
 export class ViewState {
   readonly viewport = new Viewport();
-  private snap: ViewSnapshot = { zoom: 1, cursor: null, rulers: true, panel: true, tool: "select" };
+  readonly cursor = new CursorStore();
+  private snap: ViewSnapshot = { zoom: 1, rulers: true, panel: true, tool: "select" };
   private readonly listeners = new Set<() => void>();
 
   constructor() {
@@ -34,11 +56,6 @@ export class ViewState {
   };
 
   getSnapshot = (): ViewSnapshot => this.snap;
-
-  setCursor(p: Point | null): void {
-    if (p === this.snap.cursor || (p && this.snap.cursor && p.x === this.snap.cursor.x && p.y === this.snap.cursor.y)) return;
-    this.update({ cursor: p });
-  }
 
   setTool(tool: ToolId): void {
     if (tool !== this.snap.tool) this.update({ tool });
@@ -69,4 +86,10 @@ export function useView(): ViewState {
 export function useViewSnapshot(): ViewSnapshot {
   const view = useView();
   return useSyncExternalStore(view.subscribe, view.getSnapshot);
+}
+
+/** The pointer over the canvas, page mm (null elsewhere); re-renders only its readers. */
+export function useCursor(): Point | null {
+  const { cursor } = useView();
+  return useSyncExternalStore(cursor.subscribe, cursor.get);
 }

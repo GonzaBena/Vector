@@ -111,6 +111,15 @@ describe("canvas", () => {
     expect(screen.getByRole("contentinfo").textContent).toMatch(/67%/);
   });
 
+  it("Ctrl+= (US layouts, no Shift) zooms in like Ctrl++", async () => {
+    await openApp();
+    key({ key: "1", code: "Digit1", ctrlKey: true });
+    const ev = new KeyboardEvent("keydown", { key: "=", code: "Equal", ctrlKey: true, bubbles: true, cancelable: true });
+    act(() => void document.body.dispatchEvent(ev));
+    expect(ev.defaultPrevented).toBe(true);
+    expect(screen.getByRole("contentinfo").textContent).toContain("150%");
+  });
+
   it("F7 hides and shows the side panel", async () => {
     await openApp();
     key({ key: "F7", code: "F7" });
