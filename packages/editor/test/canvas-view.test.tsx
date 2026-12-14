@@ -87,6 +87,23 @@ describe("canvas", () => {
     expect(tool("Seleccionar (V)")).toBe("true");
   });
 
+  it("M, L and \\ pick the shape tools (crosshair over the canvas); never while typing in a field", async () => {
+    await openApp();
+    const cursor = () => screen.getByLabelText("Lienzo").style.cursor;
+    key({ key: "m", code: "KeyM" });
+    expect(tool("Rectángulo (M)")).toBe("true");
+    expect(cursor()).toBe("crosshair");
+    key({ key: "l", code: "KeyL" });
+    expect(tool("Elipse (L)")).toBe("true");
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    fireEvent.keyDown(input, { key: "\\", code: "Backslash" });
+    expect(tool("Elipse (L)")).toBe("true");
+    input.remove();
+    key({ key: "\\", code: "Backslash" });
+    expect(tool("Línea (\\)")).toBe("true");
+  });
+
   it("Ctrl+R toggles the rulers (and the Ver menu's check); the shortcut's browser default is prevented", async () => {
     await openApp();
     expect(document.querySelector(".ruler-top canvas")).toBeTruthy();

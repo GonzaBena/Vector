@@ -15,7 +15,8 @@ import {
 } from "@vector/core";
 import { registerEditActions } from "../src/actions/edit";
 import { ActionRegistry, type ActionContext, type EditorState } from "../src/actions/registry";
-import type { DocSnapshot, DocStore, Notice } from "../src/doc/doc-store";
+import type { DocStore, Notice } from "../src/doc/doc-store";
+import { FakeDocStore } from "./fake-doc-store";
 import { Selection } from "../src/edit/selection";
 import { HubError, type HubClient } from "../src/net/hub-client";
 import { DocStore as RealDocStore } from "../src/doc/doc-store";
@@ -26,73 +27,6 @@ import { frameGeometry } from "../src/view/handles";
 import { ViewState } from "../src/view/view-state";
 import { FakeHub } from "./fake-hub";
 import { recordingContext } from "./recording-ctx";
-
-/** A DocStore stand-in: applies execs to its document and records previews, execs and notices. */
-class FakeDocStore {
-  doc: VectorDocument;
-  preview: Command[] | null = null;
-  readonly previews: (Command[] | null)[] = [];
-  readonly execs: { commands: Command[]; label: string }[] = [];
-  readonly notices: Notice[] = [];
-  private snap!: DocSnapshot;
-  private readonly listeners = new Set<() => void>();
-
-  constructor(doc: VectorDocument) {
-    this.doc = doc;
-    this.changed();
-  }
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => void this.listeners.delete(fn);
-  };
-  getSnapshot = () => this.snap;
-  get displayDocument(): VectorDocument {
-    return this.preview ? applyCommand(this.doc, { type: "batch", commands: this.preview }).doc : this.doc;
-  }
-  setPreview(c: Command[] | null) {
-    this.previews.push(c);
-    this.preview = c && c.length > 0 ? c : null;
-    this.changed();
-  }
-  /** Set: the next exec waits for this promise before applying. */
-  hold: Promise<void> | null = null;
-  async exec(commands: Command[], label: string): Promise<void> {
-    this.execs.push({ commands, label });
-    const wait = this.hold;
-    this.hold = null;
-    if (wait) await wait;
-    this.doc = applyCommand(this.doc, { type: "batch", commands }).doc;
-    this.preview = null;
-    this.changed();
-  }
-  undo = () => Promise.resolve();
-  redo = () => Promise.resolve();
-  report(n: Notice) {
-    this.notices.push(n);
-  }
-  reportError(e: unknown) {
-    this.notices.push({ kind: "error", code: "TEST", detail: String(e) });
-  }
-  setDocument(doc: VectorDocument) {
-    this.doc = doc;
-    this.changed();
-  }
-  private changed() {
-    this.snap = {
-      path: "/tmp/caja.vct",
-      document: this.doc,
-      version: 1,
-      dirty: false,
-      canUndo: true,
-      canRedo: false,
-      preview: this.preview,
-      connection: "open",
-      pendingRecovery: null,
-      autosavedAt: null,
-    };
-    for (const fn of [...this.listeners]) fn();
-  }
-}
 
 /** Two 10×10 mm rects at (0,0) and (20,0); viewport at zoom 1 with the page origin at the canvas' corner. */
 function setup() {

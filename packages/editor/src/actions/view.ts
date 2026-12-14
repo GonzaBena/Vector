@@ -62,6 +62,9 @@ export function registerViewActions(r: ActionRegistry): void {
       run: ({ view }) => view.togglePanel(),
     },
     { id: "tool.select", label: "Seleccionar", shortcut: "V", enabled: () => true, run: ({ view }) => view.setTool("select") },
+    { id: "tool.rect", label: "Rectángulo", shortcut: "M", enabled: () => true, run: ({ view }) => view.setTool("rect") },
+    { id: "tool.ellipse", label: "Elipse", shortcut: "L", enabled: () => true, run: ({ view }) => view.setTool("ellipse") },
+    { id: "tool.line", label: "Línea", shortcut: "\\", enabled: () => true, run: ({ view }) => view.setTool("line") },
     { id: "tool.hand", label: "Mano", shortcut: "H", enabled: () => true, run: ({ view }) => view.setTool("hand") },
     { id: "tool.zoom", label: "Zoom", shortcut: "Z", enabled: () => true, run: ({ view }) => view.setTool("zoom") },
   ];

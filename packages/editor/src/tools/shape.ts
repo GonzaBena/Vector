@@ -1,0 +1,214 @@
+import {
+  createEllipse,
+  createLayer,
+  createLine,
+  createRect,
+  newId,
+  type Command,
+  type Layer,
+  type Point,
+  type SceneNode,
+  type VectorDocument,
+} from "@vector/core";
+import { execEdit } from "../edit/run-edit";
+import type { Selection } from "../edit/selection";
+import type { Tool, ToolContext, ToolPointer } from "./types";
+
+export type ShapeKind = "rect" | "ellipse" | "line";
+
+/** A drag shorter than this (mm, both axes) is a click: it creates nothing. */
+const CLICK_MM = 0.5;
+
+const LABELS: Record<ShapeKind, string> = { rect: "Rectángulo", ellipse: "Elipse", line: "Línea" };
+
+/** The name of the layer made for a document without a free one. */
+const NEW_LAYER = "Capa 1";
+
+/** Shift on a line: the 8 directions of 45° steps, as integer vectors (exact projections). */
+const DIRECTIONS: readonly Point[] = [
+  { x: 1, y: 0 },
+  { x: 1, y: 1 },
+  { x: 0, y: 1 },
+  { x: -1, y: 1 },
+  { x: -1, y: 0 },
+  { x: -1, y: -1 },
+  { x: 0, y: -1 },
+  { x: 1, y: -1 },
+];
+
+/** Where the new node goes: an existing layer, or one the same edit creates first. */
+type Target = { kind: "layer"; id: string } | { kind: "new"; layer: Layer };
+
+const usable = (l: Layer) => l.visible && !l.locked;
+
+/** The active layer if it is free, else the first free layer, else a new one. */
+function pickTarget(doc: VectorDocument, selection: Selection): Target {
+  const activeId = selection.activeLayer(doc);
+  const active = doc.layers.find((l) => l.id === activeId);
+  const layer = active && usable(active) ? active : doc.layers.find(usable);
+  return layer ? { kind: "layer", id: layer.id } : { kind: "new", layer: createLayer(NEW_LAYER) };
+}
+
+/** Whether `target` can still take the node in `doc`. */
+function targetOk(doc: VectorDocument, t: Target): boolean {
+  if (t.kind === "new") return true;
+  const l = doc.layers.find((x) => x.id === t.id);
+  return l !== undefined && usable(l);
+}
+
+/** The line's end for a drag `d`: with Shift, projected on the nearest 45° direction. */
+function lineDelta(d: Point, shift: boolean): Point {
+  if (!shift) return d;
+  const k = (Math.round(Math.atan2(d.y, d.x) / (Math.PI / 4)) + 8) % 8;
+  const v = DIRECTIONS[k]!;
+  const t = (d.x * v.x + d.y * v.y) / (v.x * v.x + v.y * v.y);
+  return { x: t * v.x + 0, y: t * v.y + 0 };
+}
+
+/** The drag `d` for a box: with Shift, both sides as long as the longer one (keeping each side's direction). */
+function boxDelta(d: Point, shift: boolean): Point {
+  if (!shift) return d;
+  const s = Math.max(Math.abs(d.x), Math.abs(d.y));
+  return { x: d.x < 0 ? -s : s, y: d.y < 0 ? -s : s };
+}
+
+/**
+ * The node a drag from `from` to `e` draws, with id `id`. Alt draws from the center (the press is
+ * the middle of the shape); the style is the core factory's in the document's color mode.
+ */
+function shapeNode(kind: ShapeKind, id: string, from: Point, e: ToolPointer, doc: VectorDocument): SceneNode {
+  const raw = { x: e.page.x - from.x, y: e.page.y - from.y };
+  const mode = doc.colorMode;
+  const at = (x: number, y: number) => ({ x, y, rotation: 0, scaleX: 1, scaleY: 1 });
+  if (kind === "line") {
+    const d = lineDelta(raw, e.shift);
+    const a = e.alt ? { x: from.x - d.x, y: from.y - d.y } : from;
+    const b = { x: from.x + d.x, y: from.y + d.y };
+    const points: [Point, Point] = [
+      { x: 0, y: 0 },
+      { x: b.x - a.x, y: b.y - a.y },
+    ];
+    return createLine({ id, transform: at(a.x, a.y), points }, mode);
+  }
+  const d = boxDelta(raw, e.shift);
+  const a = e.alt ? { x: from.x - d.x, y: from.y - d.y } : from;
+  const b = { x: from.x + d.x, y: from.y + d.y };
+  const box = {
+    id,
+    transform: at(Math.min(a.x, b.x), Math.min(a.y, b.y)),
+    width: Math.abs(b.x - a.x),
+    height: Math.abs(b.y - a.y),
+  };
+  return kind === "rect" ? createRect(box, mode) : createEllipse(box, mode);
+}
+
+const isClick = (from: Point, e: ToolPointer) =>
+  Math.abs(e.page.x - from.x) < CLICK_MM && Math.abs(e.page.y - from.y) < CLICK_MM;
+
+const LOST_LAYER = "La capa se bloqueó, se ocultó o ya no existe";
+
+/**
+ * Rectángulo (M), Elipse (L) and Línea (\). Dragging draws from the press (Shift: a square or a
+ * circle, or a line in 45° steps; Alt: from the center). The drag is a preview; releasing sends
+ * one edit that adds the node at the top of the active layer (if it is locked or hidden, the first
+ * free layer; with none, the same edit creates Capa 1 first) and selects it. The tool stays
+ * active. A drag under 0.5 mm is a click and creates nothing; Esc or a pointercancel cancel.
+ */
+export function shapeTool(kind: ShapeKind): Tool {
+  let from: Point | null = null;
+  let target: Target | null = null;
+  let id: string | null = null;
+  let dragging = false;
+
+  const reset = () => {
+    from = null;
+    target = null;
+    id = null;
+    dragging = false;
+  };
+
+  /** Ends the gesture without sending anything. */
+  const cancel = (ctx: ToolContext) => {
+    const shown = dragging;
+    reset();
+    if (shown) ctx.store.setPreview(null);
+  };
+
+  const commands = (t: Target, node: SceneNode): Command[] => {
+    if (t.kind === "layer") return [{ type: "createNode", parentId: t.id, node }];
+    return [
+      { type: "createLayer", layer: t.layer },
+      { type: "createNode", parentId: t.layer.id, node },
+    ];
+  };
+
+  const lostLayer = (ctx: ToolContext) =>
+    ctx.store.report({ kind: "error", code: "LAYER_GONE", message: LOST_LAYER });
+
+  return {
+    id: kind,
+    cursor: "crosshair",
+
+    onPointerDown(e, ctx) {
+      reset();
+      const doc = ctx.store.getSnapshot().document;
+      if (doc === null) return;
+      from = e.page;
+      target = pickTarget(doc, ctx.selection);
+      // Made once: the preview, the commit and the selection share it.
+      id = newId();
+    },
+
+    onPointerMove(e, ctx) {
+      if (from === null || target === null || id === null) return;
+      if (!dragging && isClick(from, e)) return;
+      const doc = ctx.store.getSnapshot().document;
+      if (doc === null) return;
+      if (!targetOk(doc, target)) {
+        const shown = dragging;
+        cancel(ctx);
+        if (shown) lostLayer(ctx);
+        return;
+      }
+      dragging = true;
+      ctx.store.setPreview(commands(target, shapeNode(kind, id, from, e, doc)));
+    },
+
+    onPointerUp(e, ctx) {
+      if (from === null || target === null || id === null) return;
+      const start = from;
+      const t = target;
+      const nodeId = id;
+      const wasDragging = dragging;
+      reset();
+      if (isClick(start, e)) {
+        if (wasDragging) ctx.store.setPreview(null);
+        return;
+      }
+      // The commit may wait behind another edit; by its turn the layer may be gone, locked or
+      // hidden: then nothing is sent.
+      void execEdit(
+        ctx.store,
+        (now) => {
+          if (targetOk(now, t)) return commands(t, shapeNode(kind, nodeId, start, e, now));
+          ctx.store.setPreview(null);
+          lostLayer(ctx);
+          return [];
+        },
+        LABELS[kind],
+      ).then((done) => {
+        if (done) ctx.selection.set([nodeId]);
+      });
+    },
+
+    onPointerCancel(ctx) {
+      if (from !== null) cancel(ctx);
+    },
+
+    onKey(e, ctx) {
+      if (e.key !== "Escape" || from === null) return false;
+      cancel(ctx);
+      return true;
+    },
+  };
+}

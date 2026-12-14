@@ -7,6 +7,7 @@ import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import type { Selection } from "../edit/selection";
 import { handTool } from "../tools/hand";
 import { selectTool } from "../tools/select";
+import { shapeTool } from "../tools/shape";
 import { measureFrame, type CanvasToolId, type MeasureText, type Overlay, type Tool, type ToolContext, type ToolPointer } from "../tools/types";
 import { zoomTool } from "../tools/zoom";
 import { drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
@@ -204,7 +205,14 @@ function mountSurface(m: Mount): () => void {
   // ---------- tools ----------
 
   const hand = handTool();
-  const tools: Partial<Record<CanvasToolId, Tool>> = { select: selectTool(), hand, zoom: zoomTool() };
+  const tools: Partial<Record<CanvasToolId, Tool>> = {
+    select: selectTool(),
+    rect: shapeTool("rect"),
+    ellipse: shapeTool("ellipse"),
+    line: shapeTool("line"),
+    hand,
+    zoom: zoomTool(),
+  };
   let gesture: Tool | null = null;
   let spaceHeld = false;
 
