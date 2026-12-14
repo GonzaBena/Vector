@@ -16,10 +16,12 @@ export type ExportOptions = {
   includeReferences?: boolean;
 };
 
+export type ExportErrorCode = "MISSING_ASSET" | "UNSUPPORTED_ASSET" | "MISSING_FONT";
+
 export class ExportError extends Error {
-  readonly code: "MISSING_ASSET" | "UNSUPPORTED_ASSET";
+  readonly code: ExportErrorCode;
   readonly detail?: string;
-  constructor(code: "MISSING_ASSET" | "UNSUPPORTED_ASSET", detail?: string) {
+  constructor(code: ExportErrorCode, detail?: string) {
     super(detail ? `${code}: ${detail}` : code);
     this.name = "ExportError";
     this.code = code;
@@ -50,11 +52,21 @@ function xformAttrs(node: SceneNode): string {
   return s;
 }
 
+/**
+ * A dash array draws dashes only if some element is positive; an all-zero one is solid (and is
+ * invalid in PDF). Shared by both exporters so they agree.
+ */
+export const isDashed = (dash: readonly number[]): boolean => dash.some((v) => v > 0);
+
+/** Miter limit used by every renderer (PDF/Canvas default; SVG's own default is 4). */
+export const MITER_LIMIT = 10;
+
 function strokeAttrs(s: Stroke): string {
   let out =
     ` stroke="${esc(toCssColor(s.color))}" stroke-width="${num(s.width)}"` +
     ` stroke-linecap="${s.cap}" stroke-linejoin="${s.join}"`;
-  if (s.dash.length > 0) out += ` stroke-dasharray="${s.dash.map(num).join(" ")}"`;
+  if (s.join === "miter") out += ` stroke-miterlimit="${MITER_LIMIT}"`;
+  if (isDashed(s.dash)) out += ` stroke-dasharray="${s.dash.map(num).join(" ")}"`;
   return out;
 }
 
@@ -125,8 +137,42 @@ function renderGroup(g: GroupNode, ctx: Ctx): string {
   return `<g${xformAttrs(g)}${clipAttr}>${kids.map((k) => renderNode(k, ctx)).join("")}</g>`;
 }
 
+function checkText(node: SceneNode, layouts: Map<string, TextLayout>): void {
+  if (node.type !== "text" || layouts.has(node.id) || node.content.trim() === "") return;
+  const { family, weight, style } = node.font;
+  throw new ExportError("MISSING_FONT", `${family} ${weight} ${style} for text node "${node.id}"`);
+}
+
+function checkTextIn(nodes: readonly SceneNode[], layouts: Map<string, TextLayout>): void {
+  for (const n of nodes) {
+    if (!n.visible) continue;
+    if (n.type === "group") {
+      // A clip mask is used even when hidden: without its layout the group would print unclipped.
+      if (n.clip && n.children[0]) checkText(n.children[0], layouts);
+      checkTextIn(n.children, layouts);
+    } else checkText(n, layouts);
+  }
+}
+
+/**
+ * Throws ExportError("MISSING_FONT") when text that would print has no layout: a visible text
+ * node (in a visible layer and group), or a clip mask, whose resolved content is not blank but
+ * whose font is not in the library (or no library was given). Silent omission is never allowed.
+ */
+export function assertTextLaidOut(resolved: VectorDocument, layouts: Map<string, TextLayout>): void {
+  for (const layer of resolved.layers) if (layer.visible) checkTextIn(layer.children, layouts);
+}
+
+/**
+ * Renders the resolved document as SVG (mm user units, text as outlines).
+ *
+ * Throws ExportError: MISSING_ASSET / UNSUPPORTED_ASSET for image bytes, MISSING_FONT for printable
+ * text whose font can't be matched. Other resolve issues (missing_variable, type_mismatch,
+ * text_overflow) are not export errors: get them from `resolveDocument(doc, fonts).issues`.
+ */
 export function exportSvg(doc: VectorDocument, opts: ExportOptions): string {
   const { doc: resolved, layouts } = resolveDocument(doc, opts.fonts);
+  assertTextLaidOut(resolved, layouts);
   const ctx: Ctx = { opts, doc: resolved, layouts, defs: [] };
   const body = resolved.layers
     .filter((l) => l.visible)

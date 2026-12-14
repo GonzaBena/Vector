@@ -132,7 +132,6 @@ describe("exportSvg", () => {
     const svg = exportSvg(doc, { assets: assets(), fonts: lib });
     expect(svg).not.toContain("<text");
     expect(svg).toMatch(/<path d="M[^"]+" fill="rgba\(1,2,3,1\)"/);
-    expect(exportSvg(doc, { assets: assets() })).not.toContain("<path");
   });
   it("text mask clips with its outline", () => {
     const g = createGroup([createText({ content: "Hi" }), createRect({ width: 30, height: 30, style: red })], { clip: true });
@@ -152,5 +151,82 @@ describe("exportSvg", () => {
     const svg = exportSvg(docWith([g, k]), { assets: assets() });
     expect(svg).toContain('id="clip-x&quot;&lt;&amp;&gt;"');
     expect(svg).not.toContain('x"<');
+  });
+
+  describe("final review fixes", () => {
+    const stroked = (dash: number[], join: "miter" | "round" | "bevel" = "miter") =>
+      createRect({ style: { fill: null, stroke: { color: rgb(0, 0, 0), width: 1, cap: "butt", join, dash } } });
+
+    it("I1: all-zero dash renders solid (no stroke-dasharray)", () => {
+      const svg = exportSvg(docWith([stroked([0, 0]), stroked([0])]), { assets: assets() });
+      expect(svg).not.toContain("stroke-dasharray");
+      expect(exportSvg(docWith([stroked([0, 2])]), { assets: assets() })).toContain('stroke-dasharray="0 2"');
+    });
+
+    it("M1: miter joins carry stroke-miterlimit 10 (PDF default); other joins don't", () => {
+      expect(exportSvg(docWith([stroked([])]), { assets: assets() })).toContain(
+        'stroke-linejoin="miter" stroke-miterlimit="10"',
+      );
+      expect(exportSvg(docWith([stroked([], "round"), stroked([], "bevel")]), { assets: assets() })).not.toContain(
+        "stroke-miterlimit",
+      );
+    });
+
+    const missingFont = (fn: () => unknown, nodeId: string) => {
+      try {
+        fn();
+        expect.unreachable();
+      } catch (e) {
+        expect(e).toBeInstanceOf(ExportError);
+        expect((e as ExportError).code).toBe("MISSING_FONT");
+        expect((e as Error).message).toContain(nodeId);
+        expect((e as Error).message).toContain("Noto Sans 400 normal");
+      }
+    };
+
+    it("I2: visible text without fonts throws MISSING_FONT", () => {
+      const t = createText({ content: "Hi" });
+      missingFont(() => exportSvg(docWith([t]), { assets: assets() }), t.id);
+    });
+
+    it("I2: unmatched family throws MISSING_FONT naming family/weight/style", () => {
+      const t = createText({ content: "Hi", font: { family: "Nope", weight: 700, style: "italic", size: 12 } });
+      try {
+        exportSvg(docWith([t]), { assets: assets(), fonts: lib });
+        expect.unreachable();
+      } catch (e) {
+        expect(e).toBeInstanceOf(ExportError);
+        expect((e as ExportError).code).toBe("MISSING_FONT");
+        expect((e as Error).message).toContain("Nope 700 italic");
+        expect((e as Error).message).toContain(t.id);
+      }
+    });
+
+    it("I2: text inside a visible group and text used as a clip mask are checked", () => {
+      const nested = createText({ content: "Hi" });
+      missingFont(() => exportSvg(docWith([createGroup([nested])]), { assets: assets() }), nested.id);
+      const mask = createText({ content: "Hi", visible: false });
+      const g = createGroup([mask, createRect({ style: red })], { clip: true });
+      missingFont(() => exportSvg(docWith([g]), { assets: assets() }), mask.id);
+    });
+
+    it("I2: variables are resolved before the emptiness check", () => {
+      const t = createText({ content: "{{n}}" });
+      const d = docWith([t]);
+      d.variables = [{ name: "n", type: "text", value: "07" }];
+      missingFont(() => exportSvg(d, { assets: assets() }), t.id);
+      d.variables = [{ name: "n", type: "text", value: "" }];
+      expect(() => exportSvg(d, { assets: assets() })).not.toThrow();
+    });
+
+    it("I2: empty, hidden, hidden-group and hidden-layer text stay silently omitted", () => {
+      const ok = (d: VectorDocument) => expect(exportSvg(d, { assets: assets() })).not.toContain("<path");
+      ok(docWith([createText({ content: "" })]));
+      ok(docWith([createText({ content: "Hi", visible: false })]));
+      ok(docWith([createGroup([createText({ content: "Hi" })], { visible: false })]));
+      const d = docWith([createText({ content: "Hi" })]);
+      d.layers[0]!.visible = false;
+      ok(d);
+    });
   });
 });

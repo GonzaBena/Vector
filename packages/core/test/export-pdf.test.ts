@@ -227,8 +227,6 @@ describe("exportPdf", () => {
     expect(content).toMatch(/\bc\b/);
     expect(content).toMatch(/\bf\b/);
     expect(content).not.toMatch(/\bBT\b/);
-    // without fonts there is no layout: omitted
-    expect(await pageContent(await pdf([t]))).not.toMatch(/\b(c|f)\b/);
   });
 
   it("opacity multiplies through groups into one ExtGState", async () => {
@@ -250,5 +248,51 @@ describe("exportPdf", () => {
     const opaque = await pdf([createRect({ style: red })]);
     expect(await extGStates(opaque)).toEqual([]);
     expect(await pageContent(opaque)).not.toMatch(/ gs\b/);
+  });
+
+  describe("final review fixes", () => {
+    const stroked = (dash: number[], join: "miter" | "round" | "bevel" = "miter") =>
+      createRect({ style: { fill: null, stroke: { color: rgb(0, 0, 0), width: 1, cap: "butt", join, dash } } });
+
+    it("I1: all-zero dash renders solid (no d operator)", async () => {
+      const content = await pageContent(await pdf([stroked([0, 0]), stroked([0])]));
+      expect(content).not.toMatch(/\bd\b/);
+      expect(content).toMatch(/\bS\b/);
+      expect(await pageContent(await pdf([stroked([0, 2])]))).toMatch(/\[0 2\] 0 d/);
+    });
+
+    it("M1: miter joins set miter limit 10 explicitly; other joins don't", async () => {
+      expect(await pageContent(await pdf([stroked([])]))).toMatch(/\b10 M\b/);
+      expect(await pageContent(await pdf([stroked([], "round"), stroked([], "bevel")]))).not.toMatch(/\bM\b/);
+    });
+
+    it("I2: visible text without fonts throws MISSING_FONT naming node and font", async () => {
+      const t = createText({ content: "Hi" });
+      await expectExportError(pdf([t]), "MISSING_FONT");
+      await expect(pdf([t])).rejects.toThrow(t.id);
+      await expect(pdf([t])).rejects.toThrow("Noto Sans 400 normal");
+    });
+
+    it("I2: unmatched family throws MISSING_FONT", async () => {
+      const t = createText({ content: "Hi", font: { family: "Nope", weight: 700, style: "italic", size: 12 } });
+      await expectExportError(pdf([t], { fonts: lib }), "MISSING_FONT");
+      await expect(pdf([t], { fonts: lib })).rejects.toThrow("Nope 700 italic");
+    });
+
+    it("I2: text clip mask without layout throws", async () => {
+      const mask = createText({ content: "Hi", visible: false });
+      await expectExportError(pdf([createGroup([mask, createRect({ style: red })], { clip: true })]), "MISSING_FONT");
+    });
+
+    it("I2: empty and hidden text stay silently omitted", async () => {
+      const content = await pageContent(
+        await pdf([
+          createText({ content: "" }),
+          createText({ content: "Hi", visible: false }),
+          createGroup([createText({ content: "Hi" })], { visible: false }),
+        ]),
+      );
+      expect(content).not.toMatch(/\b(c|f)\b/);
+    });
   });
 });

@@ -12,6 +12,9 @@ import {
   lineTo,
   moveTo,
   PDFDocument,
+  PDFNumber,
+  PDFOperator,
+  PDFOperatorNames,
   popGraphicsState,
   pushGraphicsState,
   setDashPattern,
@@ -25,7 +28,6 @@ import {
   setStrokingRgbColor,
   stroke,
   type PDFName,
-  type PDFOperator,
   type PDFPage,
 } from "pdf-lib";
 import type { Color } from "../color";
@@ -34,7 +36,7 @@ import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/sha
 import type { GroupNode, ImageNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import type { TextLayout } from "../text/layout";
 import { resolveDocument } from "../variables/resolve";
-import { ExportError, type ExportOptions } from "./svg";
+import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT, type ExportOptions } from "./svg";
 
 const PT_PER_MM = 72 / 25.4;
 
@@ -131,7 +133,10 @@ function pushColor(c: Color, stroking: boolean, ctx: Ctx): void {
 function pushStrokeState(s: Stroke, ctx: Ctx): void {
   pushColor(s.color, true, ctx);
   ctx.ops.push(setLineWidth(s.width), setLineCap(CAP[s.cap]), setLineJoin(JOIN[s.join]));
-  if (s.dash.length > 0) ctx.ops.push(setDashPattern(s.dash, 0));
+  // 10 is already the PDF default; set explicitly so parity with SVG doesn't rely on it.
+  if (s.join === "miter") ctx.ops.push(PDFOperator.of(PDFOperatorNames.SetLineMiterLimit, [PDFNumber.of(MITER_LIMIT)]));
+  // ISO 32000 forbids an all-zero dash array; such a dash is drawn solid, as in SVG.
+  if (isDashed(s.dash)) ctx.ops.push(setDashPattern(s.dash, 0));
 }
 
 /** Paints an outline in the current (node-local) space. Nonzero winding. */
@@ -215,8 +220,16 @@ async function renderGroup(g: GroupNode, ctx: Ctx, opacity: number): Promise<voi
   ctx.ops.push(popGraphicsState());
 }
 
+/**
+ * Renders the resolved document as a one-page vector PDF (CMYK stays CMYK, text as outlines).
+ *
+ * Throws ExportError: MISSING_ASSET / UNSUPPORTED_ASSET for image bytes, MISSING_FONT for printable
+ * text whose font can't be matched. Other resolve issues (missing_variable, type_mismatch,
+ * text_overflow) are not export errors: get them from `resolveDocument(doc, fonts).issues`.
+ */
 export async function exportPdf(doc: VectorDocument, opts: ExportOptions): Promise<Uint8Array> {
   const { doc: resolved, layouts } = resolveDocument(doc, opts.fonts);
+  assertTextLaidOut(resolved, layouts);
   const pdf = await PDFDocument.create();
   pdf.setTitle(resolved.name);
   pdf.setProducer("Vector");

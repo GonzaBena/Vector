@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "types": ["node"] },
-  "include": ["test", "vitest.config.ts", "src/text/opentype.d.ts"]
+  "include": ["test", "vitest.config.ts"]
 }
