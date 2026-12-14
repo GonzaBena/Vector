@@ -112,6 +112,45 @@ describe("resizeCommands, one node", () => {
     expect(Math.abs(p.x - se.x)).toBeLessThan(1e-9);
     expect(Math.abs(p.y - se.y)).toBeLessThan(1e-9);
   });
+  const near = (p: { x: number; y: number }, q: { x: number; y: number }) => {
+    expect(Math.abs(p.x - q.x)).toBeLessThan(1e-9);
+    expect(Math.abs(p.y - q.y)).toBeLessThan(1e-9);
+  };
+  // Dragged corner lands exactly on `to`, opposite corner stays put, rotation untouched.
+  function checkCorners(doc: VectorDocument, r: RectNode, to: { x: number; y: number }) {
+    const W = nodeWorldMatrix(doc, r.id);
+    const nw = applyToPoint(W, { x: 0, y: 0 });
+    const se = applyToPoint(W, { x: r.width, y: r.height });
+    const bySe = run(doc, resizeCommands(doc, [r.id], "se", se, to, {}));
+    const a = node<RectNode>(bySe, r.id);
+    near(applyToPoint(nodeWorldMatrix(bySe, r.id), { x: 0, y: 0 }), nw);
+    near(applyToPoint(nodeWorldMatrix(bySe, r.id), { x: a.width, y: a.height }), to);
+    expect(a.transform.rotation).toBe(r.transform.rotation);
+    const byNw = run(doc, resizeCommands(doc, [r.id], "nw", nw, to, {}));
+    const b = node<RectNode>(byNw, r.id);
+    near(applyToPoint(nodeWorldMatrix(byNw, r.id), { x: 0, y: 0 }), to);
+    near(applyToPoint(nodeWorldMatrix(byNw, r.id), { x: b.width, y: b.height }), se);
+  }
+  it("rotated rect: dragged corner lands on the pointer", () => {
+    const r = createRect({ width: 20, height: 10, transform: tr({ x: 40, y: 25, rotation: 30 }) });
+    checkCorners(docWith(r), r, { x: 47, y: 36 });
+  });
+  it("rotated rect inside a translated and rotated group: dragged corner lands on the pointer", () => {
+    const r = createRect({ width: 20, height: 10, transform: tr({ x: 5, y: 3, rotation: 30 }) });
+    const g = createGroup([r], { transform: tr({ x: 50, y: 30, rotation: 90 }) });
+    // page: rect origin ≈ (47, 35), its local x axis points to 120°
+    checkCorners(docWith(g), r, { x: 30, y: 45 });
+  });
+  it("width 0 grows back from the dragged distance", () => {
+    const r = sq();
+    const doc = docWith(r);
+    const flat = run(doc, resizeCommands(doc, [r.id], "w", { x: 0, y: 5 }, { x: 25, y: 5 }, {}));
+    expect(node<RectNode>(flat, r.id)).toMatchObject({ width: 0, transform: { x: 10 } });
+    const back = run(flat, resizeCommands(flat, [r.id], "e", { x: 10, y: 5 }, { x: 17, y: 5 }, {}));
+    expect(node<RectNode>(back, r.id)).toMatchObject({ width: 7, height: 10, transform: { x: 10, y: 0 } });
+    const left = run(flat, resizeCommands(flat, [r.id], "w", { x: 10, y: 5 }, { x: 4, y: 5 }, {}));
+    expect(node<RectNode>(left, r.id)).toMatchObject({ width: 6, transform: { x: 4 } });
+  });
   it("w handle dragged past the right edge → width 0", () => {
     const r = sq();
     const doc = docWith(r);

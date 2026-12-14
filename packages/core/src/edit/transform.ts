@@ -106,7 +106,8 @@ function handleScale(box: Box, handle: Handle, from: Point, to: Point, opts: Res
   if (w) width -= k * dx;
   if (s) height += k * dy;
   if (n) height -= k * dy;
-  // Crossing zero clamps to 0: no mirroring in 3a. A zero-size axis cannot be scaled.
+  // Crossing zero clamps to 0: no mirroring in 3a. A zero-size axis has no ratio (factor 1), but
+  // `width`/`height` still carry the dragged size so width/height nodes can grow back from 0.
   let sx = box.width > 0 ? Math.max(0, width) / box.width : 1;
   let sy = box.height > 0 ? Math.max(0, height) / box.height : 1;
   if (opts.keepRatio) {
@@ -116,12 +117,18 @@ function handleScale(box: Box, handle: Handle, from: Point, to: Point, opts: Res
     sx = f;
     sy = f;
   }
+  width = box.width > 0 ? box.width * sx : Math.max(0, width);
+  height = box.height > 0 ? box.height * sy : Math.max(0, height);
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
   const fixed = opts.fromCenter
     ? { x: cx, y: cy }
     : { x: e ? box.x : w ? box.x + box.width : cx, y: s ? box.y : n ? box.y + box.height : cy };
-  return { sx, sy, fixed };
+  // Where the fixed point sits along each axis of the box, as a fraction of its size.
+  const anchor = opts.fromCenter
+    ? { x: 0.5, y: 0.5 }
+    : { x: e ? 0 : w ? 1 : 0.5, y: s ? 0 : n ? 1 : 0.5 };
+  return { sx, sy, width, height, fixed, anchor };
 }
 
 /**
@@ -156,8 +163,18 @@ function resizeOne(doc: VectorDocument, f: Found, handle: Handle, from: Point, t
   const inv = safeInvert(nodeWorldMatrix(doc, f.node.id));
   const box = contentBox(f.node, IDENTITY, opts.measureText);
   if (!inv || !box) return [];
-  const { sx, sy, fixed } = handleScale(box, handle, applyToPoint(inv, from), applyToPoint(inv, to), opts);
-  return [{ type: "updateNode", id: f.node.id, patch: scalePatch(f.node, sx, sy, fixed) }];
+  const r = handleScale(box, handle, applyToPoint(inv, from), applyToPoint(inv, to), opts);
+  const node = f.node;
+  if (node.type === "rect" || node.type === "ellipse" || node.type === "image" || node.type === "reference") {
+    // Sizes taken directly (not as ratios), so a side clamped to 0 can grow again. The box starts
+    // at local (0,0); its new min corner in the old local frame becomes the new origin.
+    const o = applyToPoint(fromTransform(node.transform), {
+      x: r.fixed.x - r.anchor.x * r.width,
+      y: r.fixed.y - r.anchor.y * r.height,
+    });
+    return [{ type: "updateNode", id: node.id, patch: { width: r.width, height: r.height, transform: { x: o.x, y: o.y } } }];
+  }
+  return [{ type: "updateNode", id: node.id, patch: scalePatch(node, r.sx, r.sy, r.fixed) }];
 }
 
 /**
