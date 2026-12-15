@@ -11,6 +11,7 @@ import {
   moveHandleCommands,
   moveNodesCommands,
   nodePositions,
+  nodeWorldMatrix,
   hitTest,
   pathHit,
   rectCornerOf,
@@ -32,6 +33,8 @@ import type { Tool, ToolContext, ToolPointer } from "./types";
 
 /** A drag shorter than this (screen px, both axes) is a click. */
 const CLICK_PX = 3;
+/** A corner widget sits this far (screen px) from its corner when the radius is smaller. */
+const WIDGET_MIN_PX = 12;
 export const CONVERT_HINT = "Convertí a trayecto (Ctrl+Shift+O) para editar sus nodos";
 
 type Sel = { id: string; ref: NodeRef };
@@ -39,7 +42,7 @@ type Grab =
   | { kind: "nodes"; pivot: Point }
   | { kind: "handle"; id: string; ref: HandleRef; origin: Point }
   | { kind: "segment"; id: string; subpath: number; segment: number; t: number }
-  | { kind: "corner"; id: string; grabbed: Corner; corners: Corner[]; start: number }
+  | { kind: "corner"; id: string; grabbed: Corner; corners: Corner[]; start: number; selected: boolean }
   | { kind: "marquee"; base: Sel[] }
   | { kind: "object" };
 /** What a press without a drag does. */
@@ -85,6 +88,8 @@ export function nodesTool(): Tool {
   let snapper: Snapper | null = null;
   /** The objects the gesture edits. */
   let ids: string[] = [];
+  /** Which corners were rounded, per rect with selected nodes, when its refs were last checked. */
+  let rounded = new Map<string, string>();
 
   const reset = () => {
     unwatch?.();
@@ -107,7 +112,11 @@ export function nodesTool(): Tool {
   /** The selected path and line objects that can still be edited. */
   const targets = (doc: VectorDocument, ctx: ToolContext) => ctx.selection.ids.filter((id) => editsNodes(doc, id));
 
-  /** Drops the selected nodes that no longer exist (or whose object is no longer selected). */
+  /**
+   * Drops the selected nodes that no longer exist (or whose object is no longer selected), and all
+   * of a rect's when its rounded corners changed since they were checked (its refs now name other
+   * nodes: a rounded corner has two).
+   */
   const prune = (doc: VectorDocument | null, ctx: ToolContext) => {
     const have = new Map<string, Set<string>>();
     const keys = (id: string) => {
@@ -115,7 +124,33 @@ export function nodesTool(): Tool {
       if (!s) have.set(id, (s = new Set(doc === null || !ctx.selection.ids.includes(id) ? [] : nodePositions(doc, id).map((n) => nodeKey(id, n.ref)))));
       return s;
     };
-    nodes = nodes.filter((n) => keys(n.id).has(nodeKey(n.id, n.ref)));
+    const now = new Map<string, string>();
+    const shifted = new Set<string>();
+    for (const id of new Set(nodes.map((n) => n.id))) {
+      const r = doc === null ? undefined : roundedOf(doc, id);
+      if (r === undefined) continue;
+      const seen = rounded.get(id);
+      if (seen !== undefined && seen !== r) shifted.add(id);
+      else now.set(id, r);
+    }
+    nodes = nodes.filter((n) => !shifted.has(n.id) && keys(n.id).has(nodeKey(n.id, n.ref)));
+    rounded = now;
+  };
+
+  /** Which corners of rect `id` are rounded (they decide its nodes), or undefined when it is not a rect. */
+  const roundedOf = (doc: VectorDocument, id: string): string | undefined => {
+    const rect = findNode(doc, id)?.node;
+    if (!rect || rect.type !== "rect") return undefined;
+    return ([0, 1, 2, 3] as const).map((c) => (effectiveRadius(rect, c) > 0 ? "1" : "0")).join("");
+  };
+
+  /** The nodes of rect `id` on the given corners. */
+  const cornerNodes = (doc: VectorDocument, id: string, corners: readonly Corner[]): Sel[] => {
+    const rect = findNode(doc, id)?.node;
+    if (!rect || rect.type !== "rect") return [];
+    return nodePositions(doc, id)
+      .filter((n) => corners.includes(rectCornerOf(rect, n.ref)))
+      .map((n) => ({ id, ref: n.ref }));
   };
 
   const watch = (ctx: ToolContext) => {
@@ -176,20 +211,32 @@ export function nodesTool(): Tool {
     return set.size === 0 ? [0, 1, 2, 3] : [...set].sort((a, b) => a - b);
   };
 
-  /** The corner widgets of the selected rects, in page mm. */
+  /**
+   * The corner widgets of the selected rects, in page mm; none on a rect whose shorter side is
+   * under two widget distances on screen. During a widget drag its rect keeps the grabbed corners.
+   */
   const widgets = (doc: VectorDocument, ctx: ToolContext) => {
-    const minLocal = 12 / ctx.viewport.pxPerMm();
-    return targets(doc, ctx).flatMap((id) => cornerWidgets(doc, id, cornersOf(doc, id), minLocal).map((w) => ({ id, ...w })));
+    const k = ctx.viewport.pxPerMm();
+    return targets(doc, ctx).flatMap((id) => {
+      const rect = findNode(doc, id)?.node;
+      if (!rect || rect.type !== "rect") return [];
+      const [a, b, c, d] = nodeWorldMatrix(doc, id);
+      if (Math.min(rect.width * Math.hypot(a, b), rect.height * Math.hypot(c, d)) * k < 2 * WIDGET_MIN_PX) return [];
+      const corners = grab?.kind === "corner" && grab.id === id ? grab.corners : cornersOf(doc, id);
+      return cornerWidgets(doc, id, corners, WIDGET_MIN_PX / k).map((w) => ({ id, ...w }));
+    });
   };
 
-  /** The node or handle of the selected objects under `p`: corner widgets, then handles of selected nodes, nodes, segments. */
+  /**
+   * The node or handle of the selected objects under `p`: corner widgets (unless a node is at least
+   * as close), then handles of selected nodes, nodes, segments.
+   */
   const grabAt = (doc: VectorDocument, p: Point, tol: number, ctx: ToolContext) => {
     let widget: { id: string; corner: Corner; d: number } | null = null;
     for (const w of widgets(doc, ctx).reverse()) {
       const d = Math.hypot(w.p.x - p.x, w.p.y - p.y);
       if (d <= tol && (!widget || d < widget.d)) widget = { id: w.id, corner: w.corner, d };
     }
-    if (widget) return { widget };
     const objs = [...targets(doc, ctx)].reverse();
     let handle: { id: string; ref: HandleRef; at: Point; d: number } | null = null;
     let node: { id: string; ref: NodeRef; at: Point; d: number } | null = null;
@@ -206,6 +253,7 @@ export function nodesTool(): Tool {
         }
       }
     }
+    if (widget && (!node || widget.d < node.d)) return { widget };
     if (handle) return { handle };
     if (node) return { node };
     for (const id of objs) {
@@ -229,7 +277,10 @@ export function nodesTool(): Tool {
         const t = findNode(doc, id)?.node.type;
         return t === "ellipse" || (t === "rect" && !editsAsPath(doc, id));
       });
-      const sel = new Set(nodes.map((n) => nodeKey(n.id, n.ref)));
+      // During a widget drag the preview's rect has other nodes: show those of the grabbed corners.
+      const g = grab;
+      const live = g?.kind === "corner" && dragging && g.selected ? [...nodes.filter((n) => n.id !== g.id), ...cornerNodes(doc, g.id, g.corners)] : nodes;
+      const sel = new Set(live.map((n) => nodeKey(n.id, n.ref)));
       const o = shown.length > 0 ? nodesOverlay(doc, shown, sel) : {};
       const corners = widgets(doc, ctx).map((w) => w.p);
       return { ...o, ...(corners.length > 0 ? { corners } : {}), ...(convert ? { hint: CONVERT_HINT } : {}) };
@@ -246,9 +297,13 @@ export function nodesTool(): Tool {
 
       if (found.widget) {
         const { id, corner } = found.widget;
-        const rect = findNode(doc, id)!.node;
-        if (rect.type !== "rect") return;
-        grab = { kind: "corner", id, grabbed: corner, corners: cornersOf(doc, id), start: effectiveRadius(rect, corner) };
+        const rect = findNode(doc, id)?.node;
+        if (rect?.type !== "rect") {
+          reset();
+          return;
+        }
+        const selected = nodes.some((n) => n.id === id);
+        grab = { kind: "corner", id, grabbed: corner, corners: cornersOf(doc, id), start: effectiveRadius(rect, corner), selected };
         ids = [id];
         watch(ctx);
         return;
@@ -388,7 +443,16 @@ export function nodesTool(): Tool {
           return commands;
         },
         g.kind === "corner" ? "Radio" : "Nodos",
-      );
+      ).then((done) => {
+        if (!done || g.kind !== "corner" || !g.selected) return;
+        // The radius changed the rect's nodes: select those of the corners it rounded.
+        const now = ctx.store.getSnapshot().document;
+        if (now === null) return;
+        nodes = [...nodes.filter((n) => n.id !== g.id), ...cornerNodes(now, g.id, g.corners)];
+        const r = roundedOf(now, g.id);
+        if (r !== undefined) rounded.set(g.id, r);
+        ctx.setOverlay(null);
+      });
     },
 
     onPointerCancel(ctx) {

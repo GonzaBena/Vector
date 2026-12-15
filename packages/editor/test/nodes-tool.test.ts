@@ -7,6 +7,7 @@ import {
   createRect,
   findNode,
   nodePositions,
+  rectCornerOf,
   type PathNode,
   type PathPoint,
   type RectNode,
@@ -21,6 +22,7 @@ import { CONVERT_HINT, nodesTool } from "../src/tools/nodes";
 import { selectTool } from "../src/tools/select";
 import type { Overlay, ToolContext, ToolId, ToolPointer } from "../src/tools/types";
 import { ViewState } from "../src/view/view-state";
+import { PX_PER_MM } from "../src/view/viewport";
 import { FakeDocStore } from "./fake-doc-store";
 
 const pt = (x: number, y: number, extra: Partial<PathPoint> = {}): PathPoint => ({ x, y, in: null, out: null, kind: "corner", ...extra });
@@ -513,6 +515,109 @@ describe("nodes tool: corner widgets", () => {
     await tick();
     expect(s.fake.execs).toHaveLength(0);
     expect(findNode(s.fake.doc, s.rect.id)!.node.type).toBe("rect");
+  });
+});
+
+describe("nodes tool: corner widgets with selected nodes", () => {
+  const corner = (r: { transform: { x: number; y: number }; width: number; height: number }, i: number): Point => ({
+    x: r.transform.x + (i === 1 || i === 2 ? r.width : 0),
+    y: r.transform.y + (i >= 2 ? r.height : 0),
+  });
+  /** The rect with its tr and br nodes selected. */
+  const trBr = () => {
+    const s = setup();
+    s.selection.set([s.rect.id]);
+    s.click(corner(s.rect, 1));
+    s.click(corner(s.rect, 2), { shift: true });
+    return s;
+  };
+
+  it("with tr and br selected, both widgets stay after a radius drag and a second drag sets both", async () => {
+    const s = trBr();
+    const w = s.tool.overlay!(s.ctx)!.corners![0]!;
+    s.drag(w, { x: w.x - 2, y: w.y + 2 });
+    await tick();
+    expect((findNode(s.fake.doc, s.rect.id)!.node as RectNode).radius).toEqual([0, 2, 2, 0]);
+    const ws = s.tool.overlay!(s.ctx)!.corners!;
+    expect(ws).toHaveLength(2);
+    s.drag(ws[1]!, { x: ws[1]!.x - 1, y: ws[1]!.y - 1 });
+    await tick();
+    expect((findNode(s.fake.doc, s.rect.id)!.node as RectNode).radius).toEqual([0, 3, 3, 0]);
+  });
+
+  it("after a Radio drag the selected nodes are exactly those of tr and br", async () => {
+    const s = trBr();
+    const w = s.tool.overlay!(s.ctx)!.corners![0]!;
+    s.drag(w, { x: w.x - 2, y: w.y + 2 });
+    await tick();
+    const rect = findNode(s.fake.doc, s.rect.id)!.node as RectNode;
+    const want = nodePositions(s.fake.doc, s.rect.id).map((n) => [1, 2].includes(rectCornerOf(rect, n.ref)));
+    expect(want.filter(Boolean)).toHaveLength(4);
+    expect(s.tool.overlay!(s.ctx)!.nodes!.map((n) => n.selected)).toEqual(want);
+  });
+
+  it("mid-drag the widgets are those of the grabbed corners", () => {
+    const s = trBr();
+    const w = s.tool.overlay!(s.ctx)!.corners![0]!;
+    s.tool.onPointerDown(s.at(w), s.ctx);
+    s.tool.onPointerMove(s.at({ x: w.x - 2, y: w.y + 2 }), s.ctx);
+    expect(s.fake.preview).not.toBeNull();
+    expect(s.tool.overlay!(s.ctx)!.corners).toHaveLength(2);
+  });
+
+  it("when the rect's rounded corners change by other means (undo of a Radio), its selected nodes are dropped", () => {
+    const s = trBr();
+    expect(s.tool.overlay!(s.ctx)!.nodes!.filter((n) => n.selected)).toHaveLength(2);
+    const doc = structuredClone(s.fake.doc);
+    (findNode(doc, s.rect.id)!.node as RectNode).radius = [0, 2, 2, 0];
+    s.fake.setDocument(doc);
+    expect(s.tool.overlay!(s.ctx)!.nodes!.filter((n) => n.selected)).toHaveLength(0);
+    expect(s.tool.overlay!(s.ctx)!.corners).toHaveLength(4);
+  });
+});
+
+describe("nodes tool: corner widgets on small rects", () => {
+  /** The setup's rect resized to `px` screen px a side (zoom 1), selected. */
+  const sized = (px: number) => {
+    const s = setup();
+    const doc = structuredClone(s.fake.doc);
+    const r = findNode(doc, s.rect.id)!.node as RectNode;
+    r.width = r.height = px / PX_PER_MM;
+    s.fake.setDocument(doc);
+    s.selection.set([s.rect.id]);
+    return { ...s, r };
+  };
+
+  it("a press on a corner node of a 12 px rect moves the node, it does not round the corners", async () => {
+    const s = sized(12);
+    const br = { x: s.r.transform.x + s.r.width, y: s.r.transform.y + s.r.height };
+    s.drag(br, { x: br.x + 5, y: br.y });
+    await tick();
+    expect(s.fake.execs.map((e) => e.label)).toEqual(["Nodos"]);
+  });
+
+  it("a rect under 24 px on screen shows no widgets; a 30 px one shows four and its widget still grabs", async () => {
+    expect(sized(20).tool.overlay!(sized(20).ctx)!.corners ?? []).toHaveLength(0);
+    const s = sized(30);
+    const ws = s.tool.overlay!(s.ctx)!.corners!;
+    expect(ws).toHaveLength(4);
+    s.drag(ws[0]!, { x: ws[0]!.x + 1, y: ws[0]!.y + 1 });
+    await tick();
+    expect(s.fake.execs.map((e) => e.label)).toEqual(["Radio"]);
+  });
+
+  it("inside a group scaled 0.2, a press on a corner node moves the node", async () => {
+    const s = setup();
+    const { createGroup } = await import("@vector/core");
+    const r = createRect({ name: "big", width: 40, height: 40 });
+    const g = createGroup([r], { transform: { x: 0, y: 0, rotation: 0, scaleX: 0.2, scaleY: 0.2 } });
+    s.fake.doc.layers[0]!.children = [g];
+    s.fake.setDocument(s.fake.doc);
+    s.selection.set([r.id]);
+    const tl = nodePositions(s.fake.doc, r.id)[0]!.p;
+    s.drag(tl, { x: tl.x - 3, y: tl.y });
+    await tick();
+    expect(s.fake.execs.map((e) => e.label)).toEqual(["Nodos"]);
   });
 });
 
