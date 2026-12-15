@@ -291,6 +291,12 @@ function mountSurface(m: Mount): () => void {
   /** Click count of the latest press: pointerdown's own `detail` is 0, so presses close in time and place are counted here. */
   const clicks = { count: 1, at: 0, x: 0, y: 0 };
   const countPress = (e: PointerEvent) => {
+    // Only primary presses count; a middle press (pan) neither continues nor starts a series.
+    if (e.button !== 0) {
+      clicks.count = 1;
+      clicks.at = -Infinity;
+      return;
+    }
     const close = e.timeStamp - clicks.at < 400 && Math.hypot(e.clientX - clicks.x, e.clientY - clicks.y) < 5;
     clicks.count = close ? clicks.count + 1 : 1;
     clicks.at = e.timeStamp;
@@ -322,6 +328,8 @@ function mountSurface(m: Mount): () => void {
     const p = pointer(e);
     view.cursor.set(p.page);
     invalidate(false);
+    // A press that became a drag does not count towards a double click.
+    if (gesture !== null && Math.hypot(e.clientX - clicks.x, e.clientY - clicks.y) >= 5) clicks.at = -Infinity;
     gesture?.onPointerMove(p, ctx);
     scheduleCursor();
   };

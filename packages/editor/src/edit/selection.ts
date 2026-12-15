@@ -9,6 +9,8 @@ export class Selection {
   private current: readonly string[] = [];
   private chosenLayer: string | null = null;
   private entered: string | null = null;
+  /** The document of the latest `prune` (the editor prunes after every change): what `set` checks the scope against. */
+  private known: VectorDocument | null = null;
   private readonly listeners = new Set<() => void>();
 
   get ids(): readonly string[] {
@@ -17,9 +19,19 @@ export class Selection {
 
   set(ids: readonly string[]): void {
     const next = [...new Set(ids)];
-    if (next.length === this.current.length && next.every((id, i) => id === this.current[i])) return;
+    // Ids that are not children of the scope group are top level ones: the scope is left.
+    const left = this.entered !== null && this.outsideScope(next);
+    if (left) this.entered = null;
+    if (!left && next.length === this.current.length && next.every((id, i) => id === this.current[i])) return;
     this.current = next;
     this.changed();
+  }
+
+  /** Whether any of `ids` is not a direct child of the scope group in the latest known document. */
+  private outsideScope(ids: readonly string[]): boolean {
+    const doc = this.known;
+    if (doc === null || this.entered === null) return false;
+    return ids.some((id) => findNode(doc, id)?.parent.id !== this.entered);
   }
 
   /** The group being edited from inside (its children are what clicks pick), or null. */
@@ -58,6 +70,7 @@ export class Selection {
    * is left (nothing selected) when its group is gone or can no longer be edited.
    */
   prune(doc: VectorDocument): void {
+    this.known = doc;
     if (this.entered !== null && (findNode(doc, this.entered)?.node.type !== "group" || !isEditable(doc, this.entered))) {
       this.entered = null;
       this.current = [];

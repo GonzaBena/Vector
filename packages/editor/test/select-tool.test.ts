@@ -649,7 +649,9 @@ describe("select tool: entering groups", () => {
     const g = createGroup([p, q], { name: "caja" });
     s.fake.doc.layers[0]!.children = [g, r];
     s.fake.setDocument(s.fake.doc);
-    return { ...s, p, q, r, g };
+    const registry = new ActionRegistry();
+    registerEditActions(registry);
+    return { ...s, p, q, r, g, registry };
   }
   const esc = () => new KeyboardEvent("keydown", { key: "Escape" });
 
@@ -717,7 +719,7 @@ describe("select tool: entering groups", () => {
     const tool = selectTool();
     tool.onPointerDown(at({ x: 5, y: 5 }, { detail: 2 }), ctx);
     tool.onPointerUp(at({ x: 5, y: 5 }, { detail: 2 }), ctx);
-    // The first click of a double click selected the group; with the scope entered, a child is selected.
+    // The double click entered the group and selected the child under the pointer.
     expect(selection.ids).toHaveLength(1);
     expect(tool.onKey!(esc(), ctx)).toBe(true);
     expect(selection.ids).toEqual([]);
@@ -763,5 +765,25 @@ describe("select tool: entering groups", () => {
     drawOverlay(ctx, { scope: { box: { x: 0, y: 0, width: 30, height: 10 }, matrix: [1, 0, 0, 1, 0, 0] } }, viewport);
     expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === "#4c8dff")).toBe(true);
     expect(ctx.calls.some((c) => c.name === "setLineDash" && (c.args[0] as number[]).length > 0)).toBe(true);
+  });
+
+  it("a top-level set (Layers panel, Ctrl+A) leaves the scope; a child set keeps it", () => {
+    const { fake, selection, g, p, r } = groupSetup();
+    selection.prune(fake.doc);
+    selection.enter(g.id);
+    selection.set([p.id]);
+    expect(selection.scope).toBe(g.id);
+    selection.set([r.id]);
+    expect(selection.scope).toBeNull();
+    expect(selection.ids).toEqual([r.id]);
+  });
+
+  it("Ctrl+A inside a scope selects the group's children and keeps the scope", () => {
+    const { fake, selection, g, p, q, registry, actx } = groupSetup();
+    selection.prune(fake.doc);
+    selection.enter(g.id);
+    registry.get("edit.selectAll")!.run(actx);
+    expect(selection.scope).toBe(g.id);
+    expect(selection.ids).toEqual([p.id, q.id]);
   });
 });

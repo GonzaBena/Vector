@@ -1,4 +1,4 @@
-import { deleteCommands, duplicateCommands, isEditable, isSelectable, moveCommands, type VectorDocument } from "@vector/core";
+import { deleteCommands, duplicateCommands, findNode, isEditable, isSelectable, moveCommands, type VectorDocument } from "@vector/core";
 import { execEdit, queueEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { Action, ActionRegistry, EditorState } from "./registry";
@@ -78,7 +78,10 @@ export function registerEditActions(r: ActionRegistry): void {
       run: ({ store, selection }) => {
         const doc = store.getSnapshot().document;
         if (doc === null) return;
-        selection.set(doc.layers.flatMap((l) => l.children.map((n) => n.id)).filter((id) => isSelectable(doc, id)));
+        // Inside a group, everything means its children.
+        const scope = selection.scope === null ? null : findNode(doc, selection.scope)?.node;
+        const all = scope?.type === "group" ? scope.children : doc.layers.flatMap((l) => l.children);
+        selection.set(all.map((n) => n.id).filter((id) => isSelectable(doc, id)));
       },
     },
     {
