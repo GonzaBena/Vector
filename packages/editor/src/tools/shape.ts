@@ -39,12 +39,12 @@ const DIRECTIONS: readonly Point[] = [
 ];
 
 /** Where the new node goes: an existing layer, or one the same edit creates first. */
-type Target = { kind: "layer"; id: string } | { kind: "new"; layer: Layer };
+export type Target = { kind: "layer"; id: string } | { kind: "new"; layer: Layer };
 
 const usable = (l: Layer) => l.visible && !l.locked;
 
 /** The active layer if it is free, else the first free layer, else a new one. */
-function pickTarget(doc: VectorDocument, selection: Selection): Target {
+export function pickTarget(doc: VectorDocument, selection: Selection): Target {
   const activeId = selection.activeLayer(doc);
   const active = doc.layers.find((l) => l.id === activeId);
   const layer = active && usable(active) ? active : doc.layers.find(usable);
@@ -52,14 +52,14 @@ function pickTarget(doc: VectorDocument, selection: Selection): Target {
 }
 
 /** Whether `target` can still take the node in `doc`. */
-function targetOk(doc: VectorDocument, t: Target): boolean {
+export function targetOk(doc: VectorDocument, t: Target): boolean {
   if (t.kind === "new") return true;
   const l = doc.layers.find((x) => x.id === t.id);
   return l !== undefined && usable(l);
 }
 
 /** The line's end for a drag `d`: with Shift, projected on the nearest 45° direction. */
-function lineDelta(d: Point, shift: boolean): Point {
+export function lineDelta(d: Point, shift: boolean): Point {
   if (!shift) return d;
   const k = (Math.round(Math.atan2(d.y, d.x) / (Math.PI / 4)) + 8) % 8;
   const v = DIRECTIONS[k]!;
@@ -121,6 +121,15 @@ function nodeSpan(node: SceneNode): Box {
 const isClick = (from: Point, e: ToolPointer) =>
   Math.abs(e.page.x - from.x) < CLICK_MM && Math.abs(e.page.y - from.y) < CLICK_MM;
 
+/** The commands that add `node` at `t` (creating the layer first when `t` is a new one). */
+export function createCommands(t: Target, node: SceneNode): Command[] {
+  if (t.kind === "layer") return [{ type: "createNode", parentId: t.id, node }];
+  return [
+    { type: "createLayer", layer: t.layer },
+    { type: "createNode", parentId: t.layer.id, node },
+  ];
+}
+
 const LOST_LAYER = "La capa se bloqueó, se ocultó o ya no existe";
 
 /**
@@ -156,13 +165,7 @@ export function shapeTool(kind: ShapeKind): Tool {
     ctx.setOverlay(null);
   };
 
-  const commands = (t: Target, node: SceneNode): Command[] => {
-    if (t.kind === "layer") return [{ type: "createNode", parentId: t.id, node }];
-    return [
-      { type: "createLayer", layer: t.layer },
-      { type: "createNode", parentId: t.layer.id, node },
-    ];
-  };
+  const commands = createCommands;
 
   const lostLayer = (ctx: ToolContext) =>
     ctx.store.report({ kind: "error", code: "LAYER_GONE", message: LOST_LAYER });

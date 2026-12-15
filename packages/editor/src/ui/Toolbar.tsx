@@ -21,7 +21,6 @@ const TOOLS: (Tool | null)[] = [
     id: "pen",
     label: "Pluma (P)",
     letter: "P",
-    plan3b: true,
     icon: svg(
       <>
         <path d="M12 3l6 9-6 9-6-9z" />

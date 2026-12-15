@@ -7,7 +7,7 @@ import type { Viewport } from "../view/viewport";
 /** The toolbar's tools (A, P and T are 3b). */
 export type ToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "hand" | "zoom";
 /** The tools that act on the canvas in 3a. */
-export type CanvasToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "hand" | "zoom";
+export type CanvasToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "hand" | "zoom";
 
 /**
  * What a tool draws over the document: a selection box (page mm) and the measures label shown
@@ -84,6 +84,10 @@ export interface Tool {
    */
   onPointerCancel?(ctx: ToolContext): void;
   onKey?(e: KeyboardEvent, ctx: ToolContext): boolean;
+  /** The pointer moved over the canvas with no gesture going on (the tool is active). */
+  onHover?(e: ToolPointer, ctx: ToolContext): void;
+  /** Another tool took over: finish or drop what this one has pending. */
+  onDeactivate?(ctx: ToolContext): void;
   /**
    * What the tool shows while it is active, whatever the gesture (the canvas asks on every frame
    * and merges it under the overlay set by `setOverlay`). A tool with `frameless` has no selection frame.

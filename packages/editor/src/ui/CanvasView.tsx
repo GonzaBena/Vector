@@ -8,6 +8,7 @@ import type { Selection } from "../edit/selection";
 import { Snapper } from "../edit/snapper";
 import { handTool } from "../tools/hand";
 import { nodesTool } from "../tools/nodes";
+import { penTool } from "../tools/pen";
 import { selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
 import {
@@ -235,6 +236,7 @@ function mountSurface(m: Mount): () => void {
     rect: shapeTool("rect"),
     ellipse: shapeTool("ellipse"),
     line: shapeTool("line"),
+    pen: penTool(),
     hand,
     zoom: zoomTool(),
   };
@@ -289,7 +291,17 @@ function mountSurface(m: Mount): () => void {
     hoverFrame ||= requestAnimationFrame(updateCursor);
   };
   updateCursor();
+  // Switching tools lets the one left finish what it has pending (the pen's open path).
+  let current = view.getSnapshot().tool;
+  const leaveTool = () => {
+    const next = view.getSnapshot().tool;
+    if (next === current) return;
+    const left = tools[current as CanvasToolId];
+    current = next;
+    left?.onDeactivate?.(ctx);
+  };
   offs.push(
+    view.subscribe(leaveTool),
     view.subscribe(updateCursor),
     // What is under the pointer changes when the selection, the document or the view does.
     m.selection.onChange(scheduleCursor),
@@ -341,6 +353,7 @@ function mountSurface(m: Mount): () => void {
     // A press that became a drag does not count towards a double click.
     if (gesture !== null && Math.hypot(e.clientX - clicks.x, e.clientY - clicks.y) >= 5) clicks.at = -Infinity;
     gesture?.onPointerMove(p, ctx);
+    if (gesture === null) activeTool()?.onHover?.(p, ctx);
     scheduleCursor();
   };
   const onUp = (e: PointerEvent) => {
