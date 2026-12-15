@@ -213,7 +213,7 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null }: Props) {
             {open === m.id && (
               <div className="menu" role="menu" aria-label={m.label} tabIndex={-1} onKeyDown={onMenuKey}>
                 {registry.list(m.id).flatMap((a, idx) => {
-                  const enabled = !a.plan3b && a.enabled(state);
+                  const enabled = !a.later && a.enabled(state);
                   const items = a.submenu && enabled ? a.submenu(state) : null;
                   const hint = a.hint?.(state) ?? "";
                   const out = [];
@@ -235,7 +235,7 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null }: Props) {
                       <span>{a.checked?.(state) ? "✓" : ""}</span>
                       <span>
                         {a.label}
-                        {a.plan3b && <span className="tag">3b</span>}
+                        {a.later && <span className="tag">3c</span>}
                       </span>
                       <kbd>{a.submenu ? `${hint}${hint ? " " : ""}▸` : shortcutLabel(a.shortcut)}</kbd>
                     </button>
@@ -320,7 +320,7 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null }: Props) {
 /** A toolbar button's `disabled` and `onClick` from the registry's action `id`. */
 function actionButton(registry: ActionRegistry, id: string, state: EditorState, ctx: ActionContext) {
   const a = registry.get(id);
-  const enabled = a !== undefined && !a.plan3b && a.enabled(state);
+  const enabled = a !== undefined && !a.later && a.enabled(state);
   return { disabled: !enabled, onClick: () => enabled && void a.run(ctx) };
 }
 

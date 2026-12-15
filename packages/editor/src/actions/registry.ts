@@ -37,8 +37,8 @@ export type Action = {
   /** Without a menu the action is only a shortcut (the tools' letters). */
   menu?: ActionMenu;
   shortcut?: string;
-  /** Planned for 3b: listed disabled with the "3b" tag. */
-  plan3b?: boolean;
+  /** Planned for 3c: listed disabled with the "3c" tag. */
+  later?: boolean;
   /** Runs from a DOM event (copy, cut, paste), not from its keydown: the shortcut is only listed. */
   viaEvent?: boolean;
   enabled(s: EditorState): boolean;

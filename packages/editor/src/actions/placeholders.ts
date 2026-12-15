@@ -4,7 +4,7 @@ import { ActionRegistry, type Action, type ActionMenu } from "./registry";
  * The menu entries of the design, disabled until later tasks register the real actions under the
  * same ids (`register` replaces in place, so the menu order stays this one).
  */
-type Entry = [id: string, label: string, shortcut?: string, opts?: { plan3b?: boolean; checked?: boolean }];
+type Entry = [id: string, label: string, shortcut?: string, opts?: { later?: boolean; checked?: boolean }];
 
 const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
   archivo: [
@@ -54,14 +54,14 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["object.show", "Mostrar"],
   ],
   configuracion: [
-    ["settings.preferences", "Preferencias…", "Ctrl+,", { plan3b: true }],
-    ["settings.shortcuts", "Atajos de teclado…", undefined, { plan3b: true }],
-    ["settings.units", "Unidades", undefined, { plan3b: true }],
+    ["settings.preferences", "Preferencias…", "Ctrl+,", { later: true }],
+    ["settings.shortcuts", "Atajos de teclado…", undefined, { later: true }],
+    ["settings.units", "Unidades", undefined, { later: true }],
     ["settings.colorMode", "Modo de color"],
-    ["settings.theme", "Tema", undefined, { plan3b: true }],
-    ["settings.autosave", "Autoguardado…", undefined, { plan3b: true }],
-    ["settings.server", "Servidor…", undefined, { plan3b: true }],
-    ["settings.claude", "Claude…", undefined, { plan3b: true }],
+    ["settings.theme", "Tema", undefined, { later: true }],
+    ["settings.autosave", "Autoguardado…", undefined, { later: true }],
+    ["settings.server", "Servidor…", undefined, { later: true }],
+    ["settings.claude", "Claude…", undefined, { later: true }],
   ],
   ayuda: [
     ["help.shortcuts", "Atajos de teclado"],
@@ -88,7 +88,7 @@ export function placeholderRegistry(): ActionRegistry {
     for (const [id, label, shortcut, opts] of entries) {
       const a: Action = { id, label, menu, enabled: () => false, run: () => {} };
       if (shortcut !== undefined) a.shortcut = shortcut;
-      if (opts?.plan3b) a.plan3b = true;
+      if (opts?.later) a.later = true;
       if (opts?.checked) a.checked = () => true;
       r.register(a);
     }

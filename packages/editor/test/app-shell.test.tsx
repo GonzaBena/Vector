@@ -74,7 +74,7 @@ describe("App shell", () => {
     expect(screen.getByText("Capas")).toBeTruthy();
   });
 
-  it("a menu lists its actions with shortcuts; 3b actions are disabled and tagged", () => {
+  it("a menu lists its actions with shortcuts; 3c actions are disabled and tagged", () => {
     renderApp();
     fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
     const menu = screen.getByRole("menu", { name: "Archivo" });
@@ -85,7 +85,7 @@ describe("App shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Configuración" }));
     const cortar = within(screen.getByRole("menu", { name: "Configuración" })).getByRole("menuitem", { name: /Preferencias/ }) as HTMLButtonElement;
     expect(cortar.disabled).toBe(true);
-    expect(cortar.textContent).toContain("3b");
+    expect(cortar.textContent).toContain("3c");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
   });

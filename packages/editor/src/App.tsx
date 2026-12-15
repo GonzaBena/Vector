@@ -103,7 +103,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || modalOpen()) return;
       const a = actions.byShortcut(e);
-      if (a === undefined || a.plan3b || a.viaEvent) return;
+      if (a === undefined || a.later || a.viaEvent) return;
       e.preventDefault();
       if (a.enabled(stateRef.current)) void a.run(ctx);
     };

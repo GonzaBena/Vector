@@ -22,11 +22,11 @@ export function ShortcutsDialog({ flows, registry }: { flows: FileFlows; registr
     actions: registry.list(m.id).filter((a) => a.shortcut !== undefined),
   })).filter((g) => g.actions.length > 0);
   const tools = registry.all().filter((a) => a.menu === undefined && a.shortcut !== undefined);
-  const row = (key: string, label: string, shortcut: string, plan3b?: boolean) => (
+  const row = (key: string, label: string, shortcut: string, later?: boolean) => (
     <tr key={key}>
       <td>
         {label}
-        {plan3b && <span className="tag">3b</span>}
+        {later && <span className="tag">3c</span>}
       </td>
       <td>
         <kbd>{shortcut.replaceAll(", ", " o ")}</kbd>
@@ -39,13 +39,13 @@ export function ShortcutsDialog({ flows, registry }: { flows: FileFlows; registr
         {groups.map((g) => (
           <table key={g.label}>
             <caption>{g.label}</caption>
-            <tbody>{g.actions.map((a) => row(a.id, a.label, a.shortcut!, a.plan3b))}</tbody>
+            <tbody>{g.actions.map((a) => row(a.id, a.label, a.shortcut!, a.later))}</tbody>
           </table>
         ))}
         <table>
           <caption>Herramientas</caption>
           <tbody>
-            {tools.map((a) => row(a.id, a.label, a.shortcut!, a.plan3b))}
+            {tools.map((a) => row(a.id, a.label, a.shortcut!, a.later))}
             {EXTRA.map(([label, keys]) => row(label, label, keys))}
           </tbody>
         </table>

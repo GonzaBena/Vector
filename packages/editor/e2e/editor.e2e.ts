@@ -4,13 +4,17 @@
  * a CMYK document with *Nuevo*, draw a rectangle, move it 10 mm, set its fill's M to 80 and save
  * with Ctrl+S; the `.vct` on disk has it. Then an MCP client creates an ellipse that the editor
  * shows (layers panel, "Claude editó") and Ctrl+Z in the editor takes it out for the MCP too.
+ *
+ * A second test builds a box with the rest of the editor: an imported PNG under a rectangle in a
+ * clipping mask, a text with a variable, a closed path drawn with the pen and pasted, saved and
+ * exported to PDF.
  */
 import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { copyFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
-import { readVct, type RectNode, type SceneNode, type VectorDocument } from "@vector/core";
+import { readVct, type GroupNode, type PathNode, type RectNode, type SceneNode, type TextNode, type VectorDocument } from "@vector/core";
 import { cleanup, McpClient, serve, tmp, type Server } from "../test/hub-support";
 
 const editorRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -158,4 +162,145 @@ test("draw, move, color and save a rectangle; Claude's edit shows up and Ctrl+Z 
   expect(after.ok).toBe(true);
   expect(JSON.stringify(after.result)).not.toContain(ellipseId);
   expect(JSON.stringify(after.result)).toContain(drawn.id);
+});
+
+const redPng = fileURLToPath(new URL("../../core/test/fixtures/images/red-4x2.png", import.meta.url));
+
+/** Every node of the document, groups' children included. */
+function allNodes(nodes: SceneNode[]): SceneNode[] {
+  return nodes.flatMap((n) => [n, ...(n.type === "group" ? allNodes(n.children) : [])]);
+}
+
+test("import, clip mask, text with variable, pen path, copy/paste, save and export to PDF", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const dir = await tmp();
+  const path = join(dir, "caja2.vct");
+  await copyFile(redPng, join(dir, "rojo.png"));
+  await page.goto(server.url);
+
+  await page.getByRole("button", { name: "Nuevo…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Nuevo documento" });
+  await dialog.getByRole("textbox", { name: "Nombre", exact: true }).fill("caja2");
+  await dialog.getByRole("textbox", { name: "Ancho", exact: true }).fill("297");
+  await dialog.getByRole("textbox", { name: "Alto", exact: true }).fill("210");
+  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).fill(dir);
+  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).press("Enter");
+  await expect(dialog.getByText(/Se crea .*caja2\.vct/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Crear" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveTitle("caja2.vct — Vector");
+  const mcp = await McpClient.connect(server);
+
+  // 1. Archivo › Importar: the PNG from the temp folder.
+  await page.getByRole("button", { name: "Archivo" }).click();
+  await page.getByRole("menuitem", { name: /Importar/ }).click();
+  const importDialog = page.getByRole("dialog", { name: "Importar" });
+  const folder = importDialog.getByRole("textbox", { name: "Carpeta", exact: true });
+  await folder.fill(dir);
+  await folder.press("Enter");
+  await importDialog.getByRole("option", { name: /rojo\.png/ }).click();
+  await importDialog.getByRole("button", { name: "Importar", exact: true }).click();
+  await expect(importDialog).toBeHidden();
+  await expect
+    .poll(async () => allNodes(layerNodes((await serverState(mcp, path)).document)).some((n) => n.type === "image"))
+    .toBe(true);
+
+  // 2. A rectangle on top, both selected, Ctrl+7.
+  const canvas = page.getByRole("img", { name: "Lienzo" });
+  const box = (await canvas.boundingBox())!;
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  await page.keyboard.press("m");
+  await page.mouse.move(cx - 100, cy - 60);
+  await page.mouse.down();
+  await page.mouse.move(cx, cy, { steps: 5 });
+  await page.mouse.move(cx + 100, cy + 60, { steps: 5 });
+  await page.mouse.up();
+  // The drawn rectangle is selected once the server's event comes back: wait for it, then select all.
+  const layers = page.getByRole("tree", { name: "Capas" });
+  await expect(layers.getByRole("treeitem", { name: /rect/ })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("v");
+  await blur(page);
+  await page.keyboard.press("Control+a");
+  await expect(layers.locator('[role="treeitem"][aria-selected="true"]')).toHaveCount(2);
+  await page.keyboard.press("Control+7");
+  await expect
+    .poll(async () => layerNodes((await serverState(mcp, path)).document).some((n) => n.type === "group" && n.clip))
+    .toBe(true);
+
+  // 3. Text: T, a click away from the mask, type, Esc.
+  await page.keyboard.press("t");
+  await page.mouse.click(cx + 250, cy - 200);
+  await page.keyboard.type("#{{numero}}");
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => allNodes(layerNodes((await serverState(mcp, path)).document)).some((n) => n.type === "text" && n.content === "#{{numero}}"))
+    .toBe(true);
+
+  // 4. Variables › + Variable: numero (texto, 07).
+  await page.getByRole("tab", { name: "Variables" }).click();
+  await page.getByRole("button", { name: "+ Variable" }).click();
+  const form = page.getByRole("group", { name: "Nueva variable" });
+  await form.getByRole("textbox", { name: "Nombre de la variable" }).fill("numero");
+  const value = form.getByLabel("Valor inicial");
+  await value.fill("07");
+  await value.press("Enter");
+  await form.getByRole("button", { name: "Agregar" }).click();
+  await expect(page.getByLabel("Valor de numero")).toHaveValue("07");
+  await blur(page);
+
+  // 5. Pen: three points and a click on the first one closes the path.
+  await page.keyboard.press("p");
+  const pts = [
+    [cx - 400, cy + 150],
+    [cx - 300, cy + 150],
+    [cx - 350, cy + 250],
+  ] as const;
+  for (const [x, y] of pts) await page.mouse.click(x, y);
+  await page.mouse.click(pts[0][0], pts[0][1]);
+  const pathsIn = async () =>
+    allNodes(layerNodes((await serverState(mcp, path)).document)).filter((n): n is PathNode => n.type === "path");
+  await expect.poll(async () => (await pathsIn()).length).toBe(1);
+
+  // 6. Copy and paste the path (it stays selected after drawing).
+  await expect(layers.locator('[role="treeitem"][aria-selected="true"]')).toHaveCount(1);
+  await page.keyboard.press("v");
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  await expect.poll(async () => (await pathsIn()).length).toBe(2);
+
+  // 7. Ctrl+S, then Ctrl+E to PDF.
+  await expect(page).toHaveTitle("• caja2.vct — Vector");
+  await page.keyboard.press("Control+s");
+  await expect(page).toHaveTitle("caja2.vct — Vector");
+  await page.keyboard.press("Control+e");
+  const exportDialog = page.getByRole("dialog", { name: "Exportar" });
+  const outFolder = exportDialog.getByRole("textbox", { name: "Carpeta", exact: true });
+  await outFolder.fill(dir);
+  await outFolder.press("Enter");
+  await expect(exportDialog.getByText(/Se exporta a .*caja2\.pdf/)).toBeVisible();
+  await exportDialog.getByRole("button", { name: "Exportar", exact: true }).click();
+  await expect(exportDialog).toBeHidden();
+
+  const saved = readVct(new Uint8Array(await readFile(path))).document;
+  const nodes = allNodes(layerNodes(saved));
+  const clip = nodes.find((n): n is GroupNode => n.type === "group" && n.clip);
+  expect(clip).toBeDefined();
+  expect(clip!.children.some((c) => c.type === "image")).toBe(true);
+  const text = nodes.find((n): n is TextNode => n.type === "text");
+  expect(text?.content).toBe("#{{numero}}");
+  expect(saved.variables.find((v) => v.name === "numero")).toMatchObject({ type: "text", value: "07" });
+  const paths = nodes.filter((n): n is PathNode => n.type === "path");
+  expect(paths).toHaveLength(2);
+  expect(new Set(paths.map((p) => p.id)).size).toBe(2);
+  for (const p of paths) expect(p.subpaths.every((s) => s.closed)).toBe(true);
+
+  // The PDF exists and its page is the document's (±0.01 mm).
+  const info = (await (await fetch(`${server.url}/api/pdf/info?path=${encodeURIComponent(join(dir, "caja2.pdf"))}`)).json()) as {
+    pageCount: number;
+    pages: { width: number; height: number }[];
+  };
+  expect(info.pageCount).toBe(1);
+  expect(Math.abs(info.pages[0]!.width - saved.page.width)).toBeLessThanOrEqual(MM);
+  expect(Math.abs(info.pages[0]!.height - saved.page.height)).toBeLessThanOrEqual(MM);
 });

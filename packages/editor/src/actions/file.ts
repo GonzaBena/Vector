@@ -389,7 +389,7 @@ export class FileFlows {
 
 const hasDoc = (s: EditorState) => s.doc.document !== null;
 
-/** The Archivo menu. Replaces the placeholders (Importar and Exportar stay 3b). */
+/** The Archivo menu. Replaces the placeholders. */
 export function registerFileActions(r: ActionRegistry, flows: FileFlows): void {
   const actions: Action[] = [
     { id: "file.new", label: "Nuevo…", menu: "archivo", shortcut: "Ctrl+N", enabled: () => true, run: () => flows.show({ kind: "new" }) },

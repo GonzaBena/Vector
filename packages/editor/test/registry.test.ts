@@ -135,9 +135,9 @@ describe("ActionRegistry", () => {
     expect(r.byShortcut(keydown({ key: "я", code: "KeyZ", ctrlKey: true }))?.id).toBe("deshacer");
   });
 
-  it("matches 3b actions too (the caller checks enabled before running)", () => {
+  it("matches later actions too (the caller checks enabled before running)", () => {
     const r = new ActionRegistry();
-    r.register(action("copiar", "Ctrl+C", "editar", { plan3b: true }));
+    r.register(action("copiar", "Ctrl+C", "editar", { later: true }));
     expect(r.byShortcut(keydown({ key: "c", code: "KeyC", ctrlKey: true }))?.id).toBe("copiar");
   });
 });

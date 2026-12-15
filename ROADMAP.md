@@ -11,7 +11,8 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 | **Plan 1 — Núcleo** (`@vector/core`) | Modelo de documento, comandos + deshacer/rehacer, geometría, texto con fuentes embebidas, variables, formato `.vct`, exportación SVG y PDF CMYK | ✅ Terminado, en `main` (2026-12-13) |
 | **Plan 2 — Servidor + MCP** | Render a PNG; servidor local en Node (archivos, sirve el editor, puente WebSocket); servidor MCP para que la IA abra, edite y exporte; importar PDF como capa de referencia para calcar | ✅ Terminado (2026-12-14) |
 | **Plan 3a — Editor visual, base** (`@vector/editor`) | Editor en el navegador servido por `vector serve`: abrir/crear/guardar, rectángulo, elipse, línea, seleccionar/mover/escalar/rotar, propiedades, capas, atajos, ediciones de Claude en vivo y deshacibles | ✅ Terminado (2026-12-14) |
-| **Plan 3b — Editor visual, resto** | Nodos y pluma, texto, variables, snapping, portapapeles, importar/exportar desde la UI, preferencias, menús contextuales, más atajos | ⏭️ Siguiente — plan por escribir |
+| **Plan 3b — Editor visual, resto** | Cuadrícula y snapping, entrar a grupos y máscaras de recorte, Nodos y Pluma, Texto, importar/exportar desde la UI, panel de Variables, cortar/copiar/pegar y soltar imágenes | ✅ Terminado (2026-12-15) |
+| **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando y los pendientes de abajo | ⏭️ Siguiente — plan por escribir |
 | **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI | Sin plan |
 
 ## Plan 2 — qué entregó
@@ -52,28 +53,51 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
   fuera de `pnpm test`): Chromium del sistema crea un documento, dibuja, mueve, colorea y guarda; un
   cliente MCP crea una elipse que el editor muestra y que Ctrl+Z en el editor saca.
 
+## Plan 3b — qué entregó
+
+- **Lienzo:** cuadrícula (Ctrl+') y ajuste a objetos y cuadrícula (Ctrl+Shift+'); entrar a grupos y
+  máscaras de recorte con doble clic; crear (Ctrl+7) y soltar (Ctrl+Alt+7) máscaras de recorte.
+- **Trazados:** herramienta Nodos (A: mover puntos y manijas, agregar, borrar, cambiar tipo),
+  Convertir a trayecto (Ctrl+Shift+O) y Pluma (P) para dibujar trazados con curvas.
+- **Texto:** herramienta Texto (T) con edición en el lienzo, sección de propiedades de texto con
+  selector de fuente (`/api/fonts`, `/api/fonts/file`) y variables `{{nombre}}` dentro del texto.
+- **Archivos:** Importar (Ctrl+I: PNG/JPG, o una página de PDF como referencia) y Exportar
+  (Ctrl+E: PDF, SVG, PNG) desde la UI, con el explorador de carpetas del servidor.
+- **Variables:** panel de Variables (crear, editar, renombrar, eliminar con aviso) y botón para
+  enlazar una propiedad a una variable.
+- **Portapapeles:** cortar, copiar y pegar (Ctrl+X/C/V, Ctrl+Shift+V pega en el mismo lugar) y soltar
+  PNG/JPG sobre el lienzo; las imágenes del sistema también se pegan.
+- Prueba punta a punta ampliada (`pnpm --filter @vector/editor e2e`): importa una imagen, la recorta
+  con un rectángulo, escribe un texto con variable, dibuja y copia un trazado, guarda y exporta a PDF.
+- Lo que no se hizo en Configuración (Preferencias, Atajos de teclado, Unidades, Tema, Autoguardado,
+  Servidor, Claude) sigue en el menú, deshabilitado y con la etiqueta "3c".
+- Pendientes menores:
+  - sin la fuente de un texto, el lienzo no avisa con un cartel y debería dibujarlo con una fuente de
+    reemplazo;
+  - si se cierra la pestaña mientras se edita un texto, se pierde lo escrito en esa sesión;
+  - la herramienta MCP `import_image` no acepta `maxWidth` (el editor sí lo usa);
+  - el selector de fuentes no se maneja con el teclado (flechas);
+  - Editar › Pegar desde el menú no alcanza las imágenes del sistema (solo Ctrl+V).
+
 ## Para retomar
 
-- **Próximo paso:** escribir el plan 3b (el resto del editor) en `docs/superpowers/plans/`,
-  partiendo del diseño y de los pendientes de abajo.
-- **Pendientes para el plan 3b:**
-  - lo marcado "3b" en los menús y herramientas: Nodos (selección directa, A), Pluma (P), Texto (T),
-    Importar (Ctrl+I), Exportar desde la UI (Ctrl+E), Cortar/Copiar/Pegar, Cuadrícula, Ajustar a
-    objetos (snapping), el panel de Variables y lo de Configuración (Atajos de teclado, Unidades,
-    Tema, Autoguardado, Servidor, Claude);
-  - Preferencias. De la mesa *Menús y configuración* del diseño se dejan afuera: otras unidades que
-    no sean mm, idioma inglés, autosave en la carpeta de la app y "pedir confirmación antes de cada
-    edición de Claude", porque contradicen decisiones del diseño o necesitan su propio diseño;
-  - reordenar capas y objetos arrastrando en el panel de capas;
+- **Próximo paso:** escribir el plan 3c en `docs/superpowers/plans/`, partiendo del diseño y de los
+  pendientes de abajo.
+- **Siguiente: plan 3c.** Pendientes:
+  - Preferencias: paso de las flechas configurable, cuadrícula configurable (tamaño) y lo de
+    Configuración que se dejó afuera en 3a (otras unidades que no sean mm, idioma inglés, autosave en
+    la carpeta de la app y "pedir confirmación antes de cada edición de Claude", porque contradicen
+    decisiones del diseño o necesitan su propio diseño);
   - menús contextuales (clic derecho) en el lienzo, en los objetos y en el panel de capas (pedido
-    del usuario);
-  - atajos de teclado para desplazarse por el lienzo (mover la vista con teclas). Las flechas ya
-    mueven los objetos 0,5 mm (Shift: 5 mm); **confirmar con el usuario** si "desplazamientos"
-    también pide algo más para los objetos;
+    del usuario), y atajos para desplazarse por el lienzo;
+  - reordenar capas y objetos arrastrando en el panel de capas;
   - el lock del documento entre procesos (o un archivo de descubrimiento del hub): dos procesos
     sin servidor solo se enteran al guardar, con `FILE_CHANGED`;
   - la entrada de deshacer `embedFonts` que crean `save`/`export` (ensucia el historial y el
     documento queda "sin guardar" si el guardado falla);
+  - soltar un PDF sobre el lienzo;
+  - continuar un trazado abierto con la pluma;
+  - fuentes cargadas por el usuario;
   - de antes, siguen abiertos: volver a local ante `HUB_UNAVAILABLE`; el tope de 16384 px del export
     PNG (~1 GiB de RAM); los menores diferidos de las revisiones finales del plan 2
     ([`docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md`](docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md))

@@ -170,7 +170,7 @@ a:hover {
 /* ---------- cursors ---------- */
 
 /* One place for them: whatever is clickable shows the hand (buttons cover the menus, the tools,
-   the tabs, the toggles and the color swatches); a disabled control never does, 3b
+   the tabs, the toggles and the color swatches); a disabled control never does, 3c
    entries included; text fields keep the browser's I-beam. The canvas sets its own from code. */
 button,
 a[href],

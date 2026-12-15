@@ -20,7 +20,7 @@ const ARROWS: [key: string, dx: number, dy: number][] = [
   ["ArrowDown", 0, 1],
 ];
 
-/** The Editar menu and the arrow keys. Replaces the placeholders (cut, copy and paste stay 3b). */
+/** The Editar menu and the arrow keys. Replaces the placeholders. */
 export function registerEditActions(r: ActionRegistry): void {
   const actions: Action[] = [
     {

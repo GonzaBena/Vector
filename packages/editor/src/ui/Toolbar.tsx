@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { ToolId } from "../tools/types";
 
-type Tool = { id: ToolId; label: string; letter: string; icon: ReactNode; plan3b?: boolean };
+type Tool = { id: ToolId; label: string; letter: string; icon: ReactNode; later?: boolean };
 
 const svg = (children: ReactNode) => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -53,7 +53,7 @@ const TOOLS: (Tool | null)[] = [
 
 type Props = { active: ToolId; onSelect?(id: ToolId): void };
 
-/** The tools column. 3b tools are shown disabled. */
+/** The tools column. 3c tools are shown disabled. */
 export function Toolbar({ active, onSelect }: Props) {
   return (
     <nav aria-label="Herramientas" className="toolbar">
@@ -66,9 +66,9 @@ export function Toolbar({ active, onSelect }: Props) {
             key={t.id}
             className="tb"
             aria-label={t.label}
-            title={t.plan3b ? `${t.label} · 3b` : t.label}
+            title={t.later ? `${t.label} · 3c` : t.label}
             aria-pressed={t.id === active}
-            disabled={t.plan3b === true}
+            disabled={t.later === true}
             onClick={() => onSelect?.(t.id)}
           >
             {t.icon}
