@@ -417,6 +417,19 @@ describe("imports", () => {
     expect(s.file.assets.get(node.asset)?.byteLength).toBeGreaterThan(0);
   });
 
+  it("importImage caps the 300 dpi width at maxWidth, keeping the aspect ratio; a larger maxWidth changes nothing", async () => {
+    const s = session();
+    const r = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), maxWidth: 0.2 });
+    const node = nodeIn(s, r.ids![0]!);
+    expect(node?.type === "image" && [node.width, node.height]).toEqual([0.2, 0.1]);
+    const r2 = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), maxWidth: 100 });
+    const n2 = nodeIn(s, r2.ids![0]!);
+    expect(n2?.type === "image" && n2.width).toBeCloseTo((4 * 25.4) / 300, 6);
+    const r3 = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), width: 40, maxWidth: 10 });
+    const n3 = nodeIn(s, r3.ids![0]!);
+    expect(n3?.type === "image" && n3.width).toBe(40);
+  });
+
   it("importImage with an explicit width keeps the aspect ratio", async () => {
     const s = session();
     const r = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), width: 40 });

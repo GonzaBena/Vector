@@ -18,6 +18,8 @@ export function formatWhen(ms: number, now = new Date()): string {
 export type Folder = {
   /** The kinds of file listed besides folders. */
   kinds: readonly FileKind[];
+  /** The kinds the current `listing` was asked for (differs from `kinds` while a new listing is on its way). */
+  listedKinds: string | null;
   listing: DirListing | null;
   error: string | null;
   go(dir?: string): void;
@@ -39,6 +41,7 @@ export function useFolder(
   latest.current = { kinds, remember: opts.remember };
   const [listing, setListing] = useState<DirListing | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [listedKinds, setListedKinds] = useState<string | null>(null);
   const live = useRef(true);
   const go = useCallback(
     (dir?: string, fallback = false) => {
@@ -47,6 +50,7 @@ export function useFolder(
         (l) => {
           if (!live.current) return;
           setListing(l);
+          setListedKinds(want.join(","));
           setError(null);
           (remember ?? ((d: string) => flows.rememberDir(d)))(l.dir);
         },
@@ -78,7 +82,7 @@ export function useFolder(
     shown.current = kindsKey;
     go(here.current);
   }, [kindsKey, go]);
-  return { kinds, listing, error, go: (dir?: string) => go(dir) };
+  return { kinds, listedKinds, listing, error, go: (dir?: string) => go(dir) };
 }
 
 const DEFAULT_KINDS: readonly FileKind[] = ["vct"];

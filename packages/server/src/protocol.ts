@@ -189,6 +189,8 @@ export const EditOperationSchema = [
     /** The node's center lands here (mm); wins over `x`/`y`. */
     center: PointSchema.optional(),
     width: z.number().positive().optional(),
+    /** Caps the default (300 dpi) width, in mm; an explicit `width` is not capped. */
+    maxWidth: z.number().positive().optional(),
     /** `false` only adds the asset (no node); the result carries `assetId`. */
     node: z.boolean().optional(),
   }),

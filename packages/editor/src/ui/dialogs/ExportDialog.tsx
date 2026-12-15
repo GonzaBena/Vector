@@ -46,7 +46,8 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
   const nameOk = trimmed !== "" && !BAD_NAME.test(trimmed) && trimmed !== "." && trimmed !== "..";
   const fileName = nameOk ? withExt(trimmed, format) : null;
   const dir = folder.listing?.dir;
-  const ready = fileName !== null && dir !== undefined && (format !== "png" || dpiOk) && !busy;
+  const listed = folder.listedKinds === kind;
+  const ready = fileName !== null && dir !== undefined && listed && (format !== "png" || dpiOk) && !busy;
   const exists = fileName !== null && folder.listing?.entries.some((e) => e.name === fileName) === true;
   const px = format === "png" && dpiOk ? pngPixels(page.width, page.height, dpi) : null;
 
@@ -69,8 +70,11 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
         ...(format === "png" ? { dpi } : {}),
         includeReferences: refs,
       });
-      flows.setItem(exportDirKey(docPath), dir);
-      flows.dismiss();
+      // The document may have been replaced while exporting: then the dialog is not ours to close.
+      if (store.getSnapshot().path === docPath) {
+        flows.setItem(exportDirKey(docPath), dir);
+        flows.dismiss();
+      }
       store.report({ kind: "exported", path: r.outPath ?? outPath, bytes: r.bytes });
     } catch (e) {
       setError(operationError(e));

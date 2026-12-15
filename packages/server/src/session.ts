@@ -453,7 +453,7 @@ export class DocumentSession {
       width: px.width,
       height: px.height,
     };
-    const width = op.width ?? (px.width * MM_PER_INCH) / IMPORT_DPI;
+    const width = op.width ?? Math.min((px.width * MM_PER_INCH) / IMPORT_DPI, op.maxWidth ?? Infinity);
     const height = px.width > 0 ? (width * px.height) / px.width : 0;
     const x = op.center ? op.center.x - width / 2 : (op.x ?? 0);
     const y = op.center ? op.center.y - height / 2 : (op.y ?? 0);

@@ -93,10 +93,56 @@ describe("importar", () => {
     await waitFor(() => expect(selection.ids).toEqual(["n1"]));
     const req = (s.hub.request as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as Record<string, unknown>).find((r) => r.op === "importImage")!;
     expect(req).toMatchObject({ path: s.hub.path, imagePath: `${HOME}/foto.png`, center: viewCenter(view.viewport) });
+    expect(req).toMatchObject({ maxWidth: 297 });
     expect(req).not.toHaveProperty("width");
     expect(req).not.toHaveProperty("parentId");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(localStorage.getItem("vector.importDir")).toBe(HOME);
+  });
+
+  it("with a group scope the image goes into the group's layer, is selected and the scope is left", async () => {
+    const s = await setup({ tree });
+    const g = createGroup([]);
+    const doc = s.hub.document;
+    s.hub.document = { ...doc, layers: [{ ...doc.layers[0]!, children: [g] }] };
+    await s.store.refresh();
+    const { selection } = renderImport(s);
+    selection.prune(s.store.getSnapshot().document!);
+    selection.enter(g.id);
+    const spy = vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) => {
+      if (op.op === "importImage") return { ids: ["n9"], summary: {} } as never;
+      return { summary: {}, recoveredAvailable: false } as never;
+    });
+    const d = await screen.findByRole("dialog", { name: "Importar" });
+    fireEvent.click(await within(d).findByText("foto.png"));
+    fireEvent.click(within(d).getByRole("button", { name: "Importar" }));
+    await waitFor(() => expect(selection.ids).toEqual(["n9"]));
+    const req = spy.mock.calls.map((c) => c[0] as Record<string, unknown>).find((r) => r.op === "importImage")!;
+    expect(req.parentId).toBe(s.hub.document.layers[0]!.id);
+    expect(selection.scope).toBeNull();
+  });
+
+  it("selects nothing when the document changed while importing", async () => {
+    const s = await setup({ tree });
+    const { selection } = renderImport(s);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) => {
+      if (op.op === "importImage") {
+        await held;
+        return { ids: ["late"], summary: {} } as never;
+      }
+      return { summary: {}, recoveredAvailable: false } as never;
+    });
+    const d = await screen.findByRole("dialog", { name: "Importar" });
+    fireEvent.click(await within(d).findByText("foto.png"));
+    fireEvent.click(within(d).getByRole("button", { name: "Importar" }));
+    await waitFor(() => expect(s.hub.request).toHaveBeenCalledWith(expect.objectContaining({ op: "importImage" })));
+    await act(async () => {
+      await s.store.open("/tmp/otra.vct");
+      release();
+    });
+    expect(selection.ids).toEqual([]);
   });
 
   it("a PDF of 3 pages lists them; picking the 2nd sends importPdf with page 2", async () => {
@@ -140,8 +186,6 @@ describe("importar", () => {
 });
 
 describe("exportar", () => {
-  const tree = { [HOME]: [file("caja.pdf", "pdf")], "/tmp": [file("caja.pdf", "pdf")] };
-
   async function renderExport(opts: Parameters<typeof setup>[0] = {}) {
     const s = await setup({ tree: { "/tmp": [file("caja.pdf", "pdf")], [HOME]: [] }, ...opts });
     s.flows.show({ kind: "export" });
@@ -150,7 +194,6 @@ describe("exportar", () => {
     await waitFor(() => expect(s.api.listDir).toHaveBeenCalled());
     return { ...s, d };
   }
-  void tree;
 
   const exportCalls = (hub: { request: unknown }) =>
     (hub.request as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => c[0] as Record<string, unknown>).filter((r) => r.op === "export");
@@ -162,6 +205,7 @@ describe("exportar", () => {
     );
     fireEvent.click(within(s.d).getByRole("radio", { name: "PNG" }));
     fireEvent.click(within(s.d).getByRole("radio", { name: "300 dpi" }));
+    await waitFor(() => expect((within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(false));
     expect(within(s.d).getByText("3508 × 2480 px")).toBeTruthy();
     expect((within(s.d).getByLabelText("Nombre") as HTMLInputElement).value).toBe("caja.png");
     const notices: unknown[] = [];
@@ -209,10 +253,26 @@ describe("exportar", () => {
       return { summary: {} } as never;
     });
     fireEvent.click(within(s.d).getByRole("radio", { name: "PNG" }));
+    await waitFor(() => expect((within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(s.d).getByRole("button", { name: "Exportar" }));
     const alert = await within(s.d).findByRole("alert");
     expect(alert.textContent).toContain("dpi máximo 1200");
     expect(screen.getByRole("dialog", { name: "Exportar" })).toBeTruthy();
+  });
+
+  it("Exportar stays disabled while the listing is for another format", async () => {
+    const s = await renderExport();
+    await waitFor(() => expect((within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(false));
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    s.api.listDir.mockImplementationOnce(async (d) => {
+      await held;
+      return { dir: d ?? HOME, parent: "/", entries: [] };
+    });
+    fireEvent.click(within(s.d).getByRole("radio", { name: "SVG" }));
+    expect((within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => release());
+    await waitFor(() => expect((within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(false));
   });
 
   it("a dpi outside 36–2400 disables Exportar", async () => {

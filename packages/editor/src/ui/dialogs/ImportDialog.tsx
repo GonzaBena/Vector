@@ -45,13 +45,11 @@ export function ImportDialog({ flows, view, selection }: { flows: FileFlows; vie
     const path = joinPath(dir, e.name);
     void attempt(async () => {
       if (e.kind === "image") {
-        await importImageFile(flows.store, selection, view.viewport, path);
-        return true;
+        return importImageFile(flows.store, selection, view.viewport, path);
       }
       const info = await flows.api.pdfInfo(path);
       if (info.pageCount <= 1) {
-        await importPdfPage(flows.store, selection, path, 1);
-        return true;
+        return importPdfPage(flows.store, selection, path, 1);
       }
       setPages({ path, info });
       setPage(1);
@@ -62,8 +60,7 @@ export function ImportDialog({ flows, view, selection }: { flows: FileFlows; vie
   const importPage = () => {
     if (pages === null || busy) return;
     void attempt(async () => {
-      await importPdfPage(flows.store, selection, pages.path, page);
-      return true;
+      return importPdfPage(flows.store, selection, pages.path, page);
     });
   };
 
@@ -125,8 +122,7 @@ export function ImportDialog({ flows, view, selection }: { flows: FileFlows; vie
                 onDoubleClick={() => {
                   setPage(i + 1);
                   void attempt(async () => {
-                    await importPdfPage(flows.store, selection, pages.path, i + 1);
-                    return true;
+                    return importPdfPage(flows.store, selection, pages.path, i + 1);
                   });
                 }}
               >

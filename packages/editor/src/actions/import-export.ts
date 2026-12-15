@@ -45,26 +45,34 @@ export function importLayer(doc: VectorDocument, scope: string | null): string |
 
 type EditResult = { ids?: string[] };
 
-/** Imports the image file at `imagePath` at the center of the view, at 300 dpi, and selects it. */
-export async function importImageFile(store: DocStore, selection: Selection, vp: Viewport, imagePath: string): Promise<void> {
-  const doc = store.getSnapshot().document;
+/**
+ * Imports the image file at `imagePath` at the center of the view and selects it. The server sizes
+ * it at 300 dpi (the image's pixel size is not known here), capped at the page width (`maxWidth`).
+ * Resolves false, selecting nothing, when the open document changed while the import ran.
+ */
+export async function importImageFile(store: DocStore, selection: Selection, vp: Viewport, imagePath: string): Promise<boolean> {
+  const { document: doc, path } = store.getSnapshot();
   const parentId = doc === null ? undefined : importLayer(doc, selection.scope);
-  // No `width`: the server sizes the image at 300 dpi (the image's pixel size is not known here).
   const r = await store.op<EditResult>({
     op: "importImage",
     imagePath,
     center: viewCenter(vp),
+    ...(doc === null ? {} : { maxWidth: doc.page.width }),
     ...(parentId === undefined ? {} : { parentId }),
   });
+  if (store.getSnapshot().path !== path) return false;
   if (r.ids !== undefined && r.ids.length > 0) selection.set(r.ids);
+  return true;
 }
 
-/** Imports page `page` (1-based) of the PDF at `pdfPath` as a reference and selects it. */
-export async function importPdfPage(store: DocStore, selection: Selection, pdfPath: string, page: number): Promise<void> {
-  const doc = store.getSnapshot().document;
+/** Imports page `page` (1-based) of the PDF at `pdfPath` as a reference and selects it (false: the document changed meanwhile). */
+export async function importPdfPage(store: DocStore, selection: Selection, pdfPath: string, page: number): Promise<boolean> {
+  const { document: doc, path } = store.getSnapshot();
   const parentId = doc === null ? undefined : importLayer(doc, selection.scope);
   const r = await store.op<EditResult>({ op: "importPdf", pdfPath, page, ...(parentId === undefined ? {} : { parentId }) });
+  if (store.getSnapshot().path !== path) return false;
   if (r.ids !== undefined && r.ids.length > 0) selection.set(r.ids);
+  return true;
 }
 
 /** `name` with the extension of `format` (a previous export extension is replaced). */
