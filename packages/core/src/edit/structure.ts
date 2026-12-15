@@ -1,12 +1,13 @@
 import { groupCommands, placedOutside, ungroupCommands } from "../commands/helpers";
 import { CommandError, type Command } from "../commands/types";
-import { fromTransform } from "../geometry/matrix";
+import { nodeWorldMatrix } from "../geometry/bounds";
+import { fromTransform, IDENTITY, multiply, type Matrix } from "../geometry/matrix";
 import { newId } from "../model/id";
-import { findNode } from "../model/tree";
+import { findContainer, findNode, walkNodes } from "../model/tree";
 import type { Found } from "../model/tree";
 import type { GroupNode, SceneNode, VectorDocument } from "../model/types";
 import { isEditable } from "./hit";
-import { pageDeltaIn, parentMatrix, topmost } from "./common";
+import { pageDeltaIn, parentMatrix, safeInvert, topmost } from "./common";
 
 const DUPLICATE_OFFSET = 5; // mm, right and down in page space
 
@@ -135,4 +136,95 @@ export function nodeInPage(doc: VectorDocument, id: string): SceneNode | null {
     f = findNode(doc, g.id);
   }
   return node;
+}
+
+const isIdentityMatrix = (m: Matrix) => m.every((v, i) => Math.abs(v - IDENTITY[i]!) < 1e-12);
+
+/** Emits updateNode commands that turn `before` (and its descendants) into `after`. */
+function diffPlaced(before: SceneNode, after: SceneNode, out: Command[]): void {
+  const patch: Record<string, unknown> = {};
+  if (JSON.stringify(before.transform) !== JSON.stringify(after.transform)) patch.transform = after.transform;
+  if (before.type === "line" && after.type === "line" && before.points !== after.points) patch.points = after.points;
+  if (before.type === "path" && after.type === "path" && before.subpaths !== after.subpaths) patch.subpaths = after.subpaths;
+  if (Object.keys(patch).length > 0) out.push({ type: "updateNode", id: before.id, patch });
+  if (before.type === "group" && after.type === "group" && before.children !== after.children) {
+    before.children.forEach((c, i) => diffPlaced(c, after.children[i]!, out));
+  }
+}
+
+function containsId(node: SceneNode, id: string): boolean {
+  if (node.id === id) return true;
+  return node.type === "group" && node.children.some((c) => containsId(c, id));
+}
+
+/**
+ * Moves editable `ids` (deduplicated with `topmost`, preserving document order) into
+ * `targetParentId` at pre-move insertion slot `targetIndex` (0..children.length).
+ * When a node changes parent, its transform (and sheared path/line points) is adjusted so it stays
+ * at the same place on the page. Rejects cycles, locked targets, and unexpressible skew.
+ */
+export function reparentCommands(
+  doc: VectorDocument,
+  ids: string[],
+  targetParentId: string,
+  targetIndex: number,
+): Command[] {
+  const target = findContainer(doc, targetParentId);
+  if (!target) {
+    throw new CommandError(findNode(doc, targetParentId) ? "INVALID_PARENT" : "NODE_NOT_FOUND", targetParentId);
+  }
+  const targetLocked = "transform" in target ? !isEditable(doc, targetParentId) : target.locked;
+  if (targetLocked) throw new CommandError("INVALID_PARENT", `target "${targetParentId}" is locked`);
+
+  const found = topmost(doc, ids).filter((f) => isEditable(doc, f.node.id));
+  if (found.length === 0) return [];
+
+  for (const f of found) {
+    if (containsId(f.node, targetParentId)) {
+      throw new CommandError("INVALID_PARENT", "cannot move a node into itself or a descendant");
+    }
+  }
+
+  // Keep moved items in document stacking order (bottom to top).
+  const rank = new Map<string, number>();
+  let r = 0;
+  walkNodes(doc, (n) => rank.set(n.id, r++));
+  found.sort((a, b) => (rank.get(a.node.id) ?? 0) - (rank.get(b.node.id) ?? 0));
+
+  const targetWorld = "transform" in target ? nodeWorldMatrix(doc, targetParentId) : IDENTITY;
+  const invTarget = safeInvert(targetWorld);
+  if (invTarget === null) throw new CommandError("INVALID_VALUE", "target group has a singular transform");
+
+  const cur = target.children.map((c) => c.id);
+  const slot = Math.max(0, Math.min(Math.trunc(targetIndex), cur.length));
+  const movedSet = new Set(found.map((f) => f.node.id));
+  const beforeCount = found.filter((f) => f.parent.id === targetParentId && f.index < slot).length;
+  const kept = cur.filter((id) => !movedSet.has(id));
+  const base = slot - beforeCount;
+  const anchor = kept[base];
+
+  const desired = [...kept.slice(0, base), ...found.map((f) => f.node.id), ...kept.slice(base)];
+  if (found.every((f) => f.parent.id === targetParentId) && desired.every((id, i) => cur[i] === id)) {
+    return [];
+  }
+
+  const out: Command[] = [];
+  for (const f of found) {
+    if (f.parent.id !== targetParentId) {
+      const rel = multiply(invTarget, parentMatrix(doc, f));
+      if (!isIdentityMatrix(rel)) {
+        const placed = placedOutside(f.node, rel, null);
+        if (placed === null) {
+          throw new CommandError("INVALID_VALUE", "cannot reparent skewed node into target parent");
+        }
+        diffPlaced(f.node, placed, out);
+      }
+    }
+    const existing = cur.indexOf(f.node.id);
+    if (existing >= 0) cur.splice(existing, 1);
+    const idx = anchor === undefined ? cur.length : cur.indexOf(anchor);
+    cur.splice(idx, 0, f.node.id);
+    out.push({ type: "moveNode", id: f.node.id, parentId: targetParentId, index: idx });
+  }
+  return out;
 }

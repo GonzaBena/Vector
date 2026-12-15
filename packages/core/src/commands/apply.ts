@@ -242,6 +242,15 @@ function deleteLayer(doc: VectorDocument, cmd: Of<"deleteLayer">): ApplyResult {
   return { doc: { ...doc, layers }, inverse: { type: "createLayer", layer, index: i } };
 }
 
+function moveLayer(doc: VectorDocument, cmd: Of<"moveLayer">): ApplyResult {
+  const from = layerIndex(doc, cmd.id);
+  const layer = doc.layers[from]!;
+  const rest = [...doc.layers.slice(0, from), ...doc.layers.slice(from + 1)];
+  const to = clamp(cmd.index, rest.length);
+  const layers = [...rest.slice(0, to), layer, ...rest.slice(to)];
+  return { doc: { ...doc, layers }, inverse: { type: "moveLayer", id: cmd.id, index: from } };
+}
+
 // ---------- variables ----------
 
 function variableIndex(doc: VectorDocument, name: string): number {
@@ -371,6 +380,8 @@ function applyValidated(doc: VectorDocument, cmd: Command): ApplyResult {
       return updateLayer(doc, cmd);
     case "deleteLayer":
       return deleteLayer(doc, cmd);
+    case "moveLayer":
+      return moveLayer(doc, cmd);
     case "addVariable":
       return addVariable(doc, cmd);
     case "setVariable":

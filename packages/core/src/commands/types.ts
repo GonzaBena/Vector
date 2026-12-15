@@ -8,6 +8,7 @@ export type Command =
   | { type: "createLayer"; layer: Layer; index?: number }
   | { type: "updateLayer"; id: string; patch: Partial<Pick<Layer, "name" | "visible" | "locked">> }
   | { type: "deleteLayer"; id: string }
+  | { type: "moveLayer"; id: string; index: number }
   | { type: "addVariable"; variable: Variable; index?: number } // no index → append
   | { type: "setVariable"; name: string; value: Variable["value"] }
   | { type: "removeVariable"; name: string }

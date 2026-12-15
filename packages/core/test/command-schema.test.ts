@@ -12,6 +12,7 @@ const samples: Command[] = [
   { type: "createLayer", layer: createLayer("x"), index: 0 },
   { type: "updateLayer", id: "l", patch: { name: "n" } },
   { type: "deleteLayer", id: "l" },
+  { type: "moveLayer", id: "l", index: 0 },
   { type: "addVariable", variable: { name: "a", type: "color", value: red } },
   { type: "setVariable", name: "a", value: "x" },
   { type: "removeVariable", name: "a" },
@@ -35,8 +36,11 @@ function code(fn: () => unknown): string | undefined {
 }
 
 describe("validateCommand", () => {
-  it("covers all 14 command types", () => {
-    expect(new Set(samples.map((s) => s.type)).size).toBe(14);
+  it("covers all 15 command types", () => {
+    expect(new Set(samples.map((s) => s.type)).size).toBe(15);
+  });
+  it("rejects non-integer index in moveLayer", () => {
+    expect(code(() => validateCommand({ type: "moveLayer", id: "l", index: 1.5 }))).toBe("INVALID_COMMAND");
   });
   it.each(samples.map((s) => [s.type, s] as const))("accepts %s", (_t, cmd) => {
     expect(validateCommand(cmd)).toEqual(cmd);

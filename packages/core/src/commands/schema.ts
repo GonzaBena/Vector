@@ -23,6 +23,7 @@ const BaseCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("createLayer"), layer: LayerSchema, index }),
   z.object({ type: z.literal("updateLayer"), id, patch }),
   z.object({ type: z.literal("deleteLayer"), id }),
+  z.object({ type: z.literal("moveLayer"), id, index: z.number().int() }),
   z.object({ type: z.literal("addVariable"), variable: VariableSchema, index }),
   z.object({
     type: z.literal("setVariable"),

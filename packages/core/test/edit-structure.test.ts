@@ -1,11 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { createDocument, createGroup, createRect } from "../src/model/factory";
+import { createDocument, createGroup, createLayer, createRect } from "../src/model/factory";
 import type { GroupNode, SceneNode, VectorDocument } from "../src/model/types";
 import { applyCommand } from "../src/commands/apply";
 import type { Command } from "../src/commands/types";
 import { findNode } from "../src/model/tree";
 import { nodeBounds } from "../src/geometry/bounds";
-import { cloneWithNewIds, deleteCommands, duplicateCommands, orderCommands } from "../src/edit/structure";
+import { cloneWithNewIds, deleteCommands, duplicateCommands, orderCommands, reparentCommands } from "../src/edit/structure";
 
 const tr = (o: Partial<{ x: number; y: number; rotation: number }>) => ({ x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, ...o });
 
@@ -166,5 +166,81 @@ describe("clipping masks and nodeInPage", () => {
     for (const k of ["x", "y", "width", "height"] as const) expect(after[k]).toBeCloseTo(before[k]);
     expect(nodeInPage(doc, "nope")).toBeNull();
     expect(nodeInPage(docWith(r), r.id)).toEqual(r);
+  });
+});
+
+describe("reparentCommands", () => {
+  const trFull = (o: Partial<{ x: number; y: number; rotation: number; scaleX: number; scaleY: number }>) => ({
+    x: 0,
+    y: 0,
+    rotation: 0,
+    scaleX: 1,
+    scaleY: 1,
+    ...o,
+  });
+
+  it("reorders multiple siblings inside the same parent cleanly", () => {
+    const [a, b, c, d] = [createRect(), createRect(), createRect(), createRect()];
+    const doc = docWith(a, b, c, d);
+    const layerId = doc.layers[0]!.id;
+    expect(ids(run(doc, reparentCommands(doc, [a.id, c.id], layerId, 4)))).toEqual([b.id, d.id, a.id, c.id]);
+    expect(ids(run(doc, reparentCommands(doc, [a.id, c.id], layerId, 2)))).toEqual([b.id, a.id, c.id, d.id]);
+    expect(ids(run(doc, reparentCommands(doc, [c.id, d.id], layerId, 0)))).toEqual([c.id, d.id, a.id, b.id]);
+    expect(reparentCommands(doc, [a.id], layerId, 0)).toEqual([]);
+  });
+
+  it("preserves page bounds when moving out of and into rotated, scaled groups and roundtrips undo", () => {
+    const r = createRect({ width: 12, height: 6, transform: trFull({ x: 5, y: 4, rotation: 15 }) });
+    const g1 = createGroup([r], { transform: trFull({ x: 30, y: 20, rotation: 30, scaleX: 2, scaleY: 2 }) });
+    const g2 = createGroup([], { transform: trFull({ x: 10, y: 50, rotation: -45, scaleX: 1.5, scaleY: 1.5 }) });
+    const l2 = createLayer("Capa 2");
+    const doc = docWith(g1, g2);
+    doc.layers.push(l2);
+
+    const before = nodeBounds(doc, r.id)!;
+
+    // Group g1 -> Layer l2
+    const outCmds = reparentCommands(doc, [r.id], l2.id, 0);
+    const outRes = applyCommand(doc, { type: "batch", commands: outCmds });
+    expect(outRes.doc.layers[1]!.children.map((n) => n.id)).toEqual([r.id]);
+    const afterOut = nodeBounds(outRes.doc, r.id)!;
+    for (const k of ["x", "y", "width", "height"] as const) expect(afterOut[k]).toBeCloseTo(before[k], 6);
+    expect(applyCommand(outRes.doc, outRes.inverse).doc).toEqual(doc);
+
+    // Layer l2 -> Group g2
+    const inCmds = reparentCommands(outRes.doc, [r.id], g2.id, 0);
+    const inRes = applyCommand(outRes.doc, { type: "batch", commands: inCmds });
+    expect((findNode(inRes.doc, g2.id)!.node as GroupNode).children.map((n) => n.id)).toEqual([r.id]);
+    const afterIn = nodeBounds(inRes.doc, r.id)!;
+    for (const k of ["x", "y", "width", "height"] as const) expect(afterIn[k]).toBeCloseTo(before[k], 6);
+    expect(applyCommand(inRes.doc, inRes.inverse).doc).toEqual(outRes.doc);
+  });
+
+  it("rejects cycles, locked targets, and unexpressible skew", () => {
+    const inner = createGroup([createRect()]);
+    const outer = createGroup([inner]);
+    const lockedLayer = { ...createLayer("Bloqueada"), locked: true };
+    const lockedGroup = createGroup([], { locked: true });
+    const stretched = createGroup([createRect({ transform: trFull({ rotation: 45 }) })], {
+      transform: trFull({ scaleX: 2, scaleY: 1 }),
+    });
+    const doc = docWith(outer, lockedGroup, stretched);
+    doc.layers.push(lockedLayer);
+
+    expect(() => reparentCommands(doc, [outer.id], inner.id, 0)).toThrow(
+      expect.objectContaining({ code: "INVALID_PARENT" }),
+    );
+    expect(() => reparentCommands(doc, [outer.id], outer.id, 0)).toThrow(
+      expect.objectContaining({ code: "INVALID_PARENT" }),
+    );
+    expect(() => reparentCommands(doc, [outer.id], lockedLayer.id, 0)).toThrow(
+      expect.objectContaining({ code: "INVALID_PARENT" }),
+    );
+    expect(() => reparentCommands(doc, [outer.id], lockedGroup.id, 0)).toThrow(
+      expect.objectContaining({ code: "INVALID_PARENT" }),
+    );
+    expect(() => reparentCommands(doc, [stretched.children[0]!.id], doc.layers[0]!.id, 0)).toThrow(
+      expect.objectContaining({ code: "INVALID_VALUE" }),
+    );
   });
 });

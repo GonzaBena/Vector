@@ -579,4 +579,50 @@ describe("final review fixes: strict stored payloads and asset paths", () => {
       applyCommand(doc, { type: "addAsset", asset: { ...asset, id: "img2", path: "assets/img2.png" } }),
     ).not.toThrow();
   });
+
+  it("moveLayer reorders layers with clamp and exact undo", () => {
+    const { d } = setup();
+    const h = new History(d);
+    const l1 = createLayer("Capa 2");
+    const l2 = createLayer("Capa 3");
+    h.execute({ type: "createLayer", layer: l1 });
+    h.execute({ type: "createLayer", layer: l2 });
+    const l0Id = d.layers[0]!.id;
+    expect(h.doc.layers.map((l) => l.id)).toEqual([l0Id, l1.id, l2.id]);
+
+    h.execute({ type: "moveLayer", id: l0Id, index: 2 });
+    expect(h.doc.layers.map((l) => l.id)).toEqual([l1.id, l2.id, l0Id]);
+    h.undo();
+    expect(h.doc.layers.map((l) => l.id)).toEqual([l0Id, l1.id, l2.id]);
+
+    h.execute({ type: "moveLayer", id: l2.id, index: -5 });
+    expect(h.doc.layers.map((l) => l.id)).toEqual([l2.id, l0Id, l1.id]);
+    h.undo();
+    expect(h.doc.layers.map((l) => l.id)).toEqual([l0Id, l1.id, l2.id]);
+
+    expect(() => applyCommand(h.doc, { type: "moveLayer", id: "missing", index: 0 })).toThrow(code("NODE_NOT_FOUND"));
+  });
+
+  it("History.applySilent updates doc without pushing undo or clearing redo", () => {
+    const { d, a } = setup();
+    const h = new History(d);
+    const seen: number[] = [];
+    h.subscribe((doc) => seen.push(Object.keys(doc.assets).length));
+
+    h.execute({ type: "updateNode", id: a.id, patch: { width: 42 } });
+    h.execute({ type: "updateNode", id: a.id, patch: { width: 99 } });
+    h.undo();
+    expect(h.canRedo()).toBe(true);
+
+    h.applySilent({ type: "addAsset", asset });
+    expect(h.doc.assets[asset.id]).toEqual(asset);
+    expect(seen.at(-1)).toBe(1);
+    expect(h.canRedo()).toBe(true);
+
+    // Undo undoes the real user edit (width: 42), not the silent addAsset.
+    h.undo();
+    expect((findNode(h.doc, a.id)!.node as { width: number }).width).toBe(a.width);
+    expect(h.doc.assets[asset.id]).toEqual(asset);
+    expect(h.canUndo()).toBe(false);
+  });
 });

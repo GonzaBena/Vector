@@ -30,6 +30,16 @@ export class History {
     return this.commit(doc);
   }
 
+  /**
+   * Applies `cmd` without recording an undo entry or clearing redo. Intended for internal
+   * housekeeping (such as embedding font assets on save/export) whose additions do not conflict
+   * with earlier undo entries. On failure throws and changes nothing.
+   */
+  applySilent(cmd: Command): VectorDocument {
+    const { doc } = applyCommand(this.current, cmd);
+    return this.commit(doc);
+  }
+
   undo(): VectorDocument | null {
     return this.step(this.undoStack, this.redoStack);
   }
