@@ -732,3 +732,81 @@ describe("nodes tool: a selected group shows what it holds", () => {
     expect(o.corners).toBeUndefined();
   });
 });
+
+describe("nodes tool: moving whole objects", () => {
+  const tx = (doc: Parameters<typeof findNode>[0], id: string) => {
+    const t = (findNode(doc, id)!.node as { transform: { x: number; y: number } }).transform;
+    return { x: t.x, y: t.y };
+  };
+
+  it("dragging the body of an unselected rect selects it and moves it in one exec labelled Mover; it stays a rect", async () => {
+    const { fake, selection, rect, drag } = setup();
+    drag({ x: 105, y: 105 }, { x: 115, y: 108 });
+    await tick();
+    expect(selection.ids).toEqual([rect.id]);
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.execs[0]!.label).toBe("Mover");
+    expect(tx(fake.doc, rect.id)).toEqual({ x: 110, y: 103 });
+    expect(findNode(fake.doc, rect.id)!.node.type).toBe("rect");
+  });
+
+  it("dragging a selected object moves every selected object", async () => {
+    const { fake, selection, rect, path, drag } = setup();
+    selection.set([rect.id, path.id]);
+    const before = tx(fake.doc, path.id);
+    drag({ x: 105, y: 105 }, { x: 110, y: 105 });
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(tx(fake.doc, rect.id)).toEqual({ x: 105, y: 100 });
+    expect(tx(fake.doc, path.id)).toEqual({ x: before.x + 5, y: before.y });
+  });
+
+  it("dragging a segment of a selected path moves the path; a click on it still adds a node", async () => {
+    const { fake, selection, path, drag, click, subpath } = setup();
+    selection.set([path.id]);
+    const before = tx(fake.doc, path.id);
+    drag({ x: 5, y: 0 }, { x: 5, y: 10 });
+    await tick();
+    expect(fake.execs.map((x) => x.label)).toEqual(["Mover"]);
+    expect(tx(fake.doc, path.id)).toEqual({ x: before.x, y: before.y + 10 });
+    expect(subpath().points).toHaveLength(3);
+    click({ x: before.x + 15, y: before.y + 10 });
+    await tick();
+    expect(fake.execs.map((x) => x.label)).toEqual(["Mover", "Agregar nodo"]);
+  });
+
+  it("inside a selected group only the dragged object moves, and the group stays selected", async () => {
+    const { fake, selection, rect, path, drag } = setup();
+    const { createGroup } = await import("@vector/core");
+    const g = createGroup([path, rect]);
+    fake.doc.layers[0]!.children = [g];
+    fake.setDocument(fake.doc);
+    selection.set([g.id]);
+    const pathBefore = tx(fake.doc, path.id);
+    drag({ x: 105, y: 105 }, { x: 105, y: 115 });
+    await tick();
+    expect(tx(fake.doc, rect.id)).toEqual({ x: 100, y: 110 });
+    expect(tx(fake.doc, path.id)).toEqual(pathBefore);
+    expect(selection.ids).toEqual([g.id]);
+  });
+
+  it("the move previews while dragging and Esc cancels it without an exec", () => {
+    const { fake, tool, ctx, at, key } = setup();
+    tool.onPointerDown(at({ x: 105, y: 105 }), ctx);
+    tool.onPointerMove(at({ x: 120, y: 105 }), ctx);
+    expect(fake.previews.at(-1)?.length ?? 0).toBeGreaterThan(0);
+    key("Escape");
+    expect(fake.previews.at(-1)).toBeNull();
+    tool.onPointerUp(at({ x: 120, y: 105 }), ctx);
+    expect(fake.execs).toHaveLength(0);
+  });
+
+  it("a click on a selected object's body without dragging sends nothing and keeps it selected", async () => {
+    const { fake, selection, rect, click } = setup();
+    selection.set([rect.id]);
+    click({ x: 105, y: 105 });
+    await tick();
+    expect(fake.execs).toHaveLength(0);
+    expect(selection.ids).toEqual([rect.id]);
+  });
+});

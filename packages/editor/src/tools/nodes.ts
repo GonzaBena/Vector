@@ -29,7 +29,7 @@ import {
 import { execEdit } from "../edit/run-edit";
 import type { Snapper } from "../edit/snapper";
 import { nodeKey, nodesOverlay } from "./nodes-overlay";
-import { HIT_PX } from "./select";
+import { HIT_PX, moveDrag } from "./select";
 import type { Tool, ToolContext, ToolPointer } from "./types";
 
 /** A drag shorter than this (screen px, both axes) is a click. */
@@ -42,10 +42,11 @@ type Sel = { id: string; ref: NodeRef };
 type Grab =
   | { kind: "nodes"; pivot: Point }
   | { kind: "handle"; id: string; ref: HandleRef; origin: Point }
-  | { kind: "segment"; id: string; subpath: number; segment: number; t: number }
+  | { kind: "segment"; id: string; subpath: number; segment: number; t: number; move: string[] }
   | { kind: "corner"; id: string; grabbed: Corner; corners: Corner[]; start: number; selected: boolean }
   | { kind: "marquee"; base: Sel[] }
-  | { kind: "object" };
+  /** A press on an object's body (or a segment, `move` there): a drag moves `ids` whole. */
+  | { kind: "object"; ids: string[] };
 /** What a press without a drag does. */
 type Click = { kind: "toggle" | "only"; node: Sel } | { kind: "type"; node: Sel } | { kind: "clear" } | null;
 
@@ -76,6 +77,14 @@ function reach(doc: VectorDocument, ids: readonly string[]): string[] {
     if (node) add(node);
   }
   return [...out];
+}
+
+/**
+ * What a drag from object `id` moves: every selected object when `id` is one of them, else (an
+ * object inside a selected group) only `id`.
+ */
+function movers(ctx: ToolContext, id: string): string[] {
+  return ctx.selection.ids.includes(id) ? [...ctx.selection.ids] : [id];
 }
 
 /** The deepest object under `p`, going into groups without entering them (locked ones are never picked). */
@@ -121,7 +130,7 @@ export function nodesTool(): Tool {
   };
 
   const cancel = (ctx: ToolContext) => {
-    const previewing = dragging && grab !== null && (grab.kind === "nodes" || grab.kind === "handle" || grab.kind === "corner");
+    const previewing = dragging && grab !== null && grab.kind !== "marquee";
     reset();
     if (previewing) ctx.store.setPreview(null);
     ctx.setOverlay(null);
@@ -200,7 +209,11 @@ export function nodesTool(): Tool {
   };
 
   /** The commands of the drag from `from` to `e`, and the snap guides to show. */
-  const edit = (doc: VectorDocument, from: Point, e: ToolPointer, g: Grab, snap: Snapper | null): { commands: Command[]; guides: Guide[] } => {
+  const edit = (doc: VectorDocument, from: Point, e: ToolPointer, g: Grab, snap: Snapper | null, ctx: ToolContext): { commands: Command[]; guides: Guide[] } => {
+    if (g.kind === "object" || g.kind === "segment") {
+      const move = g.kind === "object" ? g.ids : g.move;
+      return move.length === 0 ? { commands: [], guides: [] } : moveDrag(doc, move, from, e, ctx, snap);
+    }
     const delta = { x: e.page.x - from.x, y: e.page.y - from.y };
     if (g.kind === "nodes") {
       const want = { x: g.pivot.x + delta.x, y: g.pivot.y + delta.y };
@@ -353,8 +366,10 @@ export function nodesTool(): Tool {
         return;
       }
       if (found.segment) {
-        grab = { kind: "segment", ...found.segment, };
+        const move = movers(ctx, found.segment.id);
+        grab = { kind: "segment", ...found.segment, move };
         ids = [found.segment.id];
+        snapper = ctx.snapper(move);
         return;
       }
       const hit = deepest(doc, e.page, tol, ctx);
@@ -363,7 +378,16 @@ export function nodesTool(): Tool {
         else ctx.selection.set([hit]);
         const now = reach(doc, ctx.selection.ids);
         nodes = nodes.filter((n) => now.includes(n.id));
-        grab = { kind: "object" };
+        const move = !e.shift ? [hit] : ctx.selection.ids.includes(hit) ? [...ctx.selection.ids] : [];
+        grab = { kind: "object", ids: move };
+        snapper = ctx.snapper(move);
+        return;
+      }
+      if (hit !== null) {
+        // An object being edited (or inside a selected group): a drag moves it, a click leaves all as is.
+        const move = movers(ctx, hit);
+        grab = { kind: "object", ids: move };
+        snapper = ctx.snapper(move);
         return;
       }
       grab = { kind: "marquee", base: e.shift ? nodes : [] };
@@ -380,10 +404,9 @@ export function nodesTool(): Tool {
         ctx.setOverlay({ marquee: boxOf(start.page, e.page) });
         return;
       }
-      if (grab.kind !== "nodes" && grab.kind !== "handle" && grab.kind !== "corner") return;
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
-      const { commands, guides } = edit(doc, start.page, e, grab, snapper);
+      const { commands, guides } = edit(doc, start.page, e, grab, snapper, ctx);
       ctx.store.setPreview(commands);
       ctx.setOverlay(guides.length > 0 ? { guides } : null);
     },
@@ -452,12 +475,27 @@ export function nodesTool(): Tool {
         nodes = [...g.base, ...found.filter((n) => !g.base.some((b) => sameNode(b, n)))];
         return;
       }
-      if (g.kind !== "nodes" && g.kind !== "handle" && g.kind !== "corner") return;
+      if (g.kind === "object" || g.kind === "segment") {
+        const move = g.kind === "object" ? g.ids : g.move;
+        if (move.length === 0) return;
+        void execEdit(
+          ctx.store,
+          (now) => {
+            const lost = move.find((id) => findNode(now, id) === null || !isEditable(now, id));
+            const { commands } = lost === undefined ? moveDrag(now, move, from, e, ctx, snap) : { commands: [] };
+            if (commands.length === 0) ctx.store.setPreview(null);
+            if (lost !== undefined) report(ctx, now, lost);
+            return commands;
+          },
+          "Mover",
+        );
+        return;
+      }
       void execEdit(
         ctx.store,
         (now) => {
           const lost = gestureIds.find((id) => !editsNodes(now, id));
-          const { commands } = lost === undefined ? edit(now, from, e, g, snap) : { commands: [] };
+          const { commands } = lost === undefined ? edit(now, from, e, g, snap, ctx) : { commands: [] };
           if (commands.length === 0) ctx.store.setPreview(null);
           if (lost !== undefined) report(ctx, now, lost);
           return commands;

@@ -45,6 +45,39 @@ type Click = { kind: "toggle" | "only"; id: string } | { kind: "clear" } | null;
 
 const LABELS = { move: "Mover", resize: "Escalar", rotate: "Rotar" } as const;
 
+/**
+ * The commands of moving `ids` by a drag from `from` to `e` (Shift keeps the main axis) and the snap
+ * guides to show; the selection's frame snaps when `snapper` is given. Also used by the Nodes tool.
+ */
+export function moveDrag(
+  doc: VectorDocument,
+  ids: string[],
+  from: Point,
+  e: ToolPointer,
+  ctx: Pick<ToolContext, "measureText">,
+  snapper: Snapper | null,
+): { commands: Command[]; guides: Guide[] } {
+  let dx = e.page.x - from.x;
+  let dy = e.page.y - from.y;
+  let lockX = false;
+  let lockY = false;
+  if (e.shift) {
+    if (Math.abs(dx) >= Math.abs(dy)) (dy = 0), (lockY = true);
+    else (dx = 0), (lockX = true);
+  }
+  let guides: Guide[] = [];
+  const sel = snapper && selectionBox(doc, ids, ctx.measureText);
+  if (snapper && sel) {
+    const s = snapper.box(movedBounds(sel, dx, dy), e);
+    // Shift keeps its axis: the other one is not pulled.
+    if (!lockX) dx += s.dx;
+    if (!lockY) dy += s.dy;
+    guides = s.guides.filter((gd) => (gd.axis === "x" ? !lockX : !lockY));
+  }
+  const commands = dx === 0 && dy === 0 ? [] : moveCommands(doc, ids, dx, dy);
+  return { commands, guides };
+}
+
 /** The page-aligned bounds of a selection frame moved by (dx, dy). */
 function movedBounds(sel: { box: Box; matrix: Matrix }, dx: number, dy: number): Box {
   const { box, matrix } = sel;
@@ -167,27 +200,8 @@ export function selectTool(options: SelectOptions = {}): Tool {
     snapper: Snapper | null,
   ): { commands: Command[]; label: string | null; guides: Guide[] } => {
     switch (g.kind) {
-      case "move": {
-        let dx = e.page.x - from.x;
-        let dy = e.page.y - from.y;
-        let lockX = false;
-        let lockY = false;
-        if (e.shift) {
-          if (Math.abs(dx) >= Math.abs(dy)) (dy = 0), (lockY = true);
-          else (dx = 0), (lockX = true);
-        }
-        let guides: Guide[] = [];
-        const sel = snapper && selectionBox(doc, g.ids, ctx.measureText);
-        if (snapper && sel) {
-          const s = snapper.box(movedBounds(sel, dx, dy), e);
-          // Shift keeps its axis: the other one is not pulled.
-          if (!lockX) dx += s.dx;
-          if (!lockY) dy += s.dy;
-          guides = s.guides.filter((gd) => (gd.axis === "x" ? !lockX : !lockY));
-        }
-        const commands = dx === 0 && dy === 0 ? [] : moveCommands(doc, g.ids, dx, dy);
-        return { commands, label: null, guides };
-      }
+      case "move":
+        return { ...moveDrag(doc, g.ids, from, e, ctx, snapper), label: null };
       case "resize": {
         const opts = { keepRatio: e.shift, fromCenter: e.alt, measureText: ctx.measureText };
         // The dragged handle's own point snaps; the resize follows from the snapped point.
