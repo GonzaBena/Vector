@@ -6,6 +6,7 @@ import {
   type Color,
   type ColorMode,
   type Command,
+  type ImageNode,
   type RectNode,
   type SceneNode,
   type Stroke,
@@ -19,6 +20,7 @@ import type { Selection } from "../edit/selection";
 import { mmShort } from "../view/format";
 import { ColorField, common, type ColorUpdate } from "./ColorField";
 import { Field } from "./Field";
+import { ImageSection } from "./ImageSection";
 import { percent as percentField, size } from "./fields";
 
 type Props = { selection: Selection };
@@ -89,6 +91,10 @@ function SelectionProps({ doc, nodes, edit }: { doc: VectorDocument; nodes: Scen
   const stroked = nodes.filter((n) => STROKED.has(n.type));
   return (
     <div className="props">
+      {nodes.length === 1 && nodes[0]!.type === "image" && (
+        <ImageSection doc={doc} image={nodes[0] as ImageNode}
+          onFit={(fit) => void edit.apply("Ajuste de imagen", (n) => (n.type === "image" && n.fit !== fit ? { fit } : null))} />
+      )}
       {rects.length > 0 && <RadiusGroup rects={rects} edit={edit} />}
       {filled.length > 0 && (
         <div className="prop-group" role="group" aria-label="Relleno">

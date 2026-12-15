@@ -24,6 +24,8 @@ export type ToolPointer = {
   alt: boolean;
   ctrl: boolean;
   button: number;
+  /** Click count of the press (the DOM event's `detail`): 2 is the second click of a double click. */
+  detail?: number;
 };
 
 /** The laid-out box of a text node in its local space. */

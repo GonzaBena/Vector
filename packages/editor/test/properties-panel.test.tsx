@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { cmyk, createDocument, createRect, type SceneNode, type VectorDocument } from "@vector/core";
+import { cmyk, createDocument, createGroup, createImage, createRect, type SceneNode, type VectorDocument } from "@vector/core";
 import { App } from "../src/App";
 import type { DocStore } from "../src/doc/doc-store";
 import { DocStoreContext } from "../src/doc/store-context";
@@ -573,5 +573,52 @@ describe("shortcuts while a panel field has focus", () => {
     expect(sent()).toBe(before);
     expect(screen.getByRole("button", { name: "Seleccionar (V)" }).getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector(".contextbar .what")?.textContent).toBe("Rectángulo");
+  });
+});
+
+describe("image section", () => {
+  function withAsset(nodes: SceneNode[]): VectorDocument {
+    const doc = docWith(nodes);
+    doc.assets["img1"] = { id: "img1", kind: "image", mime: "image/png", path: "assets/foto.png", name: "foto.png", width: 640, height: 480 };
+    return doc;
+  }
+
+  it("shows the file name and the pixel size; a loose image has no fit option", () => {
+    const img = createImage("img1");
+    setup(withAsset([img]), [img.id]);
+    const s = group("Imagen");
+    expect(s.textContent).toContain("foto.png");
+    expect(s.textContent).toContain("640 × 480 px");
+    expect(within(s).queryByRole("button", { name: "Encajar" })).toBeNull();
+  });
+
+  it("inside a clip group, choosing Encajar sends updateNode {fit: fit} as Ajuste de imagen", async () => {
+    const mask = createRect({ name: "marco" });
+    const img = createImage("img1");
+    const clip = createGroup([mask, img], { clip: true });
+    const { store } = setup(withAsset([clip]), [img.id]);
+    const s = group("Ajuste en la máscara");
+    expect(within(s).getByRole("button", { name: "Cubrir" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(s).getByRole("button", { name: "Encajar" }));
+    await settle();
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.label).toBe("Ajuste de imagen");
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: img.id, patch: { fit: "fit" } }]);
+  });
+
+  it("the mask itself, even an image, has no fit option", () => {
+    const img = createImage("img1");
+    const clip = createGroup([img, createRect()], { clip: true });
+    setup(withAsset([clip]), [img.id]);
+    expect(screen.queryByRole("group", { name: "Ajuste en la máscara" })).toBeNull();
+  });
+
+  it("the context bar names the scope group before the selection", () => {
+    const a = createRect({ name: "a" });
+    const g = createGroup([a], { name: "caja" });
+    const { selection } = setup(docWith([g]), [a.id]);
+    act(() => selection.enter(g.id));
+    act(() => selection.set([a.id]));
+    expect(document.querySelector(".contextbar")!.textContent).toContain("Grupo «caja» ›");
   });
 });

@@ -282,7 +282,7 @@ export function drawRulers(
 }
 
 /** What drawOverlay paints: the tool's overlay plus the selection's frame, if something is selected. */
-export type OverlayScene = Overlay & { selection?: Frame };
+export type OverlayScene = Overlay & { selection?: Frame; /** The group being edited from inside. */ scope?: Frame };
 
 const LABEL_FONT = "11px Inter, sans-serif";
 const LABEL_H = 18;
@@ -312,8 +312,22 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
     ctx.strokeRect(x, y, m.width * k, m.height * k);
     ctx.restore();
   }
+  if (overlay.scope) drawScope(ctx, frameGeometry(overlay.scope, viewport));
   if (overlay.guides && overlay.guides.length > 0) drawGuides(ctx, overlay.guides, viewport);
   if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label);
+}
+
+/** The group being edited: a dashed frame. */
+function drawScope(ctx: CanvasRenderingContext2D, g: FrameGeometry): void {
+  ctx.save();
+  ctx.strokeStyle = ACCENT;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  g.corners.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
 }
 
 /** The snap guides: lines from edge to edge of the view. */

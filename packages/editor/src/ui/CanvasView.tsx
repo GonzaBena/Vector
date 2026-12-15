@@ -154,7 +154,8 @@ function mountSurface(m: Mount): () => void {
         if (view.getSnapshot().grid) drawGrid(g, vp, doc.page);
         const ids = m.selection.ids;
         const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
-        drawOverlay(g, frame ? { ...overlay, selection: frame } : (overlay ?? {}), vp, dpr);
+        const scoped = m.selection.scope !== null ? selectionBox(doc, [m.selection.scope], measureText) : null;
+        drawOverlay(g, { ...overlay, ...(frame ? { selection: frame } : {}), ...(scoped ? { scope: scoped } : {}) }, vp, dpr);
         // While fonts/images are arriving a failure is expected; say it only once they are in.
         const next = err && !cache.loading ? err.message : null;
         if (next !== problem) m.setProblem((problem = next));
@@ -287,13 +288,23 @@ function mountSurface(m: Mount): () => void {
     () => cancelAnimationFrame(hoverFrame),
   );
 
+  /** Click count of the latest press: pointerdown's own `detail` is 0, so presses close in time and place are counted here. */
+  const clicks = { count: 1, at: 0, x: 0, y: 0 };
+  const countPress = (e: PointerEvent) => {
+    const close = e.timeStamp - clicks.at < 400 && Math.hypot(e.clientX - clicks.x, e.clientY - clicks.y) < 5;
+    clicks.count = close ? clicks.count + 1 : 1;
+    clicks.at = e.timeStamp;
+    clicks.x = e.clientX;
+    clicks.y = e.clientY;
+  };
+
   /** The event as the tools see it; it also moves the hover point. */
   const pointer = (e: PointerEvent): ToolPointer => {
     const r = scene.getBoundingClientRect();
     const screen = { x: e.clientX - r.left, y: e.clientY - r.top };
     hover.screen = screen;
     hover.alt = e.altKey;
-    return { screen, page: vp.toPage(screen), shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, button: e.button };
+    return { screen, page: vp.toPage(screen), shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, button: e.button, detail: clicks.count };
   };
 
   const onDown = (e: PointerEvent) => {
@@ -303,6 +314,7 @@ function mountSurface(m: Mount): () => void {
     e.preventDefault();
     if (typeof scene.setPointerCapture === "function") scene.setPointerCapture(e.pointerId);
     gesture = tool;
+    countPress(e);
     tool.onPointerDown(pointer(e), ctx);
     updateCursor();
   };

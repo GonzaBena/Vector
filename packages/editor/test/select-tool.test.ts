@@ -6,6 +6,7 @@ import {
   nodeWorldMatrix,
   selectionBox,
   createDocument,
+  createLine,
   createRect,
   findNode,
   type Command,
@@ -635,5 +636,132 @@ describe("select tool: cursors", () => {
     tool.onPointerUp(env.at({ x: 60, y: 60 }), env.ctx);
     await tick();
     expect(tool.cursorAt!(far, env.ctx)).toBe("default");
+  });
+});
+
+describe("select tool: entering groups", () => {
+  /** A group (at the page origin) with rects p (0,0) and q (20,0), plus a loose rect r far away at (60,0). */
+  function groupSetup() {
+    const s = setup();
+    const p = createRect({ name: "p" });
+    const q = createRect({ name: "q", transform: { x: 20, y: 0, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const r = createRect({ name: "r", transform: { x: 60, y: 0, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const g = createGroup([p, q], { name: "caja" });
+    s.fake.doc.layers[0]!.children = [g, r];
+    s.fake.setDocument(s.fake.doc);
+    return { ...s, p, q, r, g };
+  }
+  const esc = () => new KeyboardEvent("keydown", { key: "Escape" });
+
+  it("a double click on a group enters it and selects the child under the pointer", () => {
+    const { ctx, at, selection, g, p } = groupSetup();
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 5, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 5, y: 5 }), ctx);
+    expect(selection.ids).toEqual([g.id]);
+    tool.onPointerDown(at({ x: 5, y: 5 }, { detail: 2 }), ctx);
+    tool.onPointerUp(at({ x: 5, y: 5 }, { detail: 2 }), ctx);
+    expect(selection.scope).toBe(g.id);
+    expect(selection.ids).toEqual([p.id]);
+  });
+
+  it("inside the scope a click selects the other child, not the group", () => {
+    const { ctx, at, selection, g, q } = groupSetup();
+    const tool = selectTool();
+    selection.enter(g.id);
+    tool.onPointerDown(at({ x: 25, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 25, y: 5 }), ctx);
+    expect(selection.ids).toEqual([q.id]);
+    expect(selection.scope).toBe(g.id);
+  });
+
+  it("a marquee inside the scope selects only the group's children it encloses", () => {
+    const { ctx, at, selection, fake } = groupSetup();
+    const small = createRect({ name: "small", width: 4, height: 4, transform: { x: 30, y: 3, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const g2 = createGroup([createRect({ name: "big" }), small]);
+    fake.doc.layers[0]!.children = [g2];
+    fake.setDocument(fake.doc);
+    const tool = selectTool();
+    selection.enter(g2.id);
+    tool.onPointerDown(at({ x: 20, y: 1 }), ctx);
+    tool.onPointerMove(at({ x: 36, y: 8 }), ctx);
+    tool.onPointerUp(at({ x: 36, y: 8 }), ctx);
+    expect(selection.scope).toBe(g2.id);
+    expect(selection.ids).toEqual([small.id]);
+  });
+
+  it("a click outside the group's bounds leaves the scope and selects normally", () => {
+    const { ctx, at, selection, g, r } = groupSetup();
+    const tool = selectTool();
+    selection.enter(g.id);
+    tool.onPointerDown(at({ x: 65, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 65, y: 5 }), ctx);
+    expect(selection.scope).toBeNull();
+    expect(selection.ids).toEqual([r.id]);
+  });
+
+  it("moving a child inside the scope sends one Mover", async () => {
+    const { ctx, at, selection, g, p, fake, rect } = groupSetup();
+    const tool = selectTool();
+    selection.enter(g.id);
+    tool.onPointerDown(at({ x: 5, y: 5 }), ctx);
+    tool.onPointerMove(at({ x: 8, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 8, y: 5 }), ctx);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Mover"]);
+    expect(rect(p.id).transform.x).toBeCloseTo(3);
+  });
+
+  it("Esc twice: the first clears the selection, the second leaves the scope and selects the group", () => {
+    const { ctx, at, selection, g } = groupSetup();
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 5, y: 5 }, { detail: 2 }), ctx);
+    tool.onPointerUp(at({ x: 5, y: 5 }, { detail: 2 }), ctx);
+    // The first click of a double click selected the group; with the scope entered, a child is selected.
+    expect(selection.ids).toHaveLength(1);
+    expect(tool.onKey!(esc(), ctx)).toBe(true);
+    expect(selection.ids).toEqual([]);
+    expect(selection.scope).toBe(g.id);
+    expect(tool.onKey!(esc(), ctx)).toBe(true);
+    expect(selection.scope).toBeNull();
+    expect(selection.ids).toEqual([g.id]);
+  });
+
+  it("a double click on a rect (or empty space) does not enter anything", () => {
+    const { ctx, at, selection, r } = groupSetup();
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 65, y: 5 }, { detail: 2 }), ctx);
+    tool.onPointerUp(at({ x: 65, y: 5 }, { detail: 2 }), ctx);
+    expect(selection.scope).toBeNull();
+    expect(selection.ids).toEqual([r.id]);
+  });
+
+  it("a double click on a path, line or text asks the (empty) onDoubleClickNode hook and leaves the node selected", () => {
+    const s = setup();
+    const line = createLine({ points: [{ x: 0, y: 0 }, { x: 20, y: 0 }] });
+    s.fake.doc.layers[0]!.children = [line];
+    s.fake.setDocument(s.fake.doc);
+    const seen: string[] = [];
+    const tool = selectTool({ onDoubleClickNode: (n) => (seen.push(n.type), false) });
+    tool.onPointerDown(s.at({ x: 10, y: 0 }, { detail: 2 }), s.ctx);
+    tool.onPointerUp(s.at({ x: 10, y: 0 }, { detail: 2 }), s.ctx);
+    expect(seen).toEqual(["line"]);
+    expect(s.selection.ids).toEqual([line.id]);
+  });
+
+  it("Selection.prune leaves the scope when its group is gone", () => {
+    const { fake, selection, g } = groupSetup();
+    selection.enter(g.id);
+    fake.setDocument({ ...fake.doc, layers: [{ ...fake.doc.layers[0]!, children: [] }] });
+    selection.prune(fake.doc);
+    expect(selection.scope).toBeNull();
+  });
+
+  it("drawOverlay draws the scope's frame dashed in #4c8dff", () => {
+    const { viewport } = groupSetup();
+    const ctx = recordingContext();
+    drawOverlay(ctx, { scope: { box: { x: 0, y: 0, width: 30, height: 10 }, matrix: [1, 0, 0, 1, 0, 0] } }, viewport);
+    expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === "#4c8dff")).toBe(true);
+    expect(ctx.calls.some((c) => c.name === "setLineDash" && (c.args[0] as number[]).length > 0)).toBe(true);
   });
 });

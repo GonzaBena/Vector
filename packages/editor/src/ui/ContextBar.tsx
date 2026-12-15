@@ -88,6 +88,8 @@ export function ContextBar({ selection, measure }: Props) {
   const { snap } = useViewSnapshot();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
+  const scope = useSyncExternalStore(selection.onChange, () => selection.scope);
+  const scopeNode = doc !== null && scope !== null ? findNode(doc, scope)?.node : undefined;
   const sel = doc !== null && ids.length > 0 ? selectionBox(doc, [...ids], measure.current) : null;
   const only = doc !== null && ids.length === 1 ? findNode(doc, ids[0]!)?.node : undefined;
 
@@ -109,6 +111,7 @@ export function ContextBar({ selection, measure }: Props) {
 
   return (
     <div className="contextbar">
+      {scopeNode && <span className="scope">{scopeNode.name ? `Grupo «${scopeNode.name}» ›` : "Grupo ›"}</span>}
       {sel && <span className="what">{only ? what(only) : `${ids.length} objetos`}</span>}
       {sel &&
         GEOMETRY.map((g) => (

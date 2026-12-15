@@ -5,6 +5,7 @@ import {
   hitTest,
   isEditable,
   moveCommands,
+  nodeBounds,
   nodesInBox,
   resizeCommands,
   rotateCommands,
@@ -15,6 +16,7 @@ import {
   type Handle,
   type Matrix,
   type Point,
+  type SceneNode,
   type VectorDocument,
 } from "@vector/core";
 import { landedGuides, type Snapper } from "../edit/snapper";
@@ -72,6 +74,14 @@ const boxOf = (a: Point, b: Point): Box => ({
 });
 
 /**
+ * What a double click on a path, a line or a text does (Task 7 sends paths and lines to the Nodes
+ * tool, Task 9 edits texts). True when it took the click. For now it takes nothing.
+ */
+export const onDoubleClickNode = (_node: SceneNode): boolean => false;
+
+export type SelectOptions = { onDoubleClickNode?: (node: SceneNode) => boolean };
+
+/**
  * Seleccionar (V). A click selects the object under the pointer (Shift adds or removes it; on
  * empty space it deselects); a drag from empty space selects what the box encloses (Shift adds).
  * Dragging an object moves the selection (Shift: along the axis of the larger displacement); the
@@ -82,8 +92,12 @@ const boxOf = (a: Point, b: Point): Box => ({
  * Cursors: over a handle the resize arrow along its direction on screen, over the circle the
  * rotate arrow, inside the selection `move`, elsewhere `default` (an unselected object too: no
  * hit-test on hover). A drag keeps the cursor it started with until it ends.
+ *
+ * A double click on a group enters it (`selection.scope`): clicks and the marquee then pick its
+ * children, a click outside its bounds leaves it, and Esc clears the selection and then leaves.
  */
-export function selectTool(): Tool {
+export function selectTool(options: SelectOptions = {}): Tool {
+  const doubleClickNode = options.onDoubleClickNode ?? onDoubleClickNode;
   let start: ToolPointer | null = null;
   let grab: Grab | null = null;
   let click: Click = null;
@@ -224,7 +238,7 @@ export function selectTool(): Tool {
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
       start = e;
-      const selected = ctx.selection.ids;
+      let selected = ctx.selection.ids;
       const measureText = ctx.measureText;
 
       const sel = selected.length > 0 ? selectionBox(doc, [...selected], measureText) : null;
@@ -246,7 +260,33 @@ export function selectTool(): Tool {
         return;
       }
 
-      const hit = hitTest(doc, e.page, HIT_PX / ctx.viewport.pxPerMm(), measureText);
+      const tol = HIT_PX / ctx.viewport.pxPerMm();
+      const scope = ctx.selection.scope;
+      let hit = hitTest(doc, e.page, tol, measureText, scope === null ? {} : { scope });
+      if (scope !== null && hit === null) {
+        const b = nodeBounds(doc, scope, measureText);
+        const inside = b !== null && e.page.x >= b.x && e.page.x <= b.x + b.width && e.page.y >= b.y && e.page.y <= b.y + b.height;
+        if (!inside) {
+          // Outside the group: leave it and act as usual.
+          ctx.selection.exit();
+          selected = ctx.selection.ids;
+          hit = hitTest(doc, e.page, tol, measureText);
+        }
+      }
+      if ((e.detail ?? 1) >= 2 && !e.shift && hit !== null) {
+        const node = findNode(doc, hit)?.node;
+        if (node?.type === "group") {
+          ctx.selection.enter(hit);
+          const child = hitTest(doc, e.page, tol, measureText, { scope: hit });
+          ctx.selection.set(child === null ? [] : [child]);
+          reset();
+          return;
+        }
+        if ((node?.type === "path" || node?.type === "line" || node?.type === "text") && doubleClickNode(node)) {
+          reset();
+          return;
+        }
+      }
       if (hit === null) {
         grab = { kind: "marquee", base: e.shift ? selected : [] };
         click = e.shift ? null : { kind: "clear" };
@@ -306,7 +346,8 @@ export function selectTool(): Tool {
       ctx.setOverlay(null);
       if (g.kind === "marquee") {
         if (doc === null) return;
-        const inside = nodesInBox(doc, boxOf(from, e.page), ctx.measureText);
+        const scope = ctx.selection.scope;
+        const inside = nodesInBox(doc, boxOf(from, e.page), ctx.measureText, scope === null ? {} : { scope });
         ctx.selection.set([...g.base, ...inside]);
         return;
       }
@@ -330,7 +371,14 @@ export function selectTool(): Tool {
     },
 
     onKey(e, ctx) {
-      if (e.key !== "Escape" || start === null) return false;
+      if (e.key !== "Escape") return false;
+      if (start === null) {
+        // Inside a group: the first Esc clears the selection, the next leaves the group.
+        if (ctx.selection.scope === null) return false;
+        if (ctx.selection.ids.length > 0) ctx.selection.clear();
+        else ctx.selection.exit();
+        return true;
+      }
       cancel(ctx);
       return true;
     },

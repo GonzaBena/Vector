@@ -8,6 +8,7 @@ import { findNode, isEditable, type VectorDocument } from "@vector/core";
 export class Selection {
   private current: readonly string[] = [];
   private chosenLayer: string | null = null;
+  private entered: string | null = null;
   private readonly listeners = new Set<() => void>();
 
   get ids(): readonly string[] {
@@ -21,6 +22,28 @@ export class Selection {
     this.changed();
   }
 
+  /** The group being edited from inside (its children are what clicks pick), or null. */
+  get scope(): string | null {
+    return this.entered;
+  }
+
+  /** Goes inside `groupId`: its children become pickable and the selection starts empty. */
+  enter(groupId: string): void {
+    if (this.entered === groupId && this.current.length === 0) return;
+    this.entered = groupId;
+    this.current = [];
+    this.changed();
+  }
+
+  /** Leaves the scope; the group stays selected. */
+  exit(): void {
+    const group = this.entered;
+    if (group === null) return;
+    this.entered = null;
+    this.current = [group];
+    this.changed();
+  }
+
   /** Adds `id`, or removes it if it is selected. */
   toggle(id: string): void {
     this.set(this.current.includes(id) ? this.current.filter((x) => x !== id) : [...this.current, id]);
@@ -30,8 +53,17 @@ export class Selection {
     this.set([]);
   }
 
-  /** Drops the ids that no longer exist in `doc` or got locked there (hidden ones stay). */
+  /**
+   * Drops the ids that no longer exist in `doc` or got locked there (hidden ones stay); the scope
+   * is left (nothing selected) when its group is gone or can no longer be edited.
+   */
   prune(doc: VectorDocument): void {
+    if (this.entered !== null && (findNode(doc, this.entered)?.node.type !== "group" || !isEditable(doc, this.entered))) {
+      this.entered = null;
+      this.current = [];
+      this.changed();
+      return;
+    }
     this.set(this.current.filter((id) => isEditable(doc, id)));
   }
 

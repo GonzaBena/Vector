@@ -49,6 +49,8 @@ describe("Objeto menu", () => {
     expect(registry.list("objeto").map((a) => [a.label, a.shortcut])).toEqual([
       ["Agrupar", "Ctrl+G"],
       ["Desagrupar", "Ctrl+Shift+G"],
+      ["Crear máscara de recorte", "Ctrl+7"],
+      ["Soltar máscara", "Ctrl+Alt+7"],
       ["Traer adelante", "Ctrl+]"],
       ["Enviar atrás", "Ctrl+["],
       ["Al frente", "Ctrl+Shift+]"],
@@ -305,3 +307,53 @@ describe("Objeto menu", () => {
   });
 });
 
+
+describe("clipping masks", () => {
+  it("Crear máscara de recorte: one exec labelled Máscara de recorte, the new clip group selected", async () => {
+    const { fake, selection, a, b, run } = setup();
+    selection.set([a.id, b.id]);
+    await run("object.clip");
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.execs[0]!.label).toBe("Máscara de recorte");
+    const group = fake.doc.layers[0]!.children.find((n) => n.type === "group") as GroupNode;
+    expect(group.clip).toBe(true);
+    expect(group.children[0]!.id).toBe(b.id);
+    expect(selection.ids).toEqual([group.id]);
+  });
+
+  it("is disabled with one object, or objects of two layers", () => {
+    const { selection, a, d, action, state } = setup();
+    selection.set([a.id]);
+    expect(action("object.clip").enabled(state())).toBe(false);
+    selection.set([a.id, d.id]);
+    expect(action("object.clip").enabled(state())).toBe(false);
+  });
+
+  it("Soltar máscara: enabled only for a selected clip group; one exec, children selected", async () => {
+    const { fake, selection, a, b, c, action, state, run } = setup();
+    selection.set([a.id, b.id]);
+    await run("object.clip");
+    expect(action("object.releaseClip").enabled(state())).toBe(true);
+    await run("object.releaseClip");
+    expect(fake.execs.map((e) => e.label)).toEqual(["Máscara de recorte", "Soltar máscara"]);
+    expect(fake.doc.layers[0]!.children.map((n) => n.id).sort()).toEqual([a.id, b.id, c.id].sort());
+    expect(selection.ids.slice().sort()).toEqual([a.id, b.id].sort());
+    expect(action("object.releaseClip").enabled(state())).toBe(false);
+  });
+
+  it("Soltar máscara is disabled for a plain group", async () => {
+    const { selection, a, b, action, state, run } = setup();
+    selection.set([a.id, b.id]);
+    await run("object.group");
+    expect(action("object.releaseClip").enabled(state())).toBe(false);
+  });
+
+  it("Ctrl+7 and Ctrl+Alt+7 find the actions by key and by code", () => {
+    const { registry } = setup();
+    const id = (init: KeyboardEventInit) => registry.byShortcut(new KeyboardEvent("keydown", init))?.id;
+    expect(id({ key: "7", ctrlKey: true })).toBe("object.clip");
+    expect(id({ key: "7", code: "Digit7", ctrlKey: true, altKey: true })).toBe("object.releaseClip");
+    expect(id({ key: "‡", code: "Digit7", ctrlKey: true, altKey: true })).toBe("object.releaseClip");
+    expect(id({ key: "&", code: "Digit7", ctrlKey: true })).toBe("object.clip");
+  });
+});

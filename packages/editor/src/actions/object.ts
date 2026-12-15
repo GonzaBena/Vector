@@ -1,10 +1,12 @@
 import {
   applyCommand,
   canUngroup,
+  clipCommands,
   findNode,
   groupCommands,
   isEditable,
   orderCommands,
+  releaseClipCommands,
   ungroupCommands,
   type Command,
   type GroupNode,
@@ -41,6 +43,9 @@ function ungroupable(doc: VectorDocument, ids: string[]): GroupNode[] {
   }
   return out;
 }
+
+/** The selected clipping groups that can be released with every child kept in place. */
+const releasable = (doc: VectorDocument, ids: string[]): GroupNode[] => ungroupable(doc, ids).filter((g) => g.clip);
 
 const CANNOT_UNGROUP = "No se puede desagrupar: el grupo está estirado y su contenido rotado. Enderezá el grupo primero.";
 
@@ -122,6 +127,68 @@ export function registerObjectActions(r: ActionRegistry): void {
           "Desagrupar",
         ).then((done) => {
           // A freed child that is locked never enters the selection (a hidden one does).
+          const doc = store.getSnapshot().document;
+          if (done && doc !== null) selection.set(live(doc, next));
+        });
+      },
+    },
+    {
+      id: "object.clip",
+      label: "Crear máscara de recorte",
+      menu: "objeto",
+      shortcut: "Ctrl+7",
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && canGroup(x.doc, x.ids);
+      },
+      run: ({ store, selection }) => {
+        let group: string | null = null;
+        return execEdit(
+          store,
+          (doc) => {
+            const ids = live(doc, selection.ids);
+            if (!canGroup(doc, ids)) return [];
+            const made = clipCommands(doc, ids);
+            group = made.groupId;
+            return [made.command];
+          },
+          "Máscara de recorte",
+        ).then((done) => {
+          if (done && group !== null) selection.set([group]);
+        });
+      },
+    },
+    {
+      id: "object.releaseClip",
+      label: "Soltar máscara",
+      menu: "objeto",
+      shortcut: "Ctrl+Alt+7",
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && releasable(x.doc, x.ids).length > 0;
+      },
+      run: ({ store, selection }) => {
+        let next: string[] = [];
+        return execEdit(
+          store,
+          (doc) => {
+            const ids = live(doc, selection.ids);
+            // Each release shifts its siblings: build each against the document the previous left.
+            const commands: Command[] = [];
+            const freed = new Map<string, string[]>();
+            let d = doc;
+            for (const g of releasable(doc, ids)) {
+              if (!canUngroup(d, g.id)) continue;
+              const c = releaseClipCommands(d, g.id);
+              d = applyCommand(d, c).doc;
+              commands.push(c);
+              freed.set(g.id, g.children.map((n) => n.id));
+            }
+            next = ids.flatMap((id) => freed.get(id) ?? [id]);
+            return commands;
+          },
+          "Soltar máscara",
+        ).then((done) => {
           const doc = store.getSnapshot().document;
           if (done && doc !== null) selection.set(live(doc, next));
         });

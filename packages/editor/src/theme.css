@@ -1350,3 +1350,8 @@ dialog.dlg.color-dlg {
 .cp-fields.rgb > .affix:first-child {
   grid-column: 1 / -1;
 }
+
+.contextbar .scope {
+  color: var(--accent, #4c8dff);
+  white-space: nowrap;
+}
