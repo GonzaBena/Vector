@@ -1374,3 +1374,53 @@ dialog.dlg.color-dlg {
   line-height: 1;
   font-size: 12px;
 }
+
+.font-picker {
+  position: relative;
+}
+.font-current {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+.font-pop {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  margin-top: 2px;
+  padding: 6px;
+  display: grid;
+  gap: 4px;
+  background: var(--panel, #1e1e1e);
+  border: 1px solid var(--border, #444);
+  border-radius: 4px;
+}
+.font-pop ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.font-pop li {
+  padding: 3px 6px;
+  cursor: pointer;
+}
+.font-pop li:hover,
+.font-pop li[aria-selected="true"] {
+  background: rgba(127, 127, 127, 0.25);
+}
+.font-pop li.embedded {
+  font-weight: 600;
+}
+.font-missing {
+  color: #e5484d;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+textarea.vin {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}

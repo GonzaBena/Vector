@@ -28,6 +28,7 @@ import {
   measureFrame,
   type CanvasToolId,
   type Hover,
+  type FontSupport,
   type MeasureText,
   type Overlay,
   type Tool,
@@ -44,16 +45,16 @@ import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
  * `measure`: where the canvas publishes its text measurer (it has the document's fonts).
  * `empty`: what the area shows without a document (App passes Nuevo, Abrir and the recent list).
  */
-type Props = { selection: Selection; measure?: { current: MeasureText }; empty?: ReactNode };
+type Props = { selection: Selection; measure?: { current: MeasureText }; fonts?: { current: FontSupport | undefined }; empty?: ReactNode };
 
 /** The canvas area's content: the document with its rulers, or the empty state. */
-export function CanvasView({ selection, measure, empty }: Props) {
+export function CanvasView({ selection, measure, fonts, empty }: Props) {
   const { path, document } = useDocSnapshot();
   if (path === null || document === null) {
     return <div className="canvas-empty">{empty ?? "Abrí o creá un documento desde Archivo"}</div>;
   }
   // A new document gets a new surface: fresh assets, fitted page.
-  return <Surface key={path} path={path} selection={selection} measure={measure} />;
+  return <Surface key={path} path={path} selection={selection} measure={measure} fonts={fonts} />;
 }
 
 /** Sets a canvas' backing store to `w`×`h` CSS px at `dpr` (only when it changed: it clears it). */
@@ -70,7 +71,7 @@ function wheelPx(e: WheelEvent, page: number): [number, number] {
   return [e.deltaX * k, e.deltaY * k];
 }
 
-function Surface({ path, selection, measure }: { path: string; selection: Selection; measure: Props["measure"] }) {
+function Surface({ path, selection, measure, fonts }: { path: string; selection: Selection; measure: Props["measure"]; fonts: Props["fonts"] }) {
   const store = useDocStore();
   const view = useView();
   const { rulers, tool, grid } = useViewSnapshot();
@@ -86,8 +87,8 @@ function Surface({ path, selection, measure }: { path: string; selection: Select
   useEffect(() => {
     const host = hostRef.current!;
     const scene = sceneRef.current!;
-    return mountSurface({ path, store, view, selection, measure, editing, host, scene, topRef, leftRef, invalidateRef, setProblem });
-  }, [path, store, view, selection, measure, editing]);
+    return mountSurface({ path, store, view, selection, measure, fonts, editing, host, scene, topRef, leftRef, invalidateRef, setProblem });
+  }, [path, store, view, selection, measure, fonts, editing]);
 
   // Hiding or showing the rulers moves the canvas by their size: keep the page where it was.
   const shownRulers = useRef(rulers);
@@ -134,6 +135,7 @@ type Mount = {
   view: ViewState;
   selection: Selection;
   measure: Props["measure"];
+  fonts: Props["fonts"];
   editing: TextEditing;
   host: HTMLDivElement;
   scene: HTMLCanvasElement;
@@ -302,6 +304,9 @@ function mountSurface(m: Mount): () => void {
   }
   if (m.measure) m.measure.current = measureText;
   let families: Promise<Awaited<ReturnType<typeof listFonts>>> | null = null;
+  const listFamilies = () => (families ??= listFonts().catch((e: unknown) => ((families = null), Promise.reject(e))));
+  const fontSupport: FontSupport = { ensureFont: (family, weight, style) => cache.ensureSystemFont(family, weight, style), listFonts: listFamilies };
+  if (m.fonts) m.fonts.current = fontSupport;
   const ctx: ToolContext = {
     store,
     viewport: vp,
@@ -313,8 +318,7 @@ function mountSurface(m: Mount): () => void {
     measureText,
     text: {
       fonts: cache.fonts,
-      ensureFont: (family, weight, style) => cache.ensureSystemFont(family, weight, style),
-      listFonts: () => (families ??= listFonts().catch((e: unknown) => ((families = null), Promise.reject(e)))),
+      ...fontSupport,
     },
     setTool: (id) => view.setTool(id),
     snapper: (exclude) => {
@@ -526,6 +530,7 @@ function mountSurface(m: Mount): () => void {
     if (frame) cancelAnimationFrame(frame);
     m.invalidateRef.current = () => {};
     if (m.measure?.current === measureText) m.measure.current = measureFrame;
+    if (m.fonts?.current === fontSupport) m.fonts.current = undefined;
     cache.dispose();
     view.cursor.set(null);
   };

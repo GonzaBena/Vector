@@ -50,6 +50,9 @@ export type TextSupport = {
   listFonts(): Promise<FontFamily[]>;
 };
 
+/** What the properties panel needs of the fonts: the canvas's face loader and the server's list. */
+export type FontSupport = Pick<TextSupport, "ensureFont" | "listFonts">;
+
 /** The laid-out box of a text node in its local space. */
 export type MeasureText = (n: TextNode) => Box;
 

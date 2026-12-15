@@ -27,6 +27,16 @@ const DEFAULT_FONT: TextNode["font"] = { family: "Noto Sans", weight: 400, style
 /** The font of the last text created in this editor session (the next new text uses it). */
 let lastFont: TextNode["font"] | null = null;
 
+/** Makes `font` the one the next new text gets (the properties panel does when the user picks one). */
+export function setLastFont(font: TextNode["font"]): void {
+  lastFont = font;
+}
+
+/** The font the next new text gets, if one was used (tests). */
+export function lastUsedFont(): TextNode["font"] | null {
+  return lastFont;
+}
+
 /** Forgets the last used font (tests). */
 export function resetLastFont(): void {
   lastFont = null;

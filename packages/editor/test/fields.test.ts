@@ -162,3 +162,25 @@ describe("what can be typed", () => {
     expect(keepAllowed("#zzF0a9", HEX_CHARS)).toBe("#F0a9");
   });
 });
+
+import { formatPt, parsePt } from "../src/ui/fields";
+
+describe("point size", () => {
+  it("parsePt takes comma or point, an optional pt, from 1 to 1000", () => {
+    expect(parsePt("10,5")).toBe(10.5);
+    expect(parsePt("10.5")).toBe(10.5);
+    expect(parsePt("12 pt")).toBe(12);
+    expect(parsePt("12PT")).toBe(12);
+    expect(parsePt("1000")).toBe(1000);
+    expect(parsePt("0")).toBeNull();
+    expect(parsePt("0,5")).toBeNull();
+    expect(parsePt("1001")).toBeNull();
+    expect(parsePt("abc")).toBeNull();
+    expect(parsePt("")).toBeNull();
+    expect(parsePt("-3")).toBeNull();
+  });
+  it("formatPt shows the unit", () => {
+    expect(formatPt(12)).toBe("12 pt");
+    expect(formatPt(10.5)).toBe("10,5 pt");
+  });
+});

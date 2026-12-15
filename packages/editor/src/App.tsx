@@ -11,7 +11,7 @@ import type { DocStore } from "./doc/doc-store";
 import { DocStoreContext, useDocSnapshot } from "./doc/store-context";
 import { Selection } from "./edit/selection";
 import { serverApi, type FileApi } from "./net/api";
-import { measureFrame, type MeasureText } from "./tools/types";
+import { measureFrame, type FontSupport, type MeasureText } from "./tools/types";
 import { CanvasView } from "./ui/CanvasView";
 import { ContextBar } from "./ui/ContextBar";
 import { modalOpen } from "./ui/dialogs/Dialog";
@@ -66,6 +66,8 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   const [selection] = useState(() => new Selection());
   // The canvas publishes its text measurer here (it has the fonts); the context bar reads it.
   const [measure] = useState<{ current: MeasureText }>(() => ({ current: measureFrame }));
+  // Likewise its font loader, for the properties panel.
+  const [fonts] = useState<{ current: FontSupport | undefined }>(() => ({ current: undefined }));
   const doc = useDocSnapshot();
   const viewSnap = useSyncExternalStore(view.subscribe, view.getSnapshot);
   const selected = useSyncExternalStore(selection.onChange, () => selection.ids);
@@ -124,7 +126,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
       <div className="app-body">
         <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} />
         <main className="canvas-area">
-          <CanvasView selection={selection} measure={measure} empty={<EmptyState flows={flows} />} />
+          <CanvasView selection={selection} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
           <Toasts />
         </main>
         {viewSnap.panel && (
@@ -137,7 +139,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
                 Variables<span className="tag">3b</span>
               </button>
             </div>
-            <PropertiesPanel selection={selection} />
+            <PropertiesPanel selection={selection} measure={measure} fonts={fonts} />
             <LayersPanel selection={selection} />
           </aside>
         )}

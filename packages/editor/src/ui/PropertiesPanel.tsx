@@ -10,6 +10,7 @@ import {
   type RectNode,
   type SceneNode,
   type Stroke,
+  type TextNode,
   type VectorDocument,
 } from "@vector/core";
 import { colorModeWarning, convertColorMode } from "../actions/settings";
@@ -21,9 +22,17 @@ import { mmShort } from "../view/format";
 import { ColorField, common, type ColorUpdate } from "./ColorField";
 import { Field } from "./Field";
 import { ImageSection } from "./ImageSection";
+import { TextSection } from "./TextSection";
+import type { FontSupport, MeasureText } from "../tools/types";
+import { measureFrame } from "../tools/types";
 import { percent as percentField, size } from "./fields";
 
-type Props = { selection: Selection };
+type Props = {
+  selection: Selection;
+  /** The canvas's text measurer and font loader (without them: the nodes' frames, no loading). */
+  measure?: { current: MeasureText };
+  fonts?: { current: FontSupport | undefined };
+};
 
 /** What a node's properties become; null leaves it as it is. */
 type PatchFor = (node: SceneNode, doc: VectorDocument) => Record<string, unknown> | null;
@@ -74,7 +83,7 @@ type Edits = ReturnType<typeof edits>;
  * Properties of the selection (corner radius, fill, stroke, opacity); with nothing selected, the
  * document's (name, page size, color mode).
  */
-export function PropertiesPanel({ selection }: Props) {
+export function PropertiesPanel({ selection, measure, fonts }: Props) {
   const store = useDocStore();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
@@ -82,10 +91,13 @@ export function PropertiesPanel({ selection }: Props) {
   const nodes = ids.flatMap((id) => findNode(doc, id)?.node ?? []);
   if (nodes.length === 0) return <DocumentProps doc={doc} store={store} />;
   // Keyed by the selection: local state (the radius link, a slider drag) starts over with it.
-  return <SelectionProps key={ids.join(" ")} doc={doc} nodes={nodes} edit={edits(store, ids)} />;
+  return <SelectionProps key={ids.join(" ")} doc={doc} nodes={nodes} edit={edits(store, ids)} measure={measure?.current ?? measureFrame} fonts={fonts?.current} />;
 }
 
-function SelectionProps({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNode[]; edit: Edits }) {
+type SelectionPropsProps = { doc: VectorDocument; nodes: SceneNode[]; edit: Edits; measure: MeasureText; fonts: FontSupport | undefined };
+
+function SelectionProps({ doc, nodes, edit, measure, fonts }: SelectionPropsProps) {
+  const texts = nodes.filter((n): n is TextNode => n.type === "text");
   const rects = nodes.every((n) => n.type === "rect") ? (nodes as RectNode[]) : [];
   const filled = nodes.filter((n) => FILLED.has(n.type));
   const stroked = nodes.filter((n) => STROKED.has(n.type));
@@ -94,6 +106,9 @@ function SelectionProps({ doc, nodes, edit }: { doc: VectorDocument; nodes: Scen
       {nodes.length === 1 && nodes[0]!.type === "image" && (
         <ImageSection doc={doc} image={nodes[0] as ImageNode}
           onFit={(fit) => void edit.apply("Ajuste de imagen", (n) => (n.type === "image" && n.fit !== fit ? { fit } : null))} />
+      )}
+      {texts.length > 0 && texts.length === nodes.length && (
+        <TextSection doc={doc} texts={texts} measure={measure} fonts={fonts} apply={edit.apply} />
       )}
       {rects.length > 0 && <RadiusGroup rects={rects} edit={edit} />}
       {filled.length > 0 && (

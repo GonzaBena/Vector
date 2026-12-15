@@ -64,6 +64,21 @@ export function parsePercent(text: string): number | null {
   return n !== null && n >= 0 && n <= 100 ? n : null;
 }
 
+/** `12`, `10,5`, `12 pt` → a font size in pt, from 1 to 1000. */
+export function parsePt(text: string): number | null {
+  const n = number(text, /\s*pt$/i);
+  return n !== null && n >= 1 && n <= 1000 ? n : null;
+}
+
+/** `12 pt`, `10,5 pt` (at most two decimals). */
+export const formatPt = (n: number): string => `${plain(n, 2)} pt`;
+
+/** `1,2`, `1.5` → a line height factor from 0,5 to 5. */
+export function parseLineHeight(text: string): number | null {
+  const n = number(text, /\s*×$/);
+  return n !== null && n >= 0.5 && n <= 5 ? n : null;
+}
+
 /** `100` (whole percent) */
 export const formatPercent = (n: number): string => plain(n, 0);
 
@@ -173,4 +188,24 @@ export const byte: NumberKind = {
   format: (n) => String(Math.round(n)),
   min: 0,
   max: 255,
+};
+
+/** A font size (the unit pt is a label outside the field). */
+export const fontSize: NumberKind = {
+  allowed: /[0-9., pt]/i,
+  parse: parsePt,
+  format: (n) => plain(n, 2),
+  unit: "pt",
+  min: 1,
+  max: 1000,
+};
+
+/** A line height, as a factor of the font size. */
+export const lineHeight: NumberKind = {
+  allowed: /[0-9., ×]/,
+  parse: parseLineHeight,
+  format: (n) => plain(n, 2),
+  unit: "×",
+  min: 0.5,
+  max: 5,
 };

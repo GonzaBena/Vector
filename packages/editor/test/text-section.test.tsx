@@ -1,0 +1,199 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { createDocument, createText, type TextNode, type VectorDocument } from "@vector/core";
+import type { DocStore } from "../src/doc/doc-store";
+import { DocStoreContext } from "../src/doc/store-context";
+import { Selection } from "../src/edit/selection";
+import { measureFrame, type FontSupport } from "../src/tools/types";
+import { lastUsedFont, resetLastFont } from "../src/tools/text";
+import { PropertiesPanel } from "../src/ui/PropertiesPanel";
+import { FakeDocStore } from "./fake-doc-store";
+
+afterEach(() => {
+  cleanup();
+  resetLastFont();
+});
+
+const settle = () => act(() => new Promise<void>((r) => setTimeout(r, 0)));
+const group = (name: string) => screen.getByRole("group", { name });
+const field = (name: string, scope: HTMLElement = document.body) => within(scope).getByRole("textbox", { name }) as HTMLInputElement;
+
+const FAMILIES = [
+  { family: "Noto Sans", faces: [400, 700].map((weight) => ({ weight, style: "normal" as const })) },
+  { family: "Noto Serif", faces: [300, 400, 600].map((weight) => ({ weight, style: "normal" as const })).concat([{ weight: 400, style: "italic" as never }]) },
+];
+
+function setup(nodes: TextNode[], ids = nodes.map((n) => n.id), assets: VectorDocument["assets"] = {}) {
+  const doc = createDocument();
+  doc.layers[0]!.children = nodes;
+  doc.assets = assets;
+  const store = new FakeDocStore(doc);
+  const selection = new Selection();
+  selection.set(ids);
+  const ensured: unknown[][] = [];
+  const fonts: { current: FontSupport } = {
+    current: {
+      ensureFont: async (...a) => (ensured.push(a), true),
+      listFonts: async () => FAMILIES,
+    },
+  };
+  render(
+    <DocStoreContext.Provider value={store as unknown as DocStore}>
+      <PropertiesPanel selection={selection} measure={{ current: measureFrame }} fonts={fonts} />
+    </DocStoreContext.Provider>,
+  );
+  return { store, ensured };
+}
+
+const sans = (p: Partial<TextNode> = {}) =>
+  createText({ content: "Hola", font: { family: "Noto Sans", weight: 700, style: "normal", size: 12 }, ...p });
+
+async function type(el: HTMLElement, text: string) {
+  fireEvent.focus(el);
+  fireEvent.change(el, { target: { value: text } });
+  fireEvent.keyDown(el, { key: "Enter" });
+  await settle();
+}
+
+describe("text section", () => {
+  it("choosing Noto Serif on a Noto Sans 700 picks the closest weight (600) in one exec", async () => {
+    const t = sans();
+    const { store, ensured } = setup([t]);
+    await settle();
+    fireEvent.click(within(group("Fuente")).getByRole("button", { name: "Fuente" }));
+    fireEvent.click(within(screen.getByRole("listbox", { name: "Fuentes" })).getByRole("option", { name: "Noto Serif" }));
+    await settle();
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: t.id, patch: { font: { family: "Noto Serif", weight: 600, style: "normal", size: 12 } } },
+    ]);
+    expect(ensured).toEqual([["Noto Serif", 600, "normal"]]);
+  });
+
+  it("lists embedded families before the system ones and filters by search", async () => {
+    const t = sans();
+    setup([t], undefined, { f1: { id: "f1", kind: "font", mime: "font/ttf", path: "a.ttf", name: "a", family: "Zeta", weight: 400, style: "normal" } });
+    await settle();
+    fireEvent.click(within(group("Fuente")).getByRole("button", { name: "Fuente" }));
+    expect(within(screen.getByRole("listbox", { name: "Fuentes" })).getAllByRole("option").map((o) => o.textContent)).toEqual(["Zeta", "Noto Sans", "Noto Serif"]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Buscar fuente" }), { target: { value: "serif" } });
+    expect(within(screen.getByRole("listbox", { name: "Fuentes" })).getAllByRole("option").map((o) => o.textContent)).toEqual(["Noto Serif"]);
+  });
+
+  it("the face list names the weights and a weight change is one exec", async () => {
+    const t = sans();
+    const { store } = setup([t]);
+    await settle();
+    const weight = within(group("Fuente")).getByRole("combobox", { name: "Peso" }) as HTMLSelectElement;
+    expect([...weight.options].map((o) => o.textContent)).toEqual(["400 Regular", "700 Bold"]);
+    fireEvent.change(weight, { target: { value: "400" } });
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: t.id, patch: { font: { family: "Noto Sans", weight: 400, style: "normal", size: 12 } } },
+    ]);
+  });
+
+  it("italic is offered only when the family has it", async () => {
+    setup([sans()]);
+    await settle();
+    expect((screen.getByRole("checkbox", { name: "Cursiva" }) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("two texts of 12 and 14 pt show mixto; typing 16 sends one exec with both", async () => {
+    const a = sans();
+    const b = sans({ font: { family: "Noto Sans", weight: 700, style: "normal", size: 14 } });
+    const { store } = setup([a, b]);
+    const size = field("Tamaño");
+    expect(size.value).toBe("");
+    expect(size.placeholder).toBe("mixto");
+    await type(size, "16");
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: a.id, patch: { font: { family: "Noto Sans", weight: 700, style: "normal", size: 16 } } },
+      { type: "updateNode", id: b.id, patch: { font: { family: "Noto Sans", weight: 700, style: "normal", size: 16 } } },
+    ]);
+  });
+
+  it("line height takes a comma and stays within 0,5 and 5", async () => {
+    const t = sans();
+    const { store } = setup([t]);
+    expect(field("Interlineado").value).toBe("1,2");
+    await type(field("Interlineado"), "1,5");
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { lineHeight: 1.5 } }]);
+    await type(field("Interlineado"), "9");
+    expect(store.execs).toHaveLength(1);
+  });
+
+  it("a missing font shows the notice; an embedded or system one does not", async () => {
+    setup([sans({ font: { family: "Inexistente", weight: 400, style: "normal", size: 12 } })]);
+    await settle();
+    expect(screen.getByRole("alert").textContent).toBe("Falta la fuente «Inexistente». Elegí otra.");
+  });
+
+  it("no notice for a system family", async () => {
+    setup([sans()]);
+    await settle();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Tipo Caja on a point text sends mode box with its measured frame; Overflow only for boxes", async () => {
+    const t = sans({ width: 30, height: 8 });
+    const { store } = setup([t]);
+    expect(screen.queryByRole("button", { name: "Reducir" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Caja" }));
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: t.id, patch: { mode: "box", width: 30, height: 8 } },
+    ]);
+    expect(screen.getByRole("button", { name: "Reducir" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Visible" }));
+    await settle();
+    expect(store.execs[1]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { overflow: "visible" } }]);
+    fireEvent.click(screen.getByRole("button", { name: "Punto" }));
+    await settle();
+    expect(store.execs[2]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { mode: "point" } }]);
+  });
+
+  it("alignment buttons send align", async () => {
+    const t = sans();
+    const { store } = setup([t]);
+    fireEvent.click(screen.getByRole("button", { name: "Centro" }));
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { align: "center" } }]);
+  });
+
+  it("content: Ctrl+Enter commits, Esc reverts, blur commits", async () => {
+    const t = sans();
+    const { store } = setup([t]);
+    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "Chau" } });
+    fireEvent.keyDown(area, { key: "Escape" });
+    expect(area.value).toBe("Hola");
+    fireEvent.change(area, { target: { value: "Chau" } });
+    fireEvent.keyDown(area, { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { content: "Chau" } }]);
+    fireEvent.change(area, { target: { value: "Otra" } });
+    fireEvent.blur(area);
+    await settle();
+    expect(store.execs).toHaveLength(2);
+  });
+
+  it("content is disabled and reads mixto with different contents", () => {
+    setup([sans({ content: "a" }), sans({ content: "b" })]);
+    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
+    expect(area.disabled).toBe(true);
+    expect(area.placeholder).toBe("mixto");
+  });
+
+  it("picking a font makes it the font of the next new text", async () => {
+    const t = sans();
+    setup([t]);
+    await settle();
+    fireEvent.click(within(group("Fuente")).getByRole("button", { name: "Fuente" }));
+    fireEvent.click(within(screen.getByRole("listbox", { name: "Fuentes" })).getByRole("option", { name: "Noto Serif" }));
+    await settle();
+    expect(lastUsedFont()).toEqual({ family: "Noto Serif", weight: 600, style: "normal", size: 12 });
+  });
+});
