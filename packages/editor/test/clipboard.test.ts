@@ -1,0 +1,209 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDocument, createGroup, createImage, createRect, findNode, nodeWorldMatrix, selectionBox, type Asset, type SceneNode } from "@vector/core";
+import { installClipboardEvents, registerClipboardActions } from "../src/actions/clipboard";
+import { ActionRegistry, type ActionContext } from "../src/actions/registry";
+import type { DocStore } from "../src/doc/doc-store";
+import { Clipboard, MAX_ASSET_BYTES } from "../src/edit/clipboard";
+import { Selection } from "../src/edit/selection";
+import { ViewState } from "../src/view/view-state";
+import { FakeDocStore } from "./fake-doc-store";
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await tick();
+};
+
+function setup(extra: (n: { rect: SceneNode }) => SceneNode[] = () => []) {
+  const doc = createDocument();
+  const rect = createRect({ name: "r", transform: { x: 10, y: 20, rotation: 0, scaleX: 1, scaleY: 1 } });
+  doc.layers[0]!.children = [rect, ...extra({ rect })];
+  const fake = new FakeDocStore(doc);
+  const selection = new Selection();
+  const ctx: ActionContext = { store: fake as unknown as DocStore, view: new ViewState(), selection };
+  const fetchAsset = vi.fn(async (_p: string, _id: string) => new Uint8Array([1, 2, 3]));
+  const clipboard = new Clipboard({ fetchAsset, now: () => Date.now() });
+  const registry = new ActionRegistry();
+  registerClipboardActions(registry, clipboard);
+  const run = async (id: string) => {
+    await registry.get(id)!.run(ctx);
+  };
+  return { doc, rect, fake, selection, ctx, clipboard, registry, run, fetchAsset };
+}
+
+const nodeOf = (op: Record<string, unknown>, i = 0) => (op.nodes as SceneNode[])[i]!;
+
+describe("Clipboard", () => {
+  it("pastes twice in the same document: the second is 10 mm from the original", async () => {
+    const { rect, fake, selection, run } = setup();
+    selection.set([rect.id]);
+    await run("edit.copy");
+    await run("edit.paste");
+    await run("edit.paste");
+    expect(fake.ops.map((o) => [o.op, o.label])).toEqual([
+      ["pasteNodes", "Pegar"],
+      ["pasteNodes", "Pegar"],
+    ]);
+    expect(nodeOf(fake.ops[0]!).transform).toMatchObject({ x: 15, y: 25 });
+    expect(nodeOf(fake.ops[1]!).transform).toMatchObject({ x: 20, y: 30 });
+    expect(fake.ops[0]!.parentId).toBe(fake.doc.layers[0]!.id);
+    expect(selection.ids).toEqual(["new-1"]);
+  });
+
+  it("pastes in place: same position every time", async () => {
+    const { rect, fake, selection, run } = setup();
+    selection.set([rect.id]);
+    await run("edit.copy");
+    await run("edit.pasteInPlace");
+    await run("edit.pasteInPlace");
+    expect(nodeOf(fake.ops[0]!).transform).toMatchObject({ x: 10, y: 20 });
+    expect(nodeOf(fake.ops[1]!).transform).toMatchObject({ x: 10, y: 20 });
+  });
+
+  it("pastes at the same place in another document", async () => {
+    const { rect, fake, selection, clipboard } = setup();
+    await clipboard.copy(fake.doc, "/otro.vct", [rect.id]);
+    await clipboard.paste(fake as unknown as DocStore, { parentId: fake.doc.layers[0]!.id }, { inPlace: false });
+    expect(nodeOf(fake.ops[0]!).transform).toMatchObject({ x: 10, y: 20 });
+    expect(selection.ids).toEqual([]);
+  });
+
+  it("copies a rect inside a rotated group with its page transform", async () => {
+    const inner = createRect({ name: "in", transform: { x: 5, y: 7, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const group = createGroup([inner], { transform: { x: 30, y: 10, rotation: 90, scaleX: 1, scaleY: 1 } });
+    const { fake, selection, run } = setup(() => [group]);
+    selection.set([inner.id]);
+    const before = selectionBox(fake.doc, [inner.id])!;
+    await run("edit.copy");
+    await run("edit.pasteInPlace");
+    const sent = nodeOf(fake.ops[0]!);
+    const probe = createDocument();
+    probe.layers[0]!.children = [sent];
+    const after = selectionBox(probe, [sent.id])!;
+    expect(after.rotation).toBeCloseTo(before.rotation);
+    for (let i = 0; i < 6; i++) expect(nodeWorldMatrix(probe, sent.id)[i]).toBeCloseTo(nodeWorldMatrix(fake.doc, inner.id)[i]!);
+    expect(findNode(fake.doc, inner.id)).not.toBeNull();
+  });
+
+  it("copies an image with the bytes of its asset", async () => {
+    const asset: Asset = { id: "a1", kind: "image", mime: "image/png", path: "assets/a1.png", name: "foto.png", width: 4, height: 2 };
+    const img = createImage("a1", { width: 20, height: 10 });
+    const { fake, selection, run, fetchAsset } = setup(() => [img]);
+    fake.setDocument({ ...fake.doc, assets: { a1: asset } });
+    selection.set([img.id]);
+    await run("edit.copy");
+    await run("edit.paste");
+    expect(fetchAsset).toHaveBeenCalledWith("/tmp/caja.vct", "a1");
+    expect(fake.ops[0]!.assets).toEqual([{ id: "a1", kind: "image", mime: "image/png", name: "foto.png", width: 4, height: 2, data: "AQID" }]);
+  });
+
+  it("cuts: one Cortar edit and the object stays in the clipboard", async () => {
+    const { rect, fake, selection, run, clipboard } = setup();
+    selection.set([rect.id]);
+    await run("edit.cut");
+    expect(fake.execs.map((e) => e.label)).toEqual(["Cortar"]);
+    expect(findNode(fake.doc, rect.id)).toBeNull();
+    expect(clipboard.empty).toBe(false);
+  });
+
+  it("refuses to copy more than 45 MB: nothing held, a notice", async () => {
+    const asset: Asset = { id: "a1", kind: "image", mime: "image/png", path: "assets/a1.png", name: "g.png" };
+    const img = createImage("a1");
+    const { fake, selection, run, fetchAsset, clipboard } = setup(() => [img]);
+    fetchAsset.mockResolvedValue(new Uint8Array(MAX_ASSET_BYTES + 1));
+    fake.setDocument({ ...fake.doc, assets: { a1: asset } });
+    selection.set([img.id]);
+    await run("edit.cut");
+    expect(clipboard.empty).toBe(true);
+    expect(fake.execs).toEqual([]);
+    expect(fake.notices).toEqual([{ kind: "error", code: "TOO_LARGE", message: "Es demasiado grande para copiar (más de 45 MB)" }]);
+  });
+});
+
+function pasteEvent(files: File[]): Event {
+  const e = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(e, "clipboardData", { value: { files } });
+  return e;
+}
+
+describe("paste events", () => {
+  let off: () => void;
+  beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
+  afterEach(() => {
+    off?.();
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+  });
+  const png = (bytes = 8) => new File([new Uint8Array(bytes)], "captura.png", { type: "image/png" });
+
+  it("a PNG in the system clipboard becomes an image asset sized from its pixels", async () => {
+    const { fake, ctx, clipboard } = setup();
+    off = installClipboardEvents({ ctx, clipboard, imageSize: async () => ({ width: 2, height: 1 }) });
+    const e = pasteEvent([png()]);
+    document.body.dispatchEvent(e);
+    await flush();
+    expect(e.defaultPrevented).toBe(true);
+    const op = fake.ops[0]!;
+    expect(op).toMatchObject({ op: "pasteNodes", label: "Pegar" });
+    expect(op.assets).toEqual([expect.objectContaining({ kind: "image", mime: "image/png", width: 2, height: 1, name: "captura.png" })]);
+    const node = nodeOf(op);
+    expect(node.type).toBe("image");
+    // 2 px at 300 dpi, ratio 2:1
+    expect((node as { width: number }).width).toBeCloseTo((2 / 300) * 25.4);
+    expect((node as { height: number }).height).toBeCloseTo((1 / 300) * 25.4);
+  });
+
+  it("more than 45 MB: no request, a notice", async () => {
+    const { fake, ctx, clipboard } = setup();
+    off = installClipboardEvents({ ctx, clipboard, imageSize: async () => ({ width: 2, height: 1 }) });
+    document.body.dispatchEvent(pasteEvent([png(MAX_ASSET_BYTES + 1)]));
+    await flush();
+    expect(fake.ops).toEqual([]);
+    expect(fake.notices).toEqual([{ kind: "error", code: "TOO_LARGE", message: "Es demasiado grande para pegar (más de 45 MB)" }]);
+  });
+
+  it("the internal clipboard wins over an image unless the window lost focus after the copy", async () => {
+    const { rect, fake, selection, ctx, clipboard } = setup();
+    off = installClipboardEvents({ ctx, clipboard, imageSize: async () => ({ width: 2, height: 1 }) });
+    selection.set([rect.id]);
+    vi.setSystemTime(1000);
+    await clipboard.copy(fake.doc, "/tmp/caja.vct", [rect.id]);
+    vi.setSystemTime(2000);
+    document.body.dispatchEvent(pasteEvent([png()]));
+    await flush();
+    expect(nodeOf(fake.ops[0]!).type).toBe("rect");
+    vi.setSystemTime(3000);
+    window.dispatchEvent(new Event("blur"));
+    document.body.dispatchEvent(pasteEvent([png()]));
+    await flush();
+    expect(nodeOf(fake.ops[1]!).type).toBe("image");
+  });
+
+  it("leaves copy, cut and paste to a focused text field", async () => {
+    const { rect, fake, selection, ctx, clipboard } = setup();
+    off = installClipboardEvents({ ctx, clipboard, imageSize: async () => ({ width: 2, height: 1 }) });
+    const ta = document.createElement("textarea");
+    document.body.append(ta);
+    ta.focus();
+    selection.set([rect.id]);
+    const copy = new Event("copy", { bubbles: true, cancelable: true });
+    ta.dispatchEvent(copy);
+    const paste = pasteEvent([png()]);
+    ta.dispatchEvent(paste);
+    await flush();
+    expect(copy.defaultPrevented).toBe(false);
+    expect(paste.defaultPrevented).toBe(false);
+    expect(clipboard.empty).toBe(true);
+    expect(fake.ops).toEqual([]);
+  });
+
+  it("Ctrl+Shift+V pastes in place", async () => {
+    const { rect, fake, selection, ctx, clipboard } = setup();
+    off = installClipboardEvents({ ctx, clipboard });
+    selection.set([rect.id]);
+    await clipboard.copy(fake.doc, "/tmp/caja.vct", [rect.id]);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "V", ctrlKey: true, shiftKey: true }));
+    document.body.dispatchEvent(pasteEvent([]));
+    await flush();
+    expect(nodeOf(fake.ops[0]!).transform).toMatchObject({ x: 10, y: 20 });
+  });
+});

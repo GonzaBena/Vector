@@ -1,0 +1,176 @@
+import { deleteCommands } from "@vector/core";
+import { Clipboard, imageMime, placeImageFiles, TooLargeError, type ImageSize } from "../edit/clipboard";
+import { execEdit, queueEdit } from "../edit/run-edit";
+import { modalOpen } from "../ui/dialogs/Dialog";
+import { viewCenter } from "./import-export";
+import { inTextField, pendingGuards, type Action, type ActionContext, type ActionRegistry, type EditorState } from "./registry";
+
+const hasSelection = (s: EditorState) => s.doc.document !== null && s.selection.length > 0;
+
+const TOO_LARGE = (verb: string) => `Es demasiado grande para ${verb} (más de 45 MB)`;
+
+function fail(ctx: ActionContext, e: unknown, verb: string): void {
+  if (e instanceof TooLargeError) ctx.store.report({ kind: "error", code: "TOO_LARGE", message: TOO_LARGE(verb) });
+  else ctx.store.reportError(e);
+}
+
+/** Copies the selection into `clipboard`; false when nothing was copied (a notice says why if it failed). */
+export async function copySelection(ctx: ActionContext, clipboard: Clipboard): Promise<boolean> {
+  const { document: doc, path } = ctx.store.getSnapshot();
+  const ids = ctx.selection.ids;
+  if (doc === null || path === null || ids.length === 0) return false;
+  try {
+    await clipboard.copy(doc, path, ids);
+    return true;
+  } catch (e) {
+    fail(ctx, e, "copiar");
+    return false;
+  }
+}
+
+/** Copies the selection and deletes it as one `Cortar` step. */
+export async function cutSelection(ctx: ActionContext, clipboard: Clipboard): Promise<void> {
+  if (!(await copySelection(ctx, clipboard))) return;
+  const ids = [...ctx.selection.ids];
+  await execEdit(ctx.store, (doc) => deleteCommands(doc, ids), "Cortar");
+}
+
+/** Pastes the internal clipboard into the active layer and selects what came in. */
+export function pasteInternal(ctx: ActionContext, clipboard: Clipboard, inPlace: boolean): Promise<void> {
+  return queueEdit(ctx.store, async () => {
+    const doc = ctx.store.getSnapshot().document;
+    if (doc === null || clipboard.empty) return;
+    const parentId = ctx.selection.activeLayer(doc);
+    if (parentId === null) return;
+    try {
+      const ids = await clipboard.paste(ctx.store, { parentId }, { inPlace });
+      if (ids.length > 0) ctx.selection.set(ids);
+    } catch (e) {
+      fail(ctx, e, "pegar");
+    }
+  });
+}
+
+/** Pastes (`Pegar`) or imports (`Importar`) image files centered on `at` (the view's center by default) and selects them. */
+export function placeImages(
+  ctx: ActionContext,
+  files: readonly File[],
+  label: "Pegar" | "Importar",
+  at?: { x: number; y: number },
+  imageSize?: ImageSize,
+): Promise<void> {
+  return queueEdit(ctx.store, async () => {
+    const doc = ctx.store.getSnapshot().document;
+    if (doc === null) return;
+    const parentId = ctx.selection.activeLayer(doc);
+    if (parentId === null) return;
+    try {
+      const ids = await placeImageFiles(ctx.store, files, {
+        center: at ?? viewCenter(ctx.view.viewport),
+        parentId,
+        pageWidth: doc.page.width,
+        label,
+        ...(imageSize === undefined ? {} : { imageSize }),
+      });
+      if (ids.length > 0) ctx.selection.set(ids);
+    } catch (e) {
+      fail(ctx, e, label === "Pegar" ? "pegar" : "importar");
+    }
+  });
+}
+
+/**
+ * Editar → Cortar, Copiar, Pegar, Pegar en el mismo lugar. From the keyboard they run from the
+ * `copy`/`cut`/`paste` events (`installClipboardEvents`), not from keydown (`viaEvent`); the menu runs them here.
+ */
+export function registerClipboardActions(r: ActionRegistry, clipboard: Clipboard): void {
+  const actions: Action[] = [
+    { id: "edit.cut", label: "Cortar", menu: "editar", shortcut: "Ctrl+X", viaEvent: true, enabled: hasSelection, run: (ctx) => cutSelection(ctx, clipboard) },
+    { id: "edit.copy", label: "Copiar", menu: "editar", shortcut: "Ctrl+C", viaEvent: true, enabled: hasSelection, run: (ctx) => void copySelection(ctx, clipboard) },
+    {
+      id: "edit.paste",
+      label: "Pegar",
+      menu: "editar",
+      shortcut: "Ctrl+V",
+      viaEvent: true,
+      enabled: (s) => s.doc.document !== null && !clipboard.empty,
+      run: (ctx) => pasteInternal(ctx, clipboard, false),
+    },
+    {
+      id: "edit.pasteInPlace",
+      label: "Pegar en el mismo lugar",
+      menu: "editar",
+      shortcut: "Ctrl+Shift+V",
+      viaEvent: true,
+      enabled: (s) => s.doc.document !== null && !clipboard.empty,
+      run: (ctx) => pasteInternal(ctx, clipboard, true),
+    },
+  ];
+  for (const a of actions) r.register(a);
+}
+
+export type ClipboardEvents = { ctx: ActionContext; clipboard: Clipboard; imageSize?: ImageSize};
+
+/**
+ * Listens to the document's `copy`, `cut` and `paste` events. With a text field focused (the
+ * on-canvas text editor's textarea included) or a dialog open the events are not ours. Otherwise
+ * they are canceled and run after any pending text edit commits.
+ *
+ * Which paste wins when the event carries an image file (a screenshot, a copied file): the browser
+ * does not say how old it is, so the rule is: the internal clipboard wins unless it is empty or
+ * its last Copiar happened before the window last lost focus (the image can only have been copied
+ * elsewhere after leaving; copying in Vector never writes to the system clipboard). Shift+V is
+ * seen on keydown only to know it was "en el mismo lugar" (the paste event does not say).
+ */
+export function installClipboardEvents(opts: ClipboardEvents): () => void {
+  const { ctx, clipboard } = opts;
+  let blurredAt = 0;
+  let shiftPaste = false;
+
+  const ours = (e: ClipboardEvent) => !e.defaultPrevented && !inTextField(e.target) && !inTextField(document.activeElement) && !modalOpen() && ctx.store.getSnapshot().document !== null;
+  const guarded = (run: () => void | Promise<void>) => {
+    const pending = pendingGuards();
+    void (pending === null ? run() : pending.then(run));
+  };
+
+  const onCopy = (e: ClipboardEvent) => {
+    if (!ours(e) || ctx.selection.ids.length === 0) return;
+    e.preventDefault();
+    guarded(() => void copySelection(ctx, clipboard));
+  };
+  const onCut = (e: ClipboardEvent) => {
+    if (!ours(e) || ctx.selection.ids.length === 0) return;
+    e.preventDefault();
+    guarded(() => cutSelection(ctx, clipboard));
+  };
+  const onPaste = (e: ClipboardEvent) => {
+    if (!ours(e)) return;
+    // The event's data is only readable during the event.
+    const images = Array.from(e.clipboardData?.files ?? []).filter((f) => imageMime(f) !== null);
+    const inPlace = shiftPaste;
+    shiftPaste = false;
+    const systemWins = images.length > 0 && (clipboard.empty || clipboard.copiedAt < blurredAt);
+    if (!systemWins && clipboard.empty) return;
+    e.preventDefault();
+    guarded(() => (systemWins ? placeImages(ctx, images, "Pegar", undefined, opts.imageSize) : pasteInternal(ctx, clipboard, inPlace)));
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") shiftPaste = e.shiftKey;
+  };
+  const onBlur = () => {
+    blurredAt = Date.now();
+  };
+
+  document.addEventListener("copy", onCopy);
+  document.addEventListener("cut", onCut);
+  document.addEventListener("paste", onPaste);
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("blur", onBlur);
+  return () => {
+    document.removeEventListener("copy", onCopy);
+    document.removeEventListener("cut", onCut);
+    document.removeEventListener("paste", onPaste);
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("blur", onBlur);
+  };
+}

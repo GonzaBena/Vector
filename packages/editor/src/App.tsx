@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { installClipboardEvents, registerClipboardActions } from "./actions/clipboard";
 import { registerEditActions } from "./actions/edit";
 import { baseName, FileFlows, registerFileActions } from "./actions/file";
 import { registerImportExportActions } from "./actions/import-export";
@@ -10,6 +11,7 @@ import { registerSettingsActions } from "./actions/settings";
 import { registerViewActions } from "./actions/view";
 import type { DocStore } from "./doc/doc-store";
 import { DocStoreContext, useDocSnapshot } from "./doc/store-context";
+import { Clipboard } from "./edit/clipboard";
 import { Selection } from "./edit/selection";
 import { serverApi, type FileApi } from "./net/api";
 import { measureFrame, type FontSupport, type MeasureText } from "./tools/types";
@@ -35,12 +37,13 @@ import { ViewContext, ViewState } from "./view/view-state";
 type Props = { registry?: ActionRegistry; store: DocStore; api?: FileApi };
 
 /** The design's menu entries with the actions implemented so far. */
-export function defaultRegistry(flows: FileFlows): ActionRegistry {
+export function defaultRegistry(flows: FileFlows, clipboard: Clipboard = new Clipboard()): ActionRegistry {
   const r = placeholderRegistry();
   registerFileActions(r, flows);
   registerImportExportActions(r, flows);
   registerViewActions(r);
   registerEditActions(r);
+  registerClipboardActions(r, clipboard);
   registerObjectActions(r);
   registerSettingsActions(r, flows);
   registerHelpActions(r, flows);
@@ -64,7 +67,8 @@ export function App({ registry, store, api = serverApi }: Props) {
 type LayoutProps = { registry: ActionRegistry | undefined; store: DocStore; view: ViewState; flows: FileFlows };
 
 function Layout({ registry, store, view, flows }: LayoutProps) {
-  const actions = useMemo(() => registry ?? defaultRegistry(flows), [registry, flows]);
+  const [clipboard] = useState(() => new Clipboard());
+  const actions = useMemo(() => registry ?? defaultRegistry(flows, clipboard), [registry, flows, clipboard]);
   const { home } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const [selection] = useState(() => new Selection());
   const [tab, setTab] = useState<"props" | "vars">("props");
@@ -99,13 +103,16 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || modalOpen()) return;
       const a = actions.byShortcut(e);
-      if (a === undefined || a.plan3b) return;
+      if (a === undefined || a.plan3b || a.viaEvent) return;
       e.preventDefault();
       if (a.enabled(stateRef.current)) void a.run(ctx);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [actions, ctx]);
+
+  // Cut, copy and paste run from the document's events (a text field keeps its own).
+  useEffect(() => installClipboardEvents({ ctx, clipboard }), [ctx, clipboard]);
 
   // The tab's title: `• caja.vct — Vector` (the dot while there are unsaved changes).
   useEffect(() => {

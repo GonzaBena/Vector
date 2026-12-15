@@ -8,6 +8,9 @@ export class FakeDocStore {
   readonly previews: (Command[] | null)[] = [];
   readonly execs: { commands: Command[]; label: string }[] = [];
   readonly notices: Notice[] = [];
+  /** Operations sent with `op`, and the ids the next one answers with. */
+  readonly ops: Record<string, unknown>[] = [];
+  opIds: string[] = ["new-1"];
   private snap!: DocSnapshot;
   private readonly listeners = new Set<() => void>();
 
@@ -38,6 +41,10 @@ export class FakeDocStore {
     this.doc = applyCommand(this.doc, { type: "batch", commands }).doc;
     this.preview = null;
     this.changed();
+  }
+  async op<T>(operation: Record<string, unknown>): Promise<T> {
+    this.ops.push(operation);
+    return { ids: this.opIds } as T;
   }
   undo = () => Promise.resolve();
   redo = () => Promise.resolve();

@@ -408,3 +408,41 @@ describe("text editing focus", () => {
     expect(document.activeElement).toBe(field);
   });
 });
+
+describe("dropping files", () => {
+  const drop = (host: Element, files: File[]) => {
+    const e = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "dataTransfer", { value: { files, types: ["Files"] } });
+    Object.assign(e, { clientX: 500, clientY: 400 });
+    host.dispatchEvent(e);
+    return e;
+  };
+
+  it("adds one image per PNG in a single Importar operation", async () => {
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 2, height: 1, close() {} }));
+    const { hub } = await openApp();
+    const host = screen.getByRole("img", { name: "Lienzo" }).parentElement!;
+    const files = [new File([new Uint8Array(4)], "a.png", { type: "image/png" }), new File([new Uint8Array(4)], "b.jpg", { type: "image/jpeg" })];
+    await act(async () => {
+      drop(host, files);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const pastes = hub.requests.filter((r) => r.op === "pasteNodes");
+    expect(pastes).toHaveLength(1);
+    expect(pastes[0]).toMatchObject({ label: "Importar" });
+    expect((pastes[0]!.nodes as unknown[]).length).toBe(2);
+    expect((pastes[0]!.assets as { mime: string }[]).map((a) => a.mime)).toEqual(["image/png", "image/jpeg"]);
+  });
+
+  it("tells to use Archivo › Importar for a PDF", async () => {
+    const { store, hub } = await openApp();
+    const notices: unknown[] = [];
+    store.onNotice((n) => notices.push(n));
+    const host = screen.getByRole("img", { name: "Lienzo" }).parentElement!;
+    await act(async () => {
+      drop(host, [new File([new Uint8Array(4)], "x.pdf", { type: "application/pdf" })]);
+    });
+    expect(hub.requests.some((r) => r.op === "pasteNodes")).toBe(false);
+    expect(notices).toEqual([expect.objectContaining({ message: "Para importar un PDF usá Archivo › Importar" })]);
+  });
+});

@@ -82,8 +82,8 @@ describe("App shell", () => {
     expect(items[0]!.textContent).toBe("Nuevo…Ctrl+N");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Editar" }));
-    const cortar = within(screen.getByRole("menu", { name: "Editar" })).getByRole("menuitem", { name: /Cortar/ }) as HTMLButtonElement;
+    fireEvent.click(screen.getByRole("button", { name: "Configuración" }));
+    const cortar = within(screen.getByRole("menu", { name: "Configuración" })).getByRole("menuitem", { name: /Preferencias/ }) as HTMLButtonElement;
     expect(cortar.disabled).toBe(true);
     expect(cortar.textContent).toContain("3b");
     fireEvent.keyDown(document, { key: "Escape" });

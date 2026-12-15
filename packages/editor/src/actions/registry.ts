@@ -39,6 +39,8 @@ export type Action = {
   shortcut?: string;
   /** Planned for 3b: listed disabled with the "3b" tag. */
   plan3b?: boolean;
+  /** Runs from a DOM event (copy, cut, paste), not from its keydown: the shortcut is only listed. */
+  viaEvent?: boolean;
   enabled(s: EditorState): boolean;
   checked?(s: EditorState): boolean;
   /** The menu item's tooltip (why it is disabled, when that is not obvious). */

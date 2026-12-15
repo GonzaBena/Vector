@@ -10,7 +10,9 @@ import {
   type TextNode,
   type VectorDocument,
 } from "@vector/core";
-import { actionGuards, inTextField } from "../actions/registry";
+import { placeImages } from "../actions/clipboard";
+import { actionGuards, inTextField, pendingGuards } from "../actions/registry";
+import { imageMime } from "../edit/clipboard";
 import { AssetCache } from "../doc/assets";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
@@ -469,6 +471,32 @@ function mountSurface(m: Mount): () => void {
   };
   host.addEventListener("wheel", onWheel, { passive: false });
   offs.push(() => host.removeEventListener("wheel", onWheel));
+
+  // Dropping PNG/JPG files adds an image each, centered where they were dropped (one `Importar`).
+  const onDragOver = (e: DragEvent) => {
+    if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+  };
+  const onDrop = (e: DragEvent) => {
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (files.length === 0) return;
+    e.preventDefault();
+    const r = scene.getBoundingClientRect();
+    const at = vp.toPage({ x: e.clientX - r.left, y: e.clientY - r.top });
+    const images = files.filter((f) => imageMime(f) !== null);
+    if (files.some((f) => imageMime(f) === null && (f.type === "application/pdf" || /\.pdf$/i.test(f.name)))) {
+      store.report({ kind: "error", code: "DROP_PDF", message: "Para importar un PDF usá Archivo › Importar" });
+    }
+    if (images.length === 0) return;
+    const ctx = { store, view, selection: m.selection };
+    const pending = pendingGuards();
+    void (pending === null ? placeImages(ctx, images, "Importar", at) : pending.then(() => placeImages(ctx, images, "Importar", at)));
+  };
+  host.addEventListener("dragover", onDragOver);
+  host.addEventListener("drop", onDrop);
+  offs.push(() => {
+    host.removeEventListener("dragover", onDragOver);
+    host.removeEventListener("drop", onDrop);
+  });
 
   // Keys go to the tool before the shortcuts (capture phase): a tool that uses one prevents its
   // default, and App's shortcut handler skips prevented events. Space held = temporary hand.
