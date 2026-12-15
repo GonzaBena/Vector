@@ -1,4 +1,4 @@
-import { renderToContext, type FontLibrary, type Guide, type Point, type RenderLayer, type VectorDocument } from "@vector/core";
+import { renderToContext, type FontLibrary, type Guide, type Point, type RenderLayer, type Subpath, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
 import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
 import type { Viewport } from "./viewport";
@@ -314,7 +314,88 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
   }
   if (overlay.scope) drawScope(ctx, frameGeometry(overlay.scope, viewport));
   if (overlay.guides && overlay.guides.length > 0) drawGuides(ctx, overlay.guides, viewport);
+  if (overlay.outline) drawOutline(ctx, overlay.outline, viewport);
+  if (overlay.nodes) drawNodes(ctx, overlay.nodes, viewport);
   if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label);
+  if (overlay.hint) drawHint(ctx, overlay.hint, viewport);
+}
+
+/** Node squares and handle circles, CSS px. */
+const NODE_PX = 6;
+const NODE_HANDLE_PX = 5;
+
+/** The outline of the objects being edited node by node: 1 px accent line. */
+function drawOutline(ctx: CanvasRenderingContext2D, outline: Subpath[], viewport: Viewport): void {
+  ctx.save();
+  ctx.strokeStyle = ACCENT;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const at = (x: number, y: number) => viewport.toScreen({ x, y });
+  for (const sub of outline) {
+    for (const s of sub) {
+      if (s.type === "Z") ctx.closePath();
+      else if (s.type === "C") {
+        const a = at(s.x1, s.y1);
+        const b = at(s.x2, s.y2);
+        const p = at(s.x, s.y);
+        ctx.bezierCurveTo(a.x, a.y, b.x, b.y, p.x, p.y);
+      } else {
+        const p = at(s.x, s.y);
+        if (s.type === "M") ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Nodes as 6 px squares (filled when selected, white otherwise); handles as 5 px circles joined to their node. */
+function drawNodes(ctx: CanvasRenderingContext2D, nodes: NonNullable<Overlay["nodes"]>, viewport: Viewport): void {
+  ctx.save();
+  ctx.strokeStyle = ACCENT;
+  ctx.lineWidth = 1;
+  const half = NODE_PX / 2;
+  for (const n of nodes) {
+    const p = viewport.toScreen(n.p);
+    for (const h of n.handles) {
+      const q = viewport.toScreen(h);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, NODE_HANDLE_PX / 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  for (const n of nodes) {
+    const p = viewport.toScreen(n.p);
+    ctx.fillStyle = n.selected ? ACCENT : "#ffffff";
+    ctx.fillRect(p.x - half, p.y - half, NODE_PX, NODE_PX);
+    ctx.strokeRect(p.x - half, p.y - half, NODE_PX, NODE_PX);
+  }
+  ctx.restore();
+}
+
+/** A notice pill at the bottom of the canvas. */
+function drawHint(ctx: CanvasRenderingContext2D, text: string, viewport: Viewport): void {
+  ctx.save();
+  ctx.font = LABEL_FONT;
+  const w = ctx.measureText(text).width + 2 * LABEL_PAD;
+  const x = viewport.width / 2 - w / 2;
+  const y = viewport.height - LABEL_H - 16;
+  ctx.fillStyle = ACCENT;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, LABEL_H, 3);
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, viewport.width / 2, y + LABEL_H / 2);
+  ctx.restore();
 }
 
 /** The group being edited: a dashed frame. */

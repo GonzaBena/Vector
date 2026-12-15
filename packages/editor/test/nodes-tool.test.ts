@@ -1,0 +1,347 @@
+import { describe, expect, it } from "vitest";
+import {
+  createDocument,
+  createLine,
+  createPath,
+  createRect,
+  findNode,
+  type PathNode,
+  type PathPoint,
+  type Point,
+} from "@vector/core";
+import { registerObjectActions } from "../src/actions/object";
+import { ActionRegistry, type ActionContext, type EditorState } from "../src/actions/registry";
+import type { DocStore } from "../src/doc/doc-store";
+import { Selection } from "../src/edit/selection";
+import { Snapper } from "../src/edit/snapper";
+import { nodesTool } from "../src/tools/nodes";
+import { selectTool } from "../src/tools/select";
+import type { Overlay, ToolContext, ToolId, ToolPointer } from "../src/tools/types";
+import { ViewState } from "../src/view/view-state";
+import { FakeDocStore } from "./fake-doc-store";
+
+const pt = (x: number, y: number, extra: Partial<PathPoint> = {}): PathPoint => ({ x, y, in: null, out: null, kind: "corner", ...extra });
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+/** A path with the given points (one open subpath) and a rect at (100,100); zoom 1, snapping off. */
+function setup(points: PathPoint[] = [pt(0, 0), pt(10, 0), pt(20, 0)]) {
+  const doc = createDocument();
+  const path = createPath({ name: "p", subpaths: [{ closed: false, points }] });
+  const rect = createRect({ name: "r", transform: { x: 100, y: 100, rotation: 0, scaleX: 1, scaleY: 1 } });
+  doc.layers[0]!.children = [path, rect];
+  const fake = new FakeDocStore(doc);
+  const store = fake as unknown as DocStore;
+  const view = new ViewState();
+  view.toggleSnap();
+  const viewport = view.viewport;
+  viewport.setSize(1000, 800);
+  const selection = new Selection();
+  const overlays: (Overlay | null)[] = [];
+  const tools: ToolId[] = [];
+  const measureText = (n: { width: number; height: number }) => ({ x: 0, y: 0, width: n.width, height: n.height });
+  const ctx: ToolContext = {
+    store,
+    viewport,
+    selection,
+    setOverlay: (o) => overlays.push(o),
+    measureText,
+    setTool: (id) => tools.push(id),
+    snapper: (exclude) => new Snapper(store.getSnapshot().document!, exclude, viewport, view.getSnapshot(), measureText),
+  };
+  const at = (page: Point, mods: Partial<ToolPointer> = {}): ToolPointer => ({
+    page,
+    screen: viewport.toScreen(page),
+    shift: false,
+    alt: false,
+    ctrl: false,
+    button: 0,
+    ...mods,
+  });
+  const tool = nodesTool();
+  const click = (p: Point, mods: Partial<ToolPointer> = {}) => {
+    tool.onPointerDown(at(p, mods), ctx);
+    tool.onPointerUp(at(p, mods), ctx);
+  };
+  const drag = (from: Point, to: Point, mods: Partial<ToolPointer> = {}) => {
+    tool.onPointerDown(at(from, mods), ctx);
+    tool.onPointerMove(at(to, mods), ctx);
+    tool.onPointerUp(at(to, mods), ctx);
+  };
+  const key = (k: string) => {
+    const e = new KeyboardEvent("keydown", { key: k });
+    return tool.onKey!(e, ctx);
+  };
+  const subpath = () => (findNode(fake.doc, path.id)!.node as PathNode).subpaths[0]!;
+  return { fake, ctx, selection, overlays, tools, at, tool, click, drag, key, path, rect, subpath, view };
+}
+
+describe("nodes tool: nodes", () => {
+  it("dragging the node at (10,0) to (15,5) sends one Nodos edit and the point lands there", async () => {
+    const { fake, selection, path, drag, click, subpath } = setup();
+    selection.set([path.id]);
+    click({ x: 10, y: 0 });
+    drag({ x: 10, y: 0 }, { x: 15, y: 5 });
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.execs[0]!.label).toBe("Nodos");
+    expect(subpath().points[1]).toMatchObject({ x: 15, y: 5 });
+    expect(subpath().points[0]).toMatchObject({ x: 0, y: 0 });
+  });
+
+  it("previews the drag and sends nothing until release; Esc cancels it", async () => {
+    const { fake, selection, path, tool, at, ctx, key } = setup();
+    selection.set([path.id]);
+    tool.onPointerDown(at({ x: 10, y: 0 }), ctx);
+    tool.onPointerMove(at({ x: 15, y: 5 }), ctx);
+    expect(fake.preview).not.toBeNull();
+    expect(fake.execs).toHaveLength(0);
+    expect(key("Escape")).toBe(true);
+    expect(fake.preview).toBeNull();
+    tool.onPointerUp(at({ x: 15, y: 5 }), ctx);
+    await tick();
+    expect(fake.execs).toHaveLength(0);
+  });
+
+  it("a click on the middle of a straight segment sends Agregar nodo and selects the new node", async () => {
+    const { fake, selection, path, click, subpath, tool, ctx } = setup();
+    selection.set([path.id]);
+    click({ x: 5, y: 0 });
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Agregar nodo"]);
+    expect(subpath().points).toHaveLength(4);
+    expect(subpath().points[1]).toMatchObject({ x: 5, y: 0 });
+    const shown = tool.overlay!(ctx)!.nodes!;
+    expect(shown.map((n) => n.selected)).toEqual([false, true, false, false]);
+  });
+
+  it("a click on a segment of a line converts it to a path first", async () => {
+    const { fake, selection, ctx, tool, at } = setup();
+    const line = createLine({ points: [{ x: 0, y: 50 }, { x: 40, y: 50 }] });
+    fake.doc.layers[0]!.children.push(line);
+    fake.setDocument(fake.doc);
+    selection.set([line.id]);
+    tool.onPointerDown(at({ x: 20, y: 50 }), ctx);
+    tool.onPointerUp(at({ x: 20, y: 50 }), ctx);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Agregar nodo"]);
+    expect(findNode(fake.doc, line.id)!.node.type).toBe("path");
+  });
+
+  it("two selected nodes and Supr send Eliminar nodos", async () => {
+    const { fake, selection, path, click, key, subpath } = setup([pt(0, 0), pt(10, 0), pt(20, 0), pt(30, 0)]);
+    selection.set([path.id]);
+    click({ x: 10, y: 0 });
+    click({ x: 20, y: 0 }, { shift: true });
+    expect(key("Delete")).toBe(true);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Eliminar nodos"]);
+    expect(subpath().points.map((p) => p.x)).toEqual([0, 30]);
+  });
+
+  it("Supr without selected nodes is left to the global action", () => {
+    const { selection, path, key } = setup();
+    selection.set([path.id]);
+    expect(key("Delete")).toBe(false);
+    expect(key("Backspace")).toBe(false);
+  });
+
+  it("shift-click removes a node from the selection", () => {
+    const { selection, path, click, tool, ctx } = setup();
+    selection.set([path.id]);
+    click({ x: 10, y: 0 });
+    click({ x: 20, y: 0 }, { shift: true });
+    expect(tool.overlay!(ctx)!.nodes!.map((n) => n.selected)).toEqual([false, true, true]);
+    click({ x: 10, y: 0 }, { shift: true });
+    expect(tool.overlay!(ctx)!.nodes!.map((n) => n.selected)).toEqual([false, false, true]);
+  });
+
+  it("a marquee from empty space selects the nodes inside", () => {
+    const { selection, path, drag, tool, ctx } = setup();
+    selection.set([path.id]);
+    drag({ x: 8, y: -5 }, { x: 22, y: 5 });
+    expect(tool.overlay!(ctx)!.nodes!.map((n) => n.selected)).toEqual([false, true, true]);
+  });
+
+  it("a double click on a corner node with neighbours sends Tipo de nodo: smooth, with handles", async () => {
+    const { fake, selection, path, tool, ctx, at, subpath } = setup();
+    selection.set([path.id]);
+    tool.onPointerDown(at({ x: 10, y: 0 }, { detail: 1 }), ctx);
+    tool.onPointerUp(at({ x: 10, y: 0 }, { detail: 1 }), ctx);
+    tool.onPointerDown(at({ x: 10, y: 0 }, { detail: 2 }), ctx);
+    tool.onPointerUp(at({ x: 10, y: 0 }, { detail: 2 }), ctx);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Tipo de nodo"]);
+    const p = subpath().points[1]!;
+    expect(p.kind).toBe("smooth");
+    expect(p.in).not.toBeNull();
+    expect(p.out).not.toBeNull();
+  });
+
+  it("a double click on a smooth node makes it a corner", async () => {
+    const { fake, selection, path, tool, ctx, at, subpath } = setup([pt(0, 0), pt(10, 0, { kind: "smooth", in: { x: 5, y: 0 }, out: { x: 15, y: 0 } }), pt(20, 0)]);
+    selection.set([path.id]);
+    tool.onPointerDown(at({ x: 10, y: 0 }, { detail: 2 }), ctx);
+    tool.onPointerUp(at({ x: 10, y: 0 }, { detail: 2 }), ctx);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Tipo de nodo"]);
+    expect(subpath().points[1]).toMatchObject({ kind: "corner", in: null, out: null });
+  });
+});
+
+describe("nodes tool: handles", () => {
+  const sym = () => [pt(0, 0), pt(10, 0, { kind: "symmetric", in: { x: 5, y: 0 }, out: { x: 15, y: 0 } }), pt(20, 0)];
+
+  it("dragging a handle moves the opposite one too", async () => {
+    const { fake, selection, path, click, drag, subpath } = setup(sym());
+    selection.set([path.id]);
+    click({ x: 10, y: 0 });
+    drag({ x: 15, y: 0 }, { x: 15, y: 5 });
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Nodos"]);
+    expect(subpath().points[1]!.out).toEqual({ x: 15, y: 5 });
+    expect(subpath().points[1]!.in).toEqual({ x: 5, y: -5 });
+  });
+
+  it("Alt breaks the symmetry: the opposite handle stays", async () => {
+    const { fake, selection, path, click, drag, subpath } = setup(sym());
+    selection.set([path.id]);
+    click({ x: 10, y: 0 });
+    drag({ x: 15, y: 0 }, { x: 15, y: 5 }, { alt: true });
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(subpath().points[1]!.out).toEqual({ x: 15, y: 5 });
+    expect(subpath().points[1]!.in).toEqual({ x: 5, y: 0 });
+  });
+
+  it("handles are shown only for the selected nodes", () => {
+    const { selection, path, click, tool, ctx } = setup(sym());
+    selection.set([path.id]);
+    expect(tool.overlay!(ctx)!.nodes!.every((n) => n.handles.length === 0)).toBe(true);
+    click({ x: 10, y: 0 });
+    expect(tool.overlay!(ctx)!.nodes![1]!.handles).toEqual([{ x: 5, y: 0 }, { x: 15, y: 0 }]);
+  });
+});
+
+describe("nodes tool: objects", () => {
+  it("a click on an object selects it; elsewhere it clears", () => {
+    const { selection, path, rect, click } = setup();
+    click({ x: 10, y: 0 });
+    expect(selection.ids).toEqual([path.id]);
+    click({ x: 105, y: 105 });
+    expect(selection.ids).toEqual([rect.id]);
+    click({ x: 300, y: 300 });
+    expect(selection.ids).toEqual([]);
+  });
+
+  it("picks the deepest object inside groups without entering them", async () => {
+    const { fake, selection, path, click } = setup();
+    const { createGroup } = await import("@vector/core");
+    const g = createGroup([path]);
+    fake.doc.layers[0]!.children = [g];
+    fake.setDocument(fake.doc);
+    click({ x: 10, y: 0 });
+    expect(selection.ids).toEqual([path.id]);
+  });
+
+  it("shows the outline and nodes of the selected path", () => {
+    const { selection, path, tool, ctx } = setup();
+    expect(tool.overlay!(ctx)?.nodes ?? []).toEqual([]);
+    selection.set([path.id]);
+    const o = tool.overlay!(ctx)!;
+    expect(o.nodes!.map((n) => n.p)).toEqual([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }]);
+    expect(o.outline).toHaveLength(1);
+    expect(o.outline![0]![0]).toEqual({ type: "M", x: 0, y: 0 });
+  });
+
+  it("with a rect selected it shows the convert hint", () => {
+    const { selection, rect, tool, ctx } = setup();
+    selection.set([rect.id]);
+    expect(tool.overlay!(ctx)!.hint).toBe("Convertí a trayecto (Ctrl+Shift+O) para editar sus nodos");
+  });
+
+  it("Esc deselects the nodes; a second Esc returns to Seleccionar", () => {
+    const { selection, path, click, key, tool, ctx, tools } = setup();
+    selection.set([path.id]);
+    click({ x: 10, y: 0 });
+    expect(key("Escape")).toBe(true);
+    expect(tool.overlay!(ctx)!.nodes!.every((n) => !n.selected)).toBe(true);
+    expect(tools).toEqual([]);
+    expect(key("Escape")).toBe(true);
+    expect(tools).toEqual(["select"]);
+  });
+
+  it("a double click on a path in the Select tool switches to Nodos with it selected", () => {
+    const { ctx, selection, path, at, tools } = setup([pt(0, 0), pt(30, 0), pt(30, 30), pt(0, 30)]);
+    (path.subpaths[0] as { closed: boolean }).closed = true;
+    const sel = selectTool();
+    const c = { x: 15, y: 15 };
+    sel.onPointerDown(at(c, { detail: 1 }), ctx);
+    sel.onPointerUp(at(c, { detail: 1 }), ctx);
+    sel.onPointerDown(at(c, { detail: 2 }), ctx);
+    sel.onPointerUp(at(c, { detail: 2 }), ctx);
+    expect(tools).toEqual(["nodes"]);
+    expect(selection.ids).toEqual([path.id]);
+  });
+});
+
+describe("nodes tool: the object changes during a drag", () => {
+  it("a document without the path cancels the drag: setPreview(null), no exec, a notice", async () => {
+    const { fake, selection, path, click, tool, at, ctx } = setup();
+    selection.set([path.id]);
+    click({ x: 10, y: 0 });
+    tool.onPointerDown(at({ x: 10, y: 0 }), ctx);
+    tool.onPointerMove(at({ x: 15, y: 5 }), ctx);
+    const without = createDocument();
+    without.layers[0]!.children = [];
+    fake.setDocument(without);
+    expect(fake.previews.at(-1)).toBeNull();
+    tool.onPointerUp(at({ x: 15, y: 5 }), ctx);
+    await tick();
+    expect(fake.execs).toHaveLength(0);
+    expect(fake.notices).toEqual([{ kind: "error", code: "NODE_GONE", message: "El objeto ya no existe" }]);
+  });
+
+  it("node selections that no longer exist are dropped when the document changes", () => {
+    const { fake, selection, path, click, tool, ctx } = setup();
+    selection.set([path.id]);
+    click({ x: 20, y: 0 });
+    fake.doc = {
+      ...fake.doc,
+      layers: [
+        {
+          ...fake.doc.layers[0]!,
+          children: [{ ...path, subpaths: [{ closed: false, points: [pt(0, 0), pt(10, 0)] }] }, ...fake.doc.layers[0]!.children.slice(1)],
+        },
+      ],
+    };
+    fake.setDocument(fake.doc);
+    expect(tool.overlay!(ctx)!.nodes!.map((n) => n.selected)).toEqual([false, false]);
+  });
+});
+
+describe("Convertir a trayecto", () => {
+  it("replaces the selected rect with deleteNode + createNode of the same id", async () => {
+    const doc = createDocument();
+    const rect = createRect({ name: "r" });
+    doc.layers[0]!.children = [rect];
+    const fake = new FakeDocStore(doc);
+    const selection = new Selection();
+    const registry = new ActionRegistry();
+    registerObjectActions(registry);
+    const ctx: ActionContext = { store: fake as unknown as DocStore, view: new ViewState(), selection };
+    const state = (): EditorState => ({ doc: fake.getSnapshot(), view: ctx.view.getSnapshot(), selection: selection.ids });
+    const action = registry.get("object.toPath")!;
+    expect(action.shortcut).toBe("Ctrl+Shift+O");
+    expect(action.enabled(state())).toBe(false);
+    selection.set([rect.id]);
+    expect(action.enabled(state())).toBe(true);
+    await action.run(ctx);
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.execs[0]!.label).toBe("Convertir a trayecto");
+    const types = fake.execs[0]!.commands.map((c) => c.type);
+    expect(types).toEqual(["deleteNode", "createNode"]);
+    const create = fake.execs[0]!.commands[1]!;
+    expect(create.type === "createNode" && create.node.id).toBe(rect.id);
+    expect(findNode(fake.doc, rect.id)!.node.type).toBe("path");
+  });
+});

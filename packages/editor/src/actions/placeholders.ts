@@ -43,6 +43,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["object.ungroup", "Desagrupar", "Ctrl+Shift+G"],
     ["object.clip", "Crear máscara de recorte", "Ctrl+7"],
     ["object.releaseClip", "Soltar máscara", "Ctrl+Alt+7"],
+    ["object.toPath", "Convertir a trayecto", "Ctrl+Shift+O"],
     ["object.forward", "Traer adelante", "Ctrl+]"],
     ["object.backward", "Enviar atrás", "Ctrl+["],
     ["object.front", "Al frente", "Ctrl+Shift+]"],

@@ -29,7 +29,7 @@ import type { Tool, ToolContext, ToolPointer } from "./types";
 /** A drag shorter than this (screen px, both axes) is a click. */
 const CLICK_PX = 3;
 /** Hit-testing reach around shapes and lines, screen px. */
-const HIT_PX = 4;
+export const HIT_PX = 4;
 /** Shift snaps rotations to this step, degrees. */
 const ROTATE_STEP = 15;
 
@@ -74,12 +74,17 @@ const boxOf = (a: Point, b: Point): Box => ({
 });
 
 /**
- * What a double click on a path, a line or a text does (Task 7 sends paths and lines to the Nodes
- * tool, Task 9 edits texts). True when it took the click. For now it takes nothing.
+ * What a double click on a path, a line or a text does: paths and lines go to the Nodes tool with
+ * the object selected (texts are edited by Task 9). True when it took the click.
  */
-export const onDoubleClickNode = (_node: SceneNode): boolean => false;
+export const onDoubleClickNode = (node: SceneNode, ctx: ToolContext): boolean => {
+  if ((node.type !== "path" && node.type !== "line") || !ctx.setTool) return false;
+  ctx.selection.set([node.id]);
+  ctx.setTool("nodes");
+  return true;
+};
 
-export type SelectOptions = { onDoubleClickNode?: (node: SceneNode) => boolean };
+export type SelectOptions = { onDoubleClickNode?: (node: SceneNode, ctx: ToolContext) => boolean };
 
 /**
  * Seleccionar (V). A click selects the object under the pointer (Shift adds or removes it; on
@@ -282,7 +287,7 @@ export function selectTool(options: SelectOptions = {}): Tool {
           reset();
           return;
         }
-        if ((node?.type === "path" || node?.type === "line" || node?.type === "text") && doubleClickNode(node)) {
+        if ((node?.type === "path" || node?.type === "line" || node?.type === "text") && doubleClickNode(node, ctx)) {
           reset();
           return;
         }

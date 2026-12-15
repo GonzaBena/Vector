@@ -7,6 +7,7 @@ import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import type { Selection } from "../edit/selection";
 import { Snapper } from "../edit/snapper";
 import { handTool } from "../tools/hand";
+import { nodesTool } from "../tools/nodes";
 import { selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
 import {
@@ -155,7 +156,14 @@ function mountSurface(m: Mount): () => void {
         const ids = m.selection.ids;
         const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
         const scoped = m.selection.scope !== null ? selectionBox(doc, [m.selection.scope], measureText) : null;
-        drawOverlay(g, { ...overlay, ...(frame ? { selection: frame } : {}), ...(scoped ? { scope: scoped } : {}) }, vp, dpr);
+        const tool = activeTool();
+        const shownFrame = frame && !tool?.frameless ? frame : null;
+        drawOverlay(
+          g,
+          { ...tool?.overlay?.(ctx), ...overlay, ...(shownFrame ? { selection: shownFrame } : {}), ...(scoped ? { scope: scoped } : {}) },
+          vp,
+          dpr,
+        );
         // While fonts/images are arriving a failure is expected; say it only once they are in.
         const next = err && !cache.loading ? err.message : null;
         if (next !== problem) m.setProblem((problem = next));
@@ -223,6 +231,7 @@ function mountSurface(m: Mount): () => void {
   const hand = handTool();
   const tools: Partial<Record<CanvasToolId, Tool>> = {
     select: selectTool(),
+    nodes: nodesTool(),
     rect: shapeTool("rect"),
     ellipse: shapeTool("ellipse"),
     line: shapeTool("line"),
@@ -255,6 +264,7 @@ function mountSurface(m: Mount): () => void {
       invalidate(true);
     },
     measureText,
+    setTool: (id) => view.setTool(id),
     snapper: (exclude) => {
       const doc = store.getSnapshot().document;
       if (doc === null) throw new Error("snapper without a document");

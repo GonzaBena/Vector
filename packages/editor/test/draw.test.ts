@@ -264,6 +264,28 @@ describe("snap guides and grid", () => {
     expect(Math.abs((lines[2]!.args[1] as number) - y)).toBeLessThan(1);
   });
 
+  it("drawOverlay draws the outline, 6 px node squares (filled when selected) and 5 px handle circles", () => {
+    const ctx = recordingContext();
+    const v = viewport(1, 0, 0, 1000, 800);
+    drawOverlay(
+      ctx,
+      {
+        outline: [[{ type: "M", x: 0, y: 0 }, { type: "L", x: 10, y: 0 }]],
+        nodes: [
+          { p: { x: 0, y: 0 }, selected: true, handles: [{ x: 3, y: 3 }] },
+          { p: { x: 10, y: 0 }, selected: false, handles: [] },
+        ],
+      },
+      v,
+    );
+    expect(ctx.calls.filter((c) => c.name === "fillRect").map((c) => c.args.slice(2))).toEqual([[6, 6], [6, 6]]);
+    const fills = ctx.calls.filter((c) => c.name === "fillStyle=").map((c) => c.args[0]);
+    expect(fills.slice(-2)).toEqual(["#4c8dff", "#ffffff"]);
+    const arc = ctx.calls.find((c) => c.name === "arc")!;
+    expect(arc.args[2]).toBe(2.5);
+    expect(ctx.calls.some((c) => c.name === "stroke")).toBe(true);
+  });
+
   it("drawGrid paints 5 mm and 10 mm lines; the 5 mm ones go when under 4 px apart", () => {
     const page = { width: 40, height: 20 };
     const near = recordingContext();

@@ -1,0 +1,387 @@
+import {
+  deleteNodesCommands,
+  findNode,
+  insertNodeCommands,
+  isEditable,
+  moveHandleCommands,
+  moveNodesCommands,
+  nodePositions,
+  hitTest,
+  pathHit,
+  setNodeKindCommands,
+  type Box,
+  type Command,
+  type Guide,
+  type HandleRef,
+  type NodeRef,
+  type Point,
+  type VectorDocument,
+} from "@vector/core";
+import { execEdit } from "../edit/run-edit";
+import type { Snapper } from "../edit/snapper";
+import { nodeKey, nodesOverlay } from "./nodes-overlay";
+import { HIT_PX } from "./select";
+import type { Tool, ToolContext, ToolPointer } from "./types";
+
+/** A drag shorter than this (screen px, both axes) is a click. */
+const CLICK_PX = 3;
+export const CONVERT_HINT = "Convertí a trayecto (Ctrl+Shift+O) para editar sus nodos";
+
+type Sel = { id: string; ref: NodeRef };
+type Grab =
+  | { kind: "nodes"; pivot: Point }
+  | { kind: "handle"; id: string; ref: HandleRef; origin: Point }
+  | { kind: "segment"; id: string; subpath: number; segment: number; t: number }
+  | { kind: "marquee"; base: Sel[] }
+  | { kind: "object" };
+/** What a press without a drag does. */
+type Click = { kind: "toggle" | "only"; node: Sel } | { kind: "type"; node: Sel } | { kind: "clear" } | null;
+
+const boxOf = (a: Point, b: Point): Box => ({
+  x: Math.min(a.x, b.x),
+  y: Math.min(a.y, b.y),
+  width: Math.abs(b.x - a.x),
+  height: Math.abs(b.y - a.y),
+});
+const inside = (b: Box, p: Point) => p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height;
+const sameNode = (a: Sel, b: Sel) => a.id === b.id && a.ref.subpath === b.ref.subpath && a.ref.point === b.ref.point;
+
+/** Whether `id` is a path or a line that can be edited node by node. */
+const editsNodes = (doc: VectorDocument, id: string) => {
+  const t = findNode(doc, id)?.node.type;
+  return (t === "path" || t === "line") && isEditable(doc, id);
+};
+
+/** The deepest object under `p`, going into groups without entering them (locked ones are never picked). */
+function deepest(doc: VectorDocument, p: Point, tol: number, ctx: ToolContext): string | null {
+  let hit = hitTest(doc, p, tol, ctx.measureText);
+  for (;;) {
+    const node = hit === null ? null : findNode(doc, hit)?.node;
+    if (!node || node.type !== "group") return hit;
+    hit = hitTest(doc, p, tol, ctx.measureText, { scope: node.id });
+  }
+}
+
+/**
+ * Nodos (A). Shows the nodes of the selected paths and lines (the handles of the selected nodes).
+ * A click on an object selects it (the deepest one under the pointer); on a node selects it (Shift
+ * adds or removes); on a segment inserts a node; a drag from empty space selects the nodes inside
+ * the box. Dragging nodes or a handle (Alt: breaks the symmetry) is a preview, released it sends
+ * one edit, Esc cancels it. A double click on a node switches corner/smooth; Supr deletes the
+ * selected nodes. Esc deselects the nodes, and then goes back to Seleccionar.
+ */
+export function nodesTool(): Tool {
+  let nodes: Sel[] = [];
+  let start: ToolPointer | null = null;
+  let grab: Grab | null = null;
+  let click: Click = null;
+  let dragging = false;
+  let unwatch: (() => void) | null = null;
+  let snapper: Snapper | null = null;
+  /** The objects the gesture edits. */
+  let ids: string[] = [];
+
+  const reset = () => {
+    unwatch?.();
+    unwatch = null;
+    start = null;
+    grab = null;
+    click = null;
+    dragging = false;
+    snapper = null;
+    ids = [];
+  };
+
+  const cancel = (ctx: ToolContext) => {
+    const previewing = dragging && grab !== null && (grab.kind === "nodes" || grab.kind === "handle");
+    reset();
+    if (previewing) ctx.store.setPreview(null);
+    ctx.setOverlay(null);
+  };
+
+  /** The selected path and line objects that can still be edited. */
+  const targets = (doc: VectorDocument, ctx: ToolContext) => ctx.selection.ids.filter((id) => editsNodes(doc, id));
+
+  /** Drops the selected nodes that no longer exist (or whose object is no longer selected). */
+  const prune = (doc: VectorDocument | null, ctx: ToolContext) => {
+    const have = new Map<string, Set<string>>();
+    const keys = (id: string) => {
+      let s = have.get(id);
+      if (!s) have.set(id, (s = new Set(doc === null || !ctx.selection.ids.includes(id) ? [] : nodePositions(doc, id).map((n) => nodeKey(id, n.ref)))));
+      return s;
+    };
+    nodes = nodes.filter((n) => keys(n.id).has(nodeKey(n.id, n.ref)));
+  };
+
+  const watch = (ctx: ToolContext) => {
+    let seen = ctx.store.getSnapshot().document;
+    unwatch = ctx.store.subscribe(() => {
+      const doc = ctx.store.getSnapshot().document;
+      if (doc === seen) return;
+      seen = doc;
+      prune(doc, ctx);
+      const lost = ids.find((id) => doc === null || !editsNodes(doc, id));
+      if (lost === undefined) return;
+      const shown = dragging;
+      cancel(ctx);
+      if (shown) report(ctx, doc, lost);
+    });
+  };
+
+  const report = (ctx: ToolContext, doc: VectorDocument | null, lost: string) => {
+    const gone = doc === null || findNode(doc, lost) === null;
+    ctx.store.report({ kind: "error", code: "NODE_GONE", message: gone ? "El objeto ya no existe" : "El objeto se bloqueó" });
+  };
+
+  /** The nodes of each object being moved. */
+  const byObject = () => {
+    const m = new Map<string, NodeRef[]>();
+    for (const n of nodes) m.set(n.id, [...(m.get(n.id) ?? []), n.ref]);
+    return m;
+  };
+
+  /** The commands of the drag from `from` to `e`, and the snap guides to show. */
+  const edit = (doc: VectorDocument, from: Point, e: ToolPointer, g: Grab, snap: Snapper | null): { commands: Command[]; guides: Guide[] } => {
+    const delta = { x: e.page.x - from.x, y: e.page.y - from.y };
+    if (g.kind === "nodes") {
+      const want = { x: g.pivot.x + delta.x, y: g.pivot.y + delta.y };
+      const s = snap ? snap.point(want, e) : { p: want, guides: [] };
+      const dx = s.p.x - g.pivot.x;
+      const dy = s.p.y - g.pivot.y;
+      if (dx === 0 && dy === 0) return { commands: [], guides: s.guides };
+      const commands = [...byObject()].flatMap(([id, refs]) => moveNodesCommands(doc, id, refs, dx, dy));
+      return { commands, guides: s.guides };
+    }
+    if (g.kind === "handle") {
+      const want = { x: g.origin.x + delta.x, y: g.origin.y + delta.y };
+      const s = snap ? snap.point(want, e) : { p: want, guides: [] };
+      return { commands: moveHandleCommands(doc, g.id, g.ref, s.p, { breakSymmetry: e.alt }), guides: s.guides };
+    }
+    return { commands: [], guides: [] };
+  };
+
+  /** The node or handle of the selected objects under `p`: handles of selected nodes first. */
+  const grabAt = (doc: VectorDocument, p: Point, tol: number, ctx: ToolContext) => {
+    const objs = [...targets(doc, ctx)].reverse();
+    let handle: { id: string; ref: HandleRef; at: Point; d: number } | null = null;
+    let node: { id: string; ref: NodeRef; at: Point; d: number } | null = null;
+    for (const id of objs) {
+      for (const n of nodePositions(doc, id)) {
+        const d = Math.hypot(n.p.x - p.x, n.p.y - p.y);
+        if (d <= tol && (!node || d < node.d)) node = { id, ref: n.ref, at: n.p, d };
+        if (!nodes.some((s) => sameNode(s, { id, ref: n.ref }))) continue;
+        for (const side of ["in", "out"] as const) {
+          const h = n[side];
+          if (!h) continue;
+          const hd = Math.hypot(h.x - p.x, h.y - p.y);
+          if (hd <= tol && (!handle || hd < handle.d)) handle = { id, ref: { ...n.ref, side }, at: h, d: hd };
+        }
+      }
+    }
+    if (handle) return { handle };
+    if (node) return { node };
+    for (const id of objs) {
+      const h = pathHit(doc, id, p, tol);
+      if (h?.kind === "segment") return { segment: { id, subpath: h.subpath, segment: h.segment, t: h.t } };
+    }
+    return {};
+  };
+
+  return {
+    id: "nodes",
+    cursor: "default",
+    frameless: true,
+
+    overlay(ctx) {
+      const doc = ctx.store.displayDocument;
+      if (doc === null) return null;
+      prune(ctx.store.getSnapshot().document, ctx);
+      const shown = targets(doc, ctx);
+      const convert = ctx.selection.ids.some((id) => {
+        const t = findNode(doc, id)?.node.type;
+        return t === "rect" || t === "ellipse";
+      });
+      const sel = new Set(nodes.map((n) => nodeKey(n.id, n.ref)));
+      const o = shown.length > 0 ? nodesOverlay(doc, shown, sel) : {};
+      return { ...o, ...(convert ? { hint: CONVERT_HINT } : {}) };
+    },
+
+    onPointerDown(e, ctx) {
+      reset();
+      const doc = ctx.store.getSnapshot().document;
+      if (doc === null) return;
+      prune(doc, ctx);
+      start = e;
+      const tol = HIT_PX / ctx.viewport.pxPerMm();
+      const found = grabAt(doc, e.page, tol, ctx);
+
+      if (found.handle) {
+        const { id, ref, at } = found.handle;
+        grab = { kind: "handle", id, ref, origin: at };
+        ids = [id];
+        snapper = ctx.snapper(ids);
+        watch(ctx);
+        return;
+      }
+      if (found.node) {
+        const { id, ref, at } = found.node;
+        const node: Sel = { id, ref };
+        const selected = nodes.some((n) => sameNode(n, node));
+        if (e.shift) {
+          if (!selected) nodes = [...nodes, node];
+          else click = { kind: "toggle", node };
+        } else if (!selected) nodes = [node];
+        else if (nodes.length > 1) click = { kind: "only", node };
+        if ((e.detail ?? 1) >= 2 && !e.shift) click = { kind: "type", node };
+        grab = { kind: "nodes", pivot: at };
+        ids = [...new Set(nodes.map((n) => n.id))];
+        snapper = ctx.snapper(ids);
+        watch(ctx);
+        ctx.setOverlay(null);
+        return;
+      }
+      if (found.segment) {
+        grab = { kind: "segment", ...found.segment, };
+        ids = [found.segment.id];
+        return;
+      }
+      const hit = deepest(doc, e.page, tol, ctx);
+      if (hit !== null && !ctx.selection.ids.includes(hit)) {
+        if (e.shift) ctx.selection.toggle(hit);
+        else ctx.selection.set([hit]);
+        nodes = nodes.filter((n) => ctx.selection.ids.includes(n.id));
+        grab = { kind: "object" };
+        return;
+      }
+      grab = { kind: "marquee", base: e.shift ? nodes : [] };
+      click = e.shift ? null : { kind: "clear" };
+    },
+
+    onPointerMove(e, ctx) {
+      if (start === null || grab === null) return;
+      if (!dragging) {
+        if (Math.abs(e.screen.x - start.screen.x) < CLICK_PX && Math.abs(e.screen.y - start.screen.y) < CLICK_PX) return;
+        dragging = true;
+      }
+      if (grab.kind === "marquee") {
+        ctx.setOverlay({ marquee: boxOf(start.page, e.page) });
+        return;
+      }
+      if (grab.kind !== "nodes" && grab.kind !== "handle") return;
+      const doc = ctx.store.getSnapshot().document;
+      if (doc === null) return;
+      const { commands, guides } = edit(doc, start.page, e, grab, snapper);
+      ctx.store.setPreview(commands);
+      ctx.setOverlay(guides.length > 0 ? { guides } : null);
+    },
+
+    onPointerUp(e, ctx) {
+      if (start === null || grab === null) return;
+      const g = grab;
+      const c = click;
+      const from = start.page;
+      const wasDragging = dragging;
+      const snap = snapper;
+      const gestureIds = ids;
+      reset();
+      const doc = ctx.store.getSnapshot().document;
+      if (!wasDragging) {
+        if (g.kind === "segment") {
+          const { id, subpath, segment, t } = g;
+          let ref: NodeRef | null = null;
+          void execEdit(
+            ctx.store,
+            (now) => {
+              if (!editsNodes(now, id)) return [];
+              try {
+                const made = insertNodeCommands(now, id, subpath, segment, t);
+                ref = made.ref;
+                return made.commands;
+              } catch {
+                return [];
+              }
+            },
+            "Agregar nodo",
+          ).then((done) => {
+            if (done && ref !== null) {
+              nodes = [{ id, ref }];
+              ctx.setOverlay(null);
+            }
+          });
+          return;
+        }
+        if (c?.kind === "toggle") nodes = nodes.filter((n) => !sameNode(n, c.node));
+        else if (c?.kind === "only") nodes = [c.node];
+        else if (c?.kind === "clear") {
+          nodes = [];
+          ctx.selection.clear();
+        } else if (c?.kind === "type") {
+          const { id, ref } = c.node;
+          void execEdit(
+            ctx.store,
+            (now) => {
+              const cur = nodePositions(now, id).find((n) => n.ref.subpath === ref.subpath && n.ref.point === ref.point);
+              return cur === undefined ? [] : setNodeKindCommands(now, id, [ref], cur.kind === "corner" ? "smooth" : "corner");
+            },
+            "Tipo de nodo",
+          );
+        }
+        ctx.setOverlay(null);
+        return;
+      }
+      ctx.setOverlay(null);
+      if (g.kind === "marquee") {
+        if (doc === null) return;
+        const box = boxOf(from, e.page);
+        const found: Sel[] = targets(doc, ctx).flatMap((id) =>
+          nodePositions(doc, id).filter((n) => inside(box, n.p)).map((n) => ({ id, ref: n.ref })),
+        );
+        nodes = [...g.base, ...found.filter((n) => !g.base.some((b) => sameNode(b, n)))];
+        return;
+      }
+      if (g.kind !== "nodes" && g.kind !== "handle") return;
+      void execEdit(
+        ctx.store,
+        (now) => {
+          const lost = gestureIds.find((id) => !editsNodes(now, id));
+          const { commands } = lost === undefined ? edit(now, from, e, g, snap) : { commands: [] };
+          if (commands.length === 0) ctx.store.setPreview(null);
+          if (lost !== undefined) report(ctx, now, lost);
+          return commands;
+        },
+        "Nodos",
+      );
+    },
+
+    onPointerCancel(ctx) {
+      if (start !== null) cancel(ctx);
+    },
+
+    onKey(e, ctx) {
+      if (e.key === "Escape") {
+        if (start !== null) cancel(ctx);
+        else if (nodes.length > 0) {
+          nodes = [];
+          ctx.setOverlay(null);
+        } else ctx.setTool?.("select");
+        return true;
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && start === null && !e.ctrlKey && !e.metaKey) {
+        const doc = ctx.store.getSnapshot().document;
+        if (doc === null) return false;
+        prune(doc, ctx);
+        if (nodes.length === 0) return false;
+        const build = (d: VectorDocument) => [...byObject()].flatMap(([id, refs]) => deleteNodesCommands(d, id, refs));
+        if (build(doc).length === 0) return false;
+        void execEdit(ctx.store, build, "Eliminar nodos").then((done) => {
+          if (done) {
+            nodes = [];
+            ctx.setOverlay(null);
+          }
+        });
+        return true;
+      }
+      return false;
+    },
+  };
+}

@@ -7,6 +7,7 @@ import {
   isEditable,
   orderCommands,
   releaseClipCommands,
+  toPathCommands,
   ungroupCommands,
   type Command,
   type GroupNode,
@@ -193,6 +194,18 @@ export function registerObjectActions(r: ActionRegistry): void {
           if (done && doc !== null) selection.set(live(doc, next));
         });
       },
+    },
+    {
+      id: "object.toPath",
+      label: "Convertir a trayecto",
+      menu: "objeto",
+      shortcut: "Ctrl+Shift+O",
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && toPathCommands(x.doc, x.ids).length > 0;
+      },
+      run: ({ store, selection }) =>
+        execEdit(store, (doc) => toPathCommands(doc, live(doc, selection.ids)), "Convertir a trayecto").then(() => undefined),
     },
     ...ORDER.map(
       ([id, label, shortcut, where]): Action => ({

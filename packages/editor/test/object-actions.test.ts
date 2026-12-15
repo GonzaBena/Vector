@@ -51,6 +51,7 @@ describe("Objeto menu", () => {
       ["Desagrupar", "Ctrl+Shift+G"],
       ["Crear máscara de recorte", "Ctrl+7"],
       ["Soltar máscara", "Ctrl+Alt+7"],
+      ["Convertir a trayecto", "Ctrl+Shift+O"],
       ["Traer adelante", "Ctrl+]"],
       ["Enviar atrás", "Ctrl+["],
       ["Al frente", "Ctrl+Shift+]"],

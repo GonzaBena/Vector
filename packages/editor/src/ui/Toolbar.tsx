@@ -12,7 +12,7 @@ const svg = (children: ReactNode) => (
 /** In design order; `null` is a separator. */
 const TOOLS: (Tool | null)[] = [
   { id: "select", label: "Seleccionar (V)", letter: "V", icon: svg(<path d="M5 3l14 8-6 2-3 6z" />) },
-  { id: "nodes", label: "Nodos (A)", letter: "A", plan3b: true, icon: svg(<path d="M5 3l14 8-6 2-3 6z" fill="currentColor" />) },
+  { id: "nodes", label: "Nodos (A)", letter: "A", icon: svg(<path d="M5 3l14 8-6 2-3 6z" fill="currentColor" />) },
   null,
   { id: "rect", label: "Rectángulo (M)", letter: "M", icon: svg(<rect x="4" y="6" width="16" height="12" rx="1" />) },
   { id: "ellipse", label: "Elipse (L)", letter: "L", icon: svg(<ellipse cx="12" cy="12" rx="8" ry="6" />) },
