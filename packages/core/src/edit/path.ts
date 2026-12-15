@@ -88,20 +88,37 @@ export function toPathCommands(doc: VectorDocument, ids: string[]): Command[] {
   return out;
 }
 
-/** The editable view of a path or line node: its path form, and how to write subpaths back. */
+/** Rects (without width/height/radius bindings) are node-edited as their path form; paths and lines always are. */
+export function editsAsPath(doc: VectorDocument, id: string): boolean {
+  const f = findNode(doc, id);
+  if (!f) return false;
+  if (f.node.type === "path" || f.node.type === "line") return true;
+  return f.node.type === "rect" && !f.node.bindings.some((b) => SIZE_BINDINGS.has(b.property));
+}
+
+/** The editable view of a path, line or rect node: its path form, and how to write subpaths back. */
 function editable(doc: VectorDocument, id: string) {
   const f = findNode(doc, id);
-  if (!f || (f.node.type !== "path" && f.node.type !== "line")) return null;
-  const isLine = f.node.type === "line";
-  const path = f.node.type === "path" ? f.node : toPathNode(f.node);
+  if (!f || !editsAsPath(doc, id)) return null;
+  const node = f.node as PathNode | LineNode | RectNode;
+  const isLine = node.type === "line";
+  const path = node.type === "path" ? node : toPathNode(node);
   const world = nodeWorldMatrix(doc, id);
-  const write = (subpaths: Sub[]): Command => ({
-    type: "updateNode",
-    id,
-    patch: isLine
-      ? { points: subpaths[0]!.points.map((p) => ({ x: p.x, y: p.y })) }
-      : { subpaths },
-  });
+  const write = (subpaths: Sub[]): Command[] => {
+    if (node.type === "rect") {
+      return [
+        { type: "deleteNode", id },
+        { type: "createNode", parentId: f.parent.id, index: f.index, node: { ...path, subpaths } },
+      ];
+    }
+    return [
+      {
+        type: "updateNode",
+        id,
+        patch: isLine ? { points: subpaths[0]!.points.map((p) => ({ x: p.x, y: p.y })) } : { subpaths },
+      },
+    ];
+  };
   return { path, world, isLine, write };
 }
 
@@ -214,7 +231,7 @@ export function moveNodesCommands(doc: VectorDocument, id: string, refs: NodeRef
   const e = editable(doc, id);
   if (!e) return [];
   const d = pageDeltaIn(e.world, dx, dy);
-  if (!d) return [];
+  if (!d || (Math.abs(d.x) < EPS && Math.abs(d.y) < EPS)) return [];
   const subs = cloneSubs(e.path.subpaths);
   const distinct = new Map(refs.map((r) => [`${r.subpath}:${r.point}`, r]));
   let moved = false;
@@ -227,7 +244,7 @@ export function moveNodesCommands(doc: VectorDocument, id: string, refs: NodeRef
     if (q.in) q.in = { x: q.in.x + d.x, y: q.in.y + d.y };
     if (q.out) q.out = { x: q.out.x + d.x, y: q.out.y + d.y };
   }
-  return moved ? [e.write(subs)] : [];
+  return moved ? e.write(subs) : [];
 }
 
 /** Drags a handle to page point `to`; the opposite one follows according to the node's kind. */
@@ -260,7 +277,7 @@ export function moveHandleCommands(
       q[other] = { x: q.x - vx * k, y: q.y - vy * k };
     }
   }
-  return [e.write(subs)];
+  return e.write(subs);
 }
 
 /** Splits segment `segment` of a subpath at `t` (de Casteljau) without changing the shape. */
@@ -301,8 +318,9 @@ export function insertNodeCommands(
     node = { x: s.x, y: s.y, in: hin, out: hout, kind: hin && hout ? "smooth" : "corner" };
   }
   pts.splice(segment + 1, 0, node);
-  const commands: Command[] = e.isLine ? [...toPathCommands(doc, [id])] : [];
-  commands.push({ type: "updateNode", id, patch: { subpaths: subs } });
+  const commands: Command[] = e.isLine
+    ? [...toPathCommands(doc, [id]), { type: "updateNode", id, patch: { subpaths: subs } }]
+    : e.write(subs);
   return { commands, ref: { subpath, point: segment + 1 } };
 }
 
@@ -327,7 +345,7 @@ export function deleteNodesCommands(doc: VectorDocument, id: string, refs: NodeR
     subs.push({ closed, points });
   });
   if (!changed) return [];
-  return subs.length === 0 ? [{ type: "deleteNode", id }] : [e.write(subs)];
+  return subs.length === 0 ? [{ type: "deleteNode", id }] : e.write(subs);
 }
 
 /** `corner` drops the handles; `smooth` aims them along the tangent through the neighbours. */
@@ -376,5 +394,5 @@ export function setNodeKindCommands(
     q.in = v ? { x: q.x - (tx * v.d) / 3, y: q.y - (ty * v.d) / 3 } : null;
     q.kind = q.in && q.out ? "smooth" : "corner";
   }
-  return changed ? [e.write(subs)] : [];
+  return changed ? e.write(subs) : [];
 }

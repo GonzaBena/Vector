@@ -1,12 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { createDocument, createEllipse, createGroup, createLine, createPath, createRect } from "../src/model/factory";
-import type { PathNode, PathPoint, Point, SceneNode, VectorDocument } from "../src/model/types";
+import type { Binding, PathNode, PathPoint, Point, SceneNode, VectorDocument } from "../src/model/types";
 import { applyCommand } from "../src/commands/apply";
 import type { Command } from "../src/commands/types";
 import { findNode } from "../src/model/tree";
 import { nodeToSubpaths, type Segment } from "../src/geometry/shapes";
 import {
   deleteNodesCommands,
+  editsAsPath,
   insertNodeCommands,
   moveHandleCommands,
   moveNodesCommands,
@@ -423,5 +424,49 @@ describe("pathHit", () => {
     const h = pathHit(doc, p.id, { x: 5, y: 7.6 }, 0.5) as { kind: string; t: number };
     expect(h.kind).toBe("segment");
     expect(h.t).toBeCloseTo(0.5, 1);
+  });
+});
+
+describe("rects edited as paths", () => {
+  const setup = (bindings: Binding[] = []) => {
+    const doc = createDocument();
+    const rect = createRect({ name: "r", width: 40, height: 20, transform: tr({ x: 10, y: 10 }), bindings });
+    doc.layers[0]!.children = [createRect({ name: "before" }), rect];
+    return { doc, rect };
+  };
+  it("editsAsPath: rect yes, rect with width/height/radius binding no, ellipse no", () => {
+    const { doc, rect } = setup();
+    expect(editsAsPath(doc, rect.id)).toBe(true);
+    for (const property of ["width", "height", "radius"] as const) {
+      const b = setup([{ property, variable: "v" }]);
+      expect(editsAsPath(b.doc, b.rect.id)).toBe(false);
+    }
+    const e = createEllipse({});
+    doc.layers[0]!.children.push(e);
+    expect(editsAsPath(doc, e.id)).toBe(false);
+  });
+  it("nodePositions of a square-cornered rect: four corners tl,tr,br,bl in page mm", () => {
+    const { doc, rect } = setup();
+    expect(nodePositions(doc, rect.id).map((n) => n.p)).toEqual([{ x: 10, y: 10 }, { x: 50, y: 10 }, { x: 50, y: 30 }, { x: 10, y: 30 }]);
+  });
+  it("moving a node replaces the rect with a path: same id, same index, one deleteNode + one createNode", () => {
+    const { doc, rect } = setup();
+    const cmds = moveNodesCommands(doc, rect.id, [{ subpath: 0, point: 1 }], 5, 0);
+    expect(cmds.map((c) => c.type)).toEqual(["deleteNode", "createNode"]);
+    const after = run(doc, cmds);
+    const f = findNode(after, rect.id)!;
+    expect(f.node.type).toBe("path");
+    expect(f.index).toBe(1);
+    expect(nodePositions(after, rect.id)[1]!.p).toEqual({ x: 55, y: 10 });
+  });
+  it("insert, delete, handle and kind commands also convert a rect", () => {
+    const { doc, rect } = setup();
+    expect(insertNodeCommands(doc, rect.id, 0, 0, 0.5).commands[0]!.type).toBe("deleteNode");
+    expect(deleteNodesCommands(doc, rect.id, [{ subpath: 0, point: 0 }])[0]!.type).toBe("deleteNode");
+    expect(setNodeKindCommands(doc, rect.id, [{ subpath: 0, point: 0 }], "smooth")[0]!.type).toBe("deleteNode");
+  });
+  it("a command that changes nothing on a rect returns [] (no conversion)", () => {
+    const { doc, rect } = setup();
+    expect(moveNodesCommands(doc, rect.id, [{ subpath: 0, point: 0 }], 0, 0)).toEqual([]);
   });
 });
