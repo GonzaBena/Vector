@@ -12,7 +12,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 | **Plan 2 — Servidor + MCP** | Render a PNG; servidor local en Node (archivos, sirve el editor, puente WebSocket); servidor MCP para que la IA abra, edite y exporte; importar PDF como capa de referencia para calcar | ✅ Terminado (2026-12-14) |
 | **Plan 3a — Editor visual, base** (`@vector/editor`) | Editor en el navegador servido por `vector serve`: abrir/crear/guardar, rectángulo, elipse, línea, seleccionar/mover/escalar/rotar, propiedades, capas, atajos, ediciones de Claude en vivo y deshacibles | ✅ Terminado (2026-12-14) |
 | **Plan 3b — Editor visual, resto** | Cuadrícula y snapping, entrar a grupos y máscaras de recorte, Nodos y Pluma, Texto, importar/exportar desde la UI, panel de Variables, cortar/copiar/pegar y soltar imágenes | ✅ Terminado (2026-12-15) |
-| **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando y los pendientes de abajo | ⏭️ Siguiente — plan por escribir |
+| **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando y los pendientes de abajo | ⏭️ Siguiente — plan escrito ([`docs/superpowers/plans/2026-12-15-vector-editor-polish.md`](docs/superpowers/plans/2026-12-15-vector-editor-polish.md)) |
 | **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI | Sin plan |
 
 ## Plan 2 — qué entregó
@@ -87,8 +87,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 
 ## Para retomar
 
-- **Próximo paso:** escribir el plan 3c en `docs/superpowers/plans/`, partiendo del diseño y de los
-  pendientes de abajo.
+- **Próximo paso:** ejecutar el plan 3c ([`docs/superpowers/plans/2026-12-15-vector-editor-polish.md`](docs/superpowers/plans/2026-12-15-vector-editor-polish.md)), tarea por tarea (Task 1 → Task 10).
 - **Siguiente: plan 3c.** Pendientes:
   - Preferencias: paso de las flechas configurable, cuadrícula configurable (tamaño) y lo de
     Configuración que se dejó afuera en 3a (otras unidades que no sean mm, idioma inglés, autosave en
