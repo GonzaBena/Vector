@@ -5,6 +5,7 @@ import {
   createPath,
   createRect,
   findNode,
+  nodePositions,
   type PathNode,
   type PathPoint,
   type Point,
@@ -343,5 +344,66 @@ describe("Convertir a trayecto", () => {
     const create = fake.execs[0]!.commands[1]!;
     expect(create.type === "createNode" && create.node.id).toBe(rect.id);
     expect(findNode(fake.doc, rect.id)!.node.type).toBe("path");
+  });
+});
+
+describe("nodes tool: edge cases", () => {
+  it("a node drag inside a rotated group lands the node at the pointer in page space", async () => {
+    const { fake, selection, path, click, drag } = setup();
+    const { createGroup } = await import("@vector/core");
+    const g = createGroup([path], { transform: { x: 50, y: 50, rotation: 90, scaleX: 1, scaleY: 1 } });
+    fake.doc.layers[0]!.children = [g];
+    fake.setDocument(fake.doc);
+    selection.set([path.id]);
+    const from = nodePositions(fake.doc, path.id)[1]!.p;
+    click(from);
+    const to = { x: from.x + 7, y: from.y - 4 };
+    drag(from, to);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Nodos"]);
+    const landed = nodePositions(fake.doc, path.id)[1]!.p;
+    expect(landed.x).toBeCloseTo(to.x, 6);
+    expect(landed.y).toBeCloseTo(to.y, 6);
+  });
+
+  it("deleting every node of a path sends one Eliminar nodos with a deleteNode and the selection drops the id", async () => {
+    const { fake, selection, path, drag, key } = setup([pt(0, 0), pt(10, 0)]);
+    selection.set([path.id]);
+    drag({ x: -5, y: -5 }, { x: 15, y: 5 });
+    expect(key("Delete")).toBe(true);
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.execs[0]!.label).toBe("Eliminar nodos");
+    expect(fake.execs[0]!.commands.map((c) => c.type)).toContain("deleteNode");
+    selection.prune(fake.doc);
+    expect(selection.ids).toEqual([]);
+  });
+
+  it("where a handle and a node overlap, the press grabs the handle", async () => {
+    const { fake, selection, path, click, drag, subpath } = setup([
+      pt(0, 0),
+      pt(10, 0, { kind: "smooth", in: { x: 5, y: 0 }, out: { x: 10.3, y: 0 } }),
+      pt(20, 0),
+    ]);
+    selection.set([path.id]);
+    click({ x: 10, y: 0 });
+    drag({ x: 10, y: 0 }, { x: 10, y: 6 });
+    await tick();
+    expect(subpath().points[1]).toMatchObject({ x: 10, y: 0 });
+    expect(subpath().points[1]!.out!.y).toBeCloseTo(6, 6);
+  });
+
+  it("Supr with the nodes of a line selected sends nothing and the line stays", async () => {
+    const { fake, selection, ctx, tool, at, key } = setup();
+    const line = createLine({ points: [{ x: 0, y: 50 }, { x: 40, y: 50 }] });
+    fake.doc.layers[0]!.children.push(line);
+    fake.setDocument(fake.doc);
+    selection.set([line.id]);
+    tool.onPointerDown(at({ x: 0, y: 50 }), ctx);
+    tool.onPointerUp(at({ x: 0, y: 50 }), ctx);
+    expect(key("Delete")).toBe(true);
+    await tick();
+    expect(fake.execs).toHaveLength(0);
+    expect(findNode(fake.doc, line.id)).not.toBeNull();
   });
 });

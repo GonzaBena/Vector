@@ -372,7 +372,8 @@ export function nodesTool(): Tool {
         prune(doc, ctx);
         if (nodes.length === 0) return false;
         const build = (d: VectorDocument) => [...byObject()].flatMap(([id, refs]) => deleteNodesCommands(d, id, refs));
-        if (build(doc).length === 0) return false;
+        // Nodes are selected but none can go (a line's): the key is theirs, the object stays.
+        if (build(doc).length === 0) return true;
         void execEdit(ctx.store, build, "Eliminar nodos").then((done) => {
           if (done) {
             nodes = [];

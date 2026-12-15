@@ -139,7 +139,11 @@ export async function listDir(
         entries.push(entry);
       }),
   );
-  entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name, "es") : a.kind === "dir" ? -1 : 1));
+  entries.sort((a, b) => {
+    // Folders first; among files (of any kind) alphabetical, a consistent order whatever readdir returns.
+    if ((a.kind === "dir") !== (b.kind === "dir")) return a.kind === "dir" ? -1 : 1;
+    return a.name.localeCompare(b.name, "es");
+  });
   const parent = dirname(dir);
   return { dir, parent: parent === dir ? null : parent, entries };
 }
