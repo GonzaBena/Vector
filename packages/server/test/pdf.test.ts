@@ -63,6 +63,17 @@ describe("pdfInfo", () => {
     expect(info.pages[0]!.height).toBeCloseTo(100, 1);
   });
 
+  it("clips CropBox to MediaBox and applies /UserUnit", async () => {
+    const { PDFName, PDFNumber } = await import("pdf-lib");
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([283.465, 283.465]); // 100x100 mm MediaBox
+    page.setCropBox(-50, -50, 500, 500); // larger than MediaBox -> clipped to 100x100 mm
+    page.node.set(PDFName.of("UserUnit"), PDFNumber.of(2)); // 2x -> 200x200 mm
+    const info = await pdfInfo(await pdf.save());
+    expect(info.pages[0]!.width).toBeCloseTo(200, 1);
+    expect(info.pages[0]!.height).toBeCloseTo(200, 1);
+  });
+
   it("garbage is INVALID_PDF", async () => {
     await expect(pdfInfo(new Uint8Array([1, 2, 3, 4]))).rejects.toMatchObject({ code: "INVALID_PDF" });
   });

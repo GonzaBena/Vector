@@ -79,6 +79,8 @@ const SESSION_OPS = new Set<string>([
 const MM_PER_INCH = 25.4;
 /** Largest PNG side an export may produce; beyond it the export fails instead of lowering the dpi. */
 const EXPORT_MAX_PX = 16384;
+/** Largest total pixel area (64 MP ≈ 256 MB RGBA) an export may allocate. */
+const EXPORT_MAX_PIXELS = 64_000_000;
 const IMPORT_DPI = 300;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -498,7 +500,9 @@ export class DocumentSession {
   }
 
   private async importPdf(op: Of<"importPdf">): Promise<EditResult> {
-    const bytes = await this.read(op.pdfPath);
+    const bytes =
+      op.pdfData !== undefined ? new Uint8Array(Buffer.from(op.pdfData, "base64")) : await this.read(op.pdfPath!);
+    const name = basename(op.pdfData !== undefined ? (op.fileName ?? "referencia.pdf") : op.pdfPath!);
     const info = await pdfInfo(bytes);
     const page = op.page ?? 1;
     const size = info.pages[page - 1];
@@ -509,11 +513,21 @@ export class DocumentSession {
       kind: "pdf",
       mime: "application/pdf",
       path: `assets/${id}.pdf`,
-      name: basename(op.pdfPath),
+      name,
     };
+    const x = op.center ? op.center.x - size.width / 2 : 0;
+    const y = op.center ? op.center.y - size.height / 2 : 0;
     const node = createReference(
       id,
-      { name: asset.name, page, width: size.width, height: size.height, locked: true, opacity: 0.5 },
+      {
+        name: asset.name,
+        page,
+        width: size.width,
+        height: size.height,
+        transform: { x, y, rotation: 0, scaleX: 1, scaleY: 1 },
+        locked: true,
+        opacity: 0.5,
+      },
       this.doc.colorMode,
     );
     const { parentId, pre } = this.target(op.parentId);
@@ -537,15 +551,15 @@ export class DocumentSession {
   }
 
   /**
-   * Embeds every font the document needs that is not embedded yet, as its own history entry.
-   * NOT serialized with apply(): callers must hold the Workspace's lock for this document's path.
+   * Embeds every font the document needs that is not embedded yet, silently (no undo entry and
+   * without marking a clean document dirty). NOT serialized with apply(): callers must hold the
+   * Workspace's lock for this document's path.
    */
   async embedFontsUnlocked(): Promise<void> {
     const { commands, assets } = await ensureFontAssets(this.file, this.deps.systemFonts);
     if (commands.length === 0) return;
-    this.history.execute({ type: "batch", label: "embedFonts", commands });
+    this.history.applySilent({ type: "batch", label: "embedFonts", commands });
     for (const [id, b] of assets) this.bytes.set(id, b);
-    this.isDirty = true;
     this.ver++;
   }
 
@@ -590,15 +604,19 @@ export class DocumentSession {
       case "png": {
         const requested = op.dpi ?? 300;
         const { width, height } = file.document.page;
+        const pxW = (width * requested) / MM_PER_INCH;
+        const pxH = (height * requested) / MM_PER_INCH;
+        const maxDpiBySide = (EXPORT_MAX_PX * MM_PER_INCH) / Math.max(width, height);
+        const maxDpiByArea = Math.sqrt((EXPORT_MAX_PIXELS * MM_PER_INCH * MM_PER_INCH) / (width * height));
         const tooBig = () => {
-          const maxDpi = Math.floor((EXPORT_MAX_PX * MM_PER_INCH) / Math.max(width, height));
+          const maxDpi = Math.floor(Math.min(maxDpiBySide, maxDpiByArea));
           return new VectorError(
             "EXPORT_FAILED",
-            `png at ${requested} dpi is too large: this page allows at most ${maxDpi} dpi (limited to ${EXPORT_MAX_PX} px per side)`,
+            `png at ${requested} dpi is too large: this page allows at most ${maxDpi} dpi (limited to ${EXPORT_MAX_PX} px per side and 64 MP)`,
           );
         };
         // Checked up front so an oversized page is not rendered at all; renderPng's dpi is the final word.
-        if ((Math.max(width, height) * requested) / MM_PER_INCH > EXPORT_MAX_PX + 0.5) throw tooBig();
+        if (Math.max(pxW, pxH) > EXPORT_MAX_PX + 0.5 || pxW * pxH > EXPORT_MAX_PIXELS + 0.5) throw tooBig();
         const r = await renderPng(file, { dpi: requested, includeReferences, maxPx: EXPORT_MAX_PX });
         if (r.dpi < requested - 0.01) throw tooBig();
         return { out: r.png, dpi: r.dpi };

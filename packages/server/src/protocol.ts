@@ -208,7 +208,15 @@ export const EditOperationSchema = [
     assets: z.array(PastedAssetSchema).default([]),
     label: z.string().min(1).max(80),
   }),
-  op("importPdf", { pdfPath: absolutePath, page: int.optional(), parentId: id.optional(), label: z.string().min(1).max(80).optional() }),
+  op("importPdf", {
+    pdfPath: absolutePath.optional(),
+    pdfData: z.string().min(1).optional(),
+    fileName: z.string().min(1).optional(),
+    page: int.optional(),
+    parentId: id.optional(),
+    center: PointSchema.optional(),
+    label: z.string().min(1).max(80).optional(),
+  }),
 ] as const;
 
 export const RenderOperationSchema = [
@@ -247,6 +255,9 @@ export function parseOperation(input: unknown): Operation {
     for (const k of PATH_KEYS) if (typeof out[k] === "string") out[k] = resolve(out[k]);
     const parsed = out as Operation;
     if (parsed.op === "export") checkOutPath(parsed.outPath, parsed.format);
+    if (parsed.op === "importPdf" && (parsed.pdfPath === undefined) === (parsed.pdfData === undefined)) {
+      throwError("INVALID_OPERATION", "importPdf requires exactly one of pdfPath or pdfData");
+    }
     return parsed;
   }
   const issues = r.error.issues;

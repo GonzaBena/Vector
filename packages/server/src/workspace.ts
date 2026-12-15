@@ -359,11 +359,38 @@ export class Workspace {
     return { entry, recoveredAvailable };
   }
 
-  /** Moves `<path>.autosave` (if any) to `<path>.autosave.discarded`, replacing an older one. */
+  /**
+   * Moves `<path>.autosave` (if any) to `<path>.autosave.discarded`. If an older `.discarded`
+   * already exists, uses a timestamped `<path>.autosave.<ts>.discarded` name so nothing is lost.
+   */
   private async discardAutosave(path: string): Promise<void> {
     const auto = autosavePath(path);
     try {
-      await this.fs.rename(auto, `${auto}.discarded`);
+      await this.fs.stat(auto);
+    } catch (e) {
+      if (isEnoent(e)) return;
+      throw writeFailed(`${auto} (checking autosave)`, e);
+    }
+    const exists = async (p: string): Promise<boolean> => {
+      try {
+        await this.fs.stat(p);
+        return true;
+      } catch (e) {
+        if (isEnoent(e)) return false;
+        throw e;
+      }
+    };
+    let dest = `${auto}.discarded`;
+    try {
+      if (await exists(dest)) {
+        const now = new Date();
+        const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}-${pad(now.getMilliseconds(), 3)}`;
+        dest = `${auto}.${stamp}.discarded`;
+        let suffix = 1;
+        while (await exists(dest)) dest = `${auto}.${stamp}-${suffix++}.discarded`;
+      }
+      await this.fs.rename(auto, dest);
     } catch (e) {
       if (isEnoent(e)) return;
       throw writeFailed(`${auto} (moving it to .discarded)`, e);
@@ -381,13 +408,14 @@ export class Workspace {
     return entry;
   }
 
-  /** The file's current stamp, or undefined if it cannot be stat'ed (missing, unreadable). */
+  /** The file's current stamp, or undefined if missing (ENOENT). Other stat errors propagate. */
   private async stamp(path: string): Promise<DiskStamp | undefined> {
     try {
       const st = await this.fs.stat(path);
       return { mtimeMs: st.mtimeMs, size: st.size };
-    } catch {
-      return undefined;
+    } catch (e) {
+      if (isEnoent(e)) return undefined;
+      throw writeFailed(path, e);
     }
   }
 
@@ -464,9 +492,6 @@ export class Workspace {
     return this.tracked(entry, async () => {
       await entry.session.embedFontsUnlocked();
       const { bytes } = await this.encode(entry.session.file);
-      // Another file's recovery data (an orphan, or the overwritten file's) is never deleted: it
-      // moves to .discarded, or it would be overwritten by this session's next autosave.
-      if (!sameFile) await this.discardAutosave(target);
       let disk: DiskStamp | undefined;
       try {
         disk =
@@ -478,6 +503,9 @@ export class Workspace {
         if (!sameFile && op.overwrite !== true && isEexist(e)) throw new VectorError("FILE_EXISTS", target);
         throw writeFailed(target, e);
       }
+      // Only after `target` is safely written: move another file's recovery data (an orphan, or the
+      // overwritten file's) to .discarded so a failed saveAs never disturbs it.
+      if (!sameFile) await this.discardAutosave(target);
       entry.disk = disk;
       // The file is saved: a leftover autosave is older than it, so open will not offer it.
       await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);

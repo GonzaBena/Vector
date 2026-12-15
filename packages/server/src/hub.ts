@@ -3,7 +3,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import type { Duplex } from "node:stream";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
-import { handleApi } from "./api";
+import { handleApi, type ServerInfo } from "./api";
 import { canonicalPath } from "./paths";
 import { parseOperation, toVectorError, type Operation } from "./protocol";
 import type { Workspace } from "./workspace";
@@ -37,6 +37,8 @@ export type StartServerOptions = {
   port: number;
   /** Directory with the built editor. Without it `/` serves a placeholder page. */
   editorDir?: string;
+  /** Path to the hub discovery file if written by the caller (reported in `/api/server/info`). */
+  hubFile?: string | null;
   workspace: Workspace;
 };
 
@@ -323,12 +325,35 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
         res.end("forbidden");
         return;
       }
-      if (req.method !== "GET") {
-        res.writeHead(405, { allow: "GET" });
+      if (req.method !== "GET" && req.method !== "POST") {
+        res.writeHead(405, { allow: "GET, POST" });
         res.end();
         return;
       }
-      void handleApi(res, new URL(req.url ?? "/", "http://127.0.0.1"), workspace, workspace.systemFonts);
+      const serverInfo = (): ServerInfo => {
+        let mcpClients = 0;
+        let editorClients = 0;
+        for (const st of clients.values()) {
+          if (st.role === "mcp") mcpClients++;
+          else if (st.role === "editor") editorClients++;
+        }
+        return {
+          version: VERSION,
+          port: actualPort,
+          pid: process.pid,
+          hubFile: opts.hubFile ?? null,
+          openDocuments: workspace.openPaths().map((path) => {
+            const by = workspace.openedBy(path);
+            return { path, dirty: workspace.isDirty(path), ...(by !== undefined ? { openedBy: by } : {}) };
+          }),
+          mcpClients,
+          editorClients,
+        };
+      };
+      void handleApi(res, new URL(req.url ?? "/", "http://127.0.0.1"), workspace, workspace.systemFonts, {
+        req,
+        serverInfo,
+      });
       return;
     }
     if (req.method !== "GET" && req.method !== "HEAD") {

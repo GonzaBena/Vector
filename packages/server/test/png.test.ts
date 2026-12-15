@@ -146,6 +146,25 @@ describe("renderPng", () => {
     expect(r.dpi).toBeCloseTo((300 * 4096) / ((2000 * 300) / 25.4), 5);
     expect(r.dpi).toBeLessThan(300);
   });
+
+  it("corrupt image bytes throw INVALID_IMAGE", async () => {
+    const f = fileWith([createImage("bad", { width: 10, height: 10 })]);
+    f.document.assets["bad"] = { id: "bad", kind: "image", mime: "image/png", path: "assets/bad.png", name: "bad.png" };
+    f.assets.set("bad", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]));
+    await expect(renderPng(f, { dpi: 72 })).rejects.toMatchObject({ code: "INVALID_IMAGE" });
+  });
+
+  it("nodeId crop margin accounts for half stroke width", async () => {
+    const rect = createRect({
+      transform: { x: 20, y: 20, rotation: 0, scaleX: 1, scaleY: 1 },
+      width: 10,
+      height: 10,
+      style: { fill: null, stroke: { color: { space: "rgb", r: 0, g: 0, b: 0, a: 1 }, width: 6, cap: "butt", join: "miter", dash: [] } },
+    });
+    // bounds 10x10 + 2mm margin + 3mm half-stroke each side = 20x20 mm -> 200x200 px at 254 dpi
+    const r = await renderPng(fileWith([rect]), { dpi: 254, nodeId: rect.id });
+    expect([r.width, r.height]).toEqual([200, 200]);
+  });
 });
 
 describe("imageSize", () => {

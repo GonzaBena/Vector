@@ -269,4 +269,52 @@ describe("fonts, listings and pdf info", () => {
     const gone = await get(server.port, `/api/pdf/info?${q({ path: join(dir, "zz.pdf") })}`);
     expect([gone.status, gone.json().code]).toEqual([400, "FILE_NOT_FOUND"]);
   });
+
+  it("GET /api/server/info, POST /api/fonts/upload and POST /api/pdf/info", async () => {
+    const dir = await tmp();
+    const userFonts = join(dir, "user-fonts");
+    const fonts = new SystemFonts([], userFonts);
+    const workspace = new Workspace({ systemFonts: fonts, log: () => {} });
+    const server = await startServer({ port: 0, workspace });
+    cleanups.push(() => server.close());
+
+    const post = async (urlPath: string, body: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${server.port}${urlPath}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, json: (await res.json()) as any };
+    };
+
+    const info = await get(server.port, "/api/server/info");
+    expect(info.status).toBe(200);
+    expect(info.json()).toMatchObject({
+      port: server.port,
+      pid: process.pid,
+      openDocuments: [],
+      mcpClients: 0,
+      editorClients: 0,
+    });
+
+    const ttf = await readFile(fontFx("NotoSans-Regular.ttf"));
+    const up = await post("/api/fonts/upload", { name: "NotoSans-Regular.ttf", data: ttf.toString("base64") });
+    expect(up.status).toBe(200);
+    expect(up.json).toMatchObject({ family: "Noto Sans", weight: 400, style: "normal" });
+    const listed = await get(server.port, "/api/fonts");
+    expect(listed.json().families.map((f: { family: string }) => f.family)).toContain("Noto Sans");
+    const served = await get(server.port, `/api/fonts/file?${q({ family: "Noto Sans", weight: 400, style: "normal" })}`);
+    expect(served.status).toBe(200);
+    expect(served.body.equals(ttf)).toBe(true);
+
+    const badFont = await post("/api/fonts/upload", { name: "bad.ttf", data: Buffer.from("nope").toString("base64") });
+    expect(badFont.status).toBe(400);
+
+    const pdf = await PDFDocument.create();
+    pdf.addPage([283.465, 141.732]);
+    const pdfRes = await post("/api/pdf/info", { data: Buffer.from(await pdf.save()).toString("base64") });
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.json.pageCount).toBe(1);
+    expect(pdfRes.json.pages[0].width).toBeCloseTo(100, 1);
+  });
 });

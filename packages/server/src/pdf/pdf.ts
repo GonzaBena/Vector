@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { PDFDocument, PDFPage } from "pdf-lib";
+import { PDFDocument, PDFName, PDFNumber, PDFPage } from "pdf-lib";
 import { VectorError } from "../protocol";
 
 const PT_TO_MM = 25.4 / 72;
@@ -17,8 +17,8 @@ function rotationOf(page: PDFPage): number {
 }
 
 /**
- * Page sizes in mm. Uses the CropBox when present (falling back to the MediaBox, which is
- * what pdf-lib's getCropBox does), the same box pdfjs renders by default.
+ * Page sizes in mm. Uses the CropBox clipped to the MediaBox (per PDF spec) and scaled by
+ * /UserUnit when present.
  */
 export async function pdfInfo(bytes: Uint8Array): Promise<PdfInfo> {
   let doc: PDFDocument;
@@ -28,10 +28,17 @@ export async function pdfInfo(bytes: Uint8Array): Promise<PdfInfo> {
     throw new VectorError("INVALID_PDF", e instanceof Error ? e.message : String(e));
   }
   const pages = doc.getPages().map((page) => {
-    const box = page.getCropBox();
+    const media = page.getMediaBox();
+    const crop = page.getCropBox();
+    const x0 = Math.max(media.x, crop.x);
+    const y0 = Math.max(media.y, crop.y);
+    const x1 = Math.min(media.x + media.width, crop.x + crop.width);
+    const y1 = Math.min(media.y + media.height, crop.y + crop.height);
+    const rawUnit = page.node.lookup(PDFName.of("UserUnit"));
+    const userUnit = rawUnit instanceof PDFNumber && rawUnit.asNumber() > 0 ? rawUnit.asNumber() : 1;
     const swap = rotationOf(page) % 180 !== 0;
-    const w = Math.abs(box.width) * PT_TO_MM;
-    const h = Math.abs(box.height) * PT_TO_MM;
+    const w = Math.max(0, x1 - x0) * userUnit * PT_TO_MM;
+    const h = Math.max(0, y1 - y0) * userUnit * PT_TO_MM;
     return swap ? { width: h, height: w } : { width: w, height: h };
   });
   return { pageCount: pages.length, pages };

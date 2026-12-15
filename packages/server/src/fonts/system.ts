@@ -1,6 +1,41 @@
 import { execFile } from "node:child_process";
+import { mkdir, readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, extname, join } from "node:path";
+import { FontLibrary } from "@vector/core";
+import { nodeFsFacade, uniqueTmp, writeAtomic } from "../fs";
+import { VectorError } from "../protocol";
 
 export type SystemFontEntry = { family: string; weight: number; style: "normal" | "italic"; path: string };
+
+/** Where user-uploaded fonts are kept across sessions ($XDG_DATA_HOME/vector/fonts or ~/.local/share/vector/fonts). */
+export function defaultUserFontsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.XDG_DATA_HOME && env.XDG_DATA_HOME.trim() !== "" ? env.XDG_DATA_HOME : join(homedir(), ".local", "share");
+  return join(base, "vector", "fonts");
+}
+
+async function scanUserFonts(dir: string): Promise<SystemFontEntry[]> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  const out: SystemFontEntry[] = [];
+  for (const name of names) {
+    const ext = extname(name).toLowerCase();
+    if (ext !== ".ttf" && ext !== ".otf") continue;
+    const full = join(dir, name);
+    try {
+      const bytes = new Uint8Array(await readFile(full));
+      const { family, weight, style } = new FontLibrary().add(name, bytes);
+      out.push({ family, weight, style, path: full });
+    } catch {
+      // skip unreadable or corrupt font files
+    }
+  }
+  return out;
+}
 
 /** fontconfig weight -> CSS weight. 0 (thin) is added to the brief's table so Thin maps to 100, not 200. */
 const FC_TO_CSS: ReadonlyArray<readonly [number, number]> = [
@@ -53,25 +88,58 @@ function fcList(pattern: string): Promise<string> {
 }
 
 export class SystemFonts {
-  constructor(private readonly entries: SystemFontEntry[]) {}
+  private readonly entries: SystemFontEntry[];
+  readonly userFontsDir: string;
 
-  /** Indexes system fonts with fontconfig. An empty index (not an error) when `fc-list` is missing. */
-  static async load(): Promise<SystemFonts> {
-    let outputs: string[];
+  constructor(entries: SystemFontEntry[], userFontsDir: string = defaultUserFontsDir()) {
+    this.entries = entries.slice();
+    this.userFontsDir = userFontsDir;
+  }
+
+  /** Indexes system fonts with fontconfig plus any .ttf/.otf in `userFontsDir`. */
+  static async load(opts: { userFontsDir?: string } = {}): Promise<SystemFonts> {
+    const userFontsDir = opts.userFontsDir ?? defaultUserFontsDir();
+    let outputs: string[] = [];
     try {
       outputs = await Promise.all([fcList(":fontformat=TrueType"), fcList(":fontformat=CFF")]);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return new SystemFonts([]);
-      throw e;
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
     const seen = new Set<string>();
     const entries: SystemFontEntry[] = [];
-    for (const entry of outputs.flatMap(parseFcList)) {
+    const userEntries = await scanUserFonts(userFontsDir);
+    for (const entry of [...userEntries, ...outputs.flatMap(parseFcList)]) {
       if (seen.has(entry.path)) continue;
       seen.add(entry.path);
       entries.push(entry);
     }
-    return new SystemFonts(entries);
+    return new SystemFonts(entries, userFontsDir);
+  }
+
+  /** Validates a .ttf/.otf buffer, persists it into `userFontsDir`, and registers it live. */
+  async addUserFont(
+    fileName: string,
+    bytes: Uint8Array,
+  ): Promise<{ family: string; weight: number; style: "normal" | "italic"; name: string }> {
+    const raw = basename(fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = extname(raw).toLowerCase();
+    if (ext !== ".ttf" && ext !== ".otf") {
+      throw new VectorError("INVALID_OPERATION", "la fuente debe ser .ttf o .otf");
+    }
+    let parsed: { family: string; weight: number; style: "normal" | "italic" };
+    try {
+      parsed = new FontLibrary().add(raw, bytes);
+    } catch (e) {
+      throw new VectorError("INVALID_OPERATION", e instanceof Error ? e.message : "fuente inválida");
+    }
+    await mkdir(this.userFontsDir, { recursive: true });
+    const dest = join(this.userFontsDir, raw);
+    await writeAtomic(nodeFsFacade, dest, bytes, uniqueTmp(dest));
+    const next: SystemFontEntry = { family: parsed.family, weight: parsed.weight, style: parsed.style, path: dest };
+    const existing = this.entries.findIndex((e) => e.path === dest);
+    if (existing >= 0) this.entries[existing] = next;
+    else this.entries.unshift(next);
+    return { ...parsed, name: raw };
   }
 
   /** Exact family (case-insensitive), nearest weight, preferring the same style. */

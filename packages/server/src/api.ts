@@ -1,4 +1,4 @@
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -7,6 +7,16 @@ import type { SystemFonts } from "./fonts/system";
 import { pdfInfo, rasterizePdfPage } from "./pdf/pdf";
 import { toVectorError } from "./protocol";
 import type { OperationSource, Workspace } from "./workspace";
+
+export type ServerInfo = {
+  version: string;
+  port: number;
+  pid: number;
+  hubFile: string | null;
+  openDocuments: { path: string; dirty: boolean; openedBy?: OperationSource }[];
+  mcpClients: number;
+  editorClients: number;
+};
 
 /**
  * The editor's HTTP API (`GET` only; the hub checks `Host` and `Origin` before calling it). Errors
@@ -34,6 +44,41 @@ export type DirListing = { dir: string; parent: string | null; entries: DirEntry
 const DEFAULT_DPI = 150;
 const MIN_DPI = 36;
 const MAX_DPI = 300;
+const MAX_FONT_BYTES = 15 * 1024 * 1024;
+const MAX_PDF_BYTES = 45 * 1024 * 1024;
+
+async function readJsonBody(req: IncomingMessage, maxRawBytes: number): Promise<Record<string, unknown>> {
+  // Base64 inflates by ~4/3 plus JSON envelope overhead.
+  const limit = Math.ceil((maxRawBytes * 4) / 3) + 64 * 1024;
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > limit) throw new ApiError(400, "INVALID_OPERATION", "cuerpo demasiado grande");
+    chunks.push(buf);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new ApiError(400, "INVALID_OPERATION", "JSON inválido");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ApiError(400, "INVALID_OPERATION", "se esperaba un objeto JSON");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function decodeBase64Field(body: Record<string, unknown>, field: string, maxBytes: number): Uint8Array {
+  const raw = body[field];
+  if (typeof raw !== "string" || raw.length === 0) throw new ApiError(400, "INVALID_OPERATION", `falta ${field}`);
+  const bytes = new Uint8Array(Buffer.from(raw, "base64"));
+  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+    throw new ApiError(400, "INVALID_OPERATION", `${field} excede el límite (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+  }
+  return bytes;
+}
 
 class ApiError extends Error {
   constructor(
@@ -177,16 +222,40 @@ function fontFamilies(fonts: SystemFonts) {
   return fonts.families().map((family) => ({ family, faces: fonts.faces(family) }));
 }
 
-/** Answers a `GET /api/…` request. Never throws. */
+/** Answers a `GET` or `POST /api/…` request. Never throws. */
 export async function handleApi(
   res: ServerResponse,
   url: URL,
   workspace: Workspace,
   systemFonts: SystemFonts,
+  opts: { req?: IncomingMessage; serverInfo?: () => ServerInfo } = {},
 ): Promise<void> {
   const params = url.searchParams;
+  const method = opts.req?.method ?? "GET";
   try {
+    if (method === "POST") {
+      switch (url.pathname) {
+        case "/api/fonts/upload": {
+          const body = await readJsonBody(opts.req!, MAX_FONT_BYTES);
+          const name = body["name"];
+          if (typeof name !== "string" || name.trim() === "") throw new ApiError(400, "INVALID_OPERATION", "falta name");
+          const bytes = decodeBase64Field(body, "data", MAX_FONT_BYTES);
+          return sendJson(res, 200, await systemFonts.addUserFont(name, bytes));
+        }
+        case "/api/pdf/info": {
+          const body = await readJsonBody(opts.req!, MAX_PDF_BYTES);
+          const bytes = decodeBase64Field(body, "data", MAX_PDF_BYTES);
+          return sendJson(res, 200, await pdfInfo(bytes));
+        }
+        default:
+          throw new ApiError(404, "NOT_FOUND", url.pathname);
+      }
+    }
     switch (url.pathname) {
+      case "/api/server/info": {
+        if (!opts.serverInfo) throw new ApiError(404, "NOT_FOUND", url.pathname);
+        return sendJson(res, 200, opts.serverInfo());
+      }
       case "/api/fs/list": {
         const dir = params.has("dir") ? absoluteParam(params, "dir") : homedir();
         return sendJson(res, 200, await listDir(workspace, dir, kindsParam(params)));

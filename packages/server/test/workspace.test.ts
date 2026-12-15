@@ -545,7 +545,7 @@ describe("open and recovery", () => {
     expect(Buffer.compare(await readFile(p), before)).toBe(0);
   });
 
-  it("after a crash: open recover:false moves the autosave to .autosave.discarded", async () => {
+  it("after a crash: open recover:false preserves an older .discarded using a timestamped name", async () => {
     const { p } = await crash();
     const auto = await readFile(`${p}.autosave`);
     await writeFile(`${p}.autosave.discarded`, "older discard");
@@ -554,7 +554,15 @@ describe("open and recovery", () => {
     expect(r.recoveredAvailable).toBe(true);
     expect(r.summary.layers[0]!.children ?? []).toHaveLength(0);
     expect(w.isDirty(p)).toBe(false);
-    expect(Buffer.compare(await readFile(`${p}.autosave.discarded`), auto)).toBe(0);
+    // Older discard is kept intact; the new discard gets a timestamped .discarded filename.
+    expect(await readFile(`${p}.autosave.discarded`, "utf8")).toBe("older discard");
+    const { readdir } = await import("node:fs/promises");
+    const { dirname, basename } = await import("node:path");
+    const siblings = (await readdir(dirname(p))).filter(
+      (n) => n.startsWith(`${basename(p)}.autosave.`) && n.endsWith(".discarded") && n !== `${basename(p)}.autosave.discarded`,
+    );
+    expect(siblings).toHaveLength(1);
+    expect(Buffer.compare(await readFile(join(dirname(p), siblings[0]!)), auto)).toBe(0);
     expect(await exists(`${p}.autosave`)).toBe(false);
     await w.handle({ op: "createNode", path: p, node: { type: "ellipse" } });
     expect(await exists(`${p}.autosave`)).toBe(true);
@@ -966,5 +974,24 @@ describe("close with discard", () => {
     expect(await exists(`${p}.autosave.discarded`)).toBe(true);
     const r = await w.handle({ op: "open", path: p });
     expect(r.recoveredAvailable).toBe(false);
+  });
+
+  it("failed saveAs leaves the target's autosave untouched", async () => {
+    const dir = await tmp();
+    const p = join(dir, "a.vct");
+    const q = join(dir, "b.vct");
+    await writeFile(`${q}.autosave`, "TARGET AUTOSAVE");
+    let failWrite = false;
+    const w = workspace({
+      writeFile: async (path, data) => {
+        if (failWrite && String(path).includes("b.vct")) throw new Error("EACCES: denied");
+        return nodeFs.writeFile(path, data);
+      },
+    });
+    await w.handle(createOp(p));
+    failWrite = true;
+    await rejects(w.handle({ op: "save", path: p, saveAs: q, overwrite: true }), "WRITE_FAILED");
+    expect(await readFile(`${q}.autosave`, "utf8")).toBe("TARGET AUTOSAVE");
+    expect(await exists(`${q}.autosave.discarded`)).toBe(false);
   });
 });

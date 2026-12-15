@@ -211,17 +211,15 @@ describe("fonts", () => {
     expect(Object.values(s.file.document.assets).map((a) => a.weight).sort()).toEqual([400, 700]);
   });
 
-  it("export embeds missing fonts as their own history entry", async () => {
+  it("export embeds missing fonts silently without pushing undo or dirtying a clean session", async () => {
     const f = newFile();
     f.document.layers[0]!.children.push(createText({ content: "Hola" }, "cmyk"));
     const s = session(f);
     const dir = await tmp();
     await s.apply({ op: "export", path: P, format: "svg", outPath: join(dir, "a.svg") });
     expect(Object.values(s.file.document.assets).filter((a) => a.kind === "font")).toHaveLength(1);
-    expect(s.dirty).toBe(true);
-    await s.apply({ op: "undo", path: P });
-    expect(Object.keys(s.file.document.assets)).toHaveLength(0);
-    expect(s.file.document.layers[0]!.children).toHaveLength(1);
+    expect(s.dirty).toBe(false);
+    await rejects(s.apply({ op: "undo", path: P }), "NOTHING_TO_UNDO");
   });
 });
 
@@ -554,14 +552,13 @@ describe("protocol", () => {
     expect(parseOperation({ op: "setVariable", path: "/a.vct", name: "x", value: 0 })).toMatchObject({ value: 0 });
   });
 
-  it("export maps unexpected errors to EXPORT_FAILED", async () => {
+  it("export maps corrupt image to INVALID_IMAGE", async () => {
     const f = newFile();
-    // an image asset whose bytes are not decodable: renderPng's loadImage throws a plain Error
     f.document.assets["img"] = { id: "img", kind: "image", mime: "image/png", path: "assets/img.png", name: "x.png" };
     f.assets.set("img", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
     f.document.layers[0]!.children.push(createImage("img", {}, "cmyk"));
     const dir = await tmp();
-    await rejects(session(f).apply({ op: "export", path: P, format: "png", outPath: join(dir, "x.png") }), "EXPORT_FAILED");
+    await rejects(session(f).apply({ op: "export", path: P, format: "png", outPath: join(dir, "x.png") }), "INVALID_IMAGE");
   });
 
   it("session rejects file operations", async () => {
@@ -764,5 +761,65 @@ describe("pasteNodes", () => {
     const t = { ...createText({}, "cmyk"), id: "t1", content: "hola", font: { ...createText({}, "cmyk").font, family: "Noto Sans" } };
     await run(s, [t]);
     expect(Object.values(s.document.assets).some((a) => a.kind === "font")).toBe(true);
+  });
+});
+
+describe("plan 3c: silent embedFonts, PNG 64MP cap and importPdf by bytes", () => {
+  it("embedFontsUnlocked does not push an undo entry or dirty a clean session", async () => {
+    const f = newFile();
+    const r = createRect({ width: 10 }, "cmyk");
+    const t = createText({ content: "hola", font: { family: "Noto Sans", weight: 400, style: "normal", size: 12 } }, "cmyk");
+    f.document.layers[0]!.children.push(r, t);
+    const s = session(f);
+    expect(s.dirty).toBe(false);
+    // Edit a non-text node so the text's font is still NOT embedded yet.
+    await s.apply({ op: "updateNode", path: P, id: r.id, patch: { width: 42 } });
+    expect(Object.values(s.document.assets).some((a) => a.kind === "font")).toBe(false);
+    s.markSaved();
+    expect(s.dirty).toBe(false);
+
+    await s.embedFontsUnlocked();
+    expect(Object.values(s.document.assets).some((a) => a.kind === "font")).toBe(true);
+    expect(s.dirty).toBe(false);
+
+    // Undo immediately reverts the user's real edit (width: 42 -> 10), not embedFonts.
+    await s.apply({ op: "undo", path: P });
+    expect((nodeIn(s, r.id) as { width: number }).width).toBe(10);
+    expect(Object.values(s.document.assets).some((a) => a.kind === "font")).toBe(true);
+  });
+
+  it("PNG export refuses pages over 64 MP even when each side is <= 16384 px", async () => {
+    const f = { document: createDocument({ name: "Big", width: 1000, height: 1000, colorMode: "rgb" }), assets: new Map() };
+    const dir = await tmp();
+    // 1000 mm at 300 dpi = 11811 x 11811 px = ~139.5 MP (> 64 MP), each side < 16384
+    const err = await rejects(
+      session(f).apply({ op: "export", path: P, format: "png", dpi: 300, outPath: join(dir, "big.png") }),
+      "EXPORT_FAILED",
+    );
+    expect(err.detail).toContain("64 MP");
+  });
+
+  it("importPdf accepts pdfData base64 + fileName + center", async () => {
+    const { PDFDocument } = await import("pdf-lib");
+    const pdf = await PDFDocument.create();
+    pdf.addPage([283.465, 141.732]); // ~100x50 mm
+    const bytes = await pdf.save();
+    const s = session();
+    const op = parseOperation({
+      op: "importPdf",
+      path: P,
+      pdfData: Buffer.from(bytes).toString("base64"),
+      fileName: "troquel.pdf",
+      page: 1,
+      center: { x: 80, y: 60 },
+      label: "Importar",
+    });
+    const r = await s.apply(op as never);
+    const ref = nodeIn(s, (r as { ids: string[] }).ids[0]!);
+    if (ref?.type !== "reference") throw new Error("expected reference");
+    expect(ref.name).toBe("troquel.pdf");
+    expect(ref.transform.x + ref.width / 2).toBeCloseTo(80, 1);
+    expect(ref.transform.y + ref.height / 2).toBeCloseTo(60, 1);
+    expect(s.file.assets.get(ref.asset)?.byteLength).toBe(bytes.byteLength);
   });
 });
