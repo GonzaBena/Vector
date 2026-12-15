@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDocument, createGroup, createImage, createRect, findNode, nodeWorldMatrix, selectionBox, type Asset, type SceneNode } from "@vector/core";
-import { installClipboardEvents, registerClipboardActions } from "../src/actions/clipboard";
+import { installClipboardEvents, placeImages, registerClipboardActions } from "../src/actions/clipboard";
+import { importImageFile, importPdfPage } from "../src/actions/import-export";
 import { ActionRegistry, type ActionContext } from "../src/actions/registry";
 import type { DocStore } from "../src/doc/doc-store";
 import { Clipboard, MAX_ASSET_BYTES, toBase64 } from "../src/edit/clipboard";
@@ -140,6 +141,21 @@ describe("edge cases", () => {
     expect(clipboard.empty).toBe(true);
   });
 
+  it("cut deletes the objects that were selected when it started, even if the selection changes while the copy runs", async () => {
+    const other = createRect({ name: "other" });
+    const { rect, fake, selection, ctx, clipboard } = setup(() => [other]);
+    selection.set([rect.id]);
+    const real = clipboard.copy.bind(clipboard);
+    vi.spyOn(clipboard, "copy").mockImplementation(async (...a) => {
+      await tick();
+      selection.set([other.id]);
+      return real(...a);
+    });
+    const { cutSelection } = await import("../src/actions/clipboard");
+    await cutSelection(ctx, clipboard);
+    expect(fake.doc.layers[0]!.children.map((n) => n.id)).toEqual([other.id]);
+  });
+
   it("a copied image with no asset in the document fails the copy with a notice", async () => {
     const img = createImage("missing");
     const { fake, selection, run, clipboard } = setup(() => [img]);
@@ -268,5 +284,48 @@ describe("paste events", () => {
     document.body.dispatchEvent(pasteEvent([]));
     await flush();
     expect(nodeOf(fake.ops[0]!).transform).toMatchObject({ x: 10, y: 20 });
+  });
+});
+
+describe("where new objects go", () => {
+  const png = () => new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" });
+  const layer = (id: string, extra: { locked?: boolean; visible?: boolean } = {}) => ({ id, name: id, visible: true, locked: false, children: [], ...extra });
+
+  /** layers[0] is the bottom one. */
+  function layered(...layers: ReturnType<typeof layer>[]) {
+    const s = setup();
+    const doc = createDocument();
+    doc.layers = layers;
+    s.fake.setDocument(doc);
+    return s;
+  }
+
+  it("paste and dropped images go to a free layer, never the locked or hidden one", async () => {
+    const s = layered(layer("bottom"), layer("top", { locked: true }));
+    const r = createRect({ name: "r" });
+    const src = createDocument();
+    src.layers[0]!.children = [r];
+    await s.clipboard.copy(src, "/tmp/caja.vct", [r.id]);
+    await s.run("edit.paste");
+    expect(s.fake.ops.at(-1)).toMatchObject({ op: "pasteNodes", parentId: "bottom" });
+    await placeImages(s.ctx, [png()], "Importar", { x: 0, y: 0 }, async () => ({ width: 10, height: 10 }));
+    expect(s.fake.ops.at(-1)).toMatchObject({ op: "pasteNodes", parentId: "bottom", label: "Importar" });
+  });
+
+  it("with every layer locked or hidden the server is left to create one (no parentId)", async () => {
+    const s = layered(layer("a", { locked: true }), layer("b", { visible: false }));
+    await placeImages(s.ctx, [png()], "Pegar", { x: 0, y: 0 }, async () => ({ width: 10, height: 10 }));
+    expect(s.fake.ops.at(-1)).not.toHaveProperty("parentId");
+  });
+
+  it("Importar sends the free layer's id (never none) and the Importar label", async () => {
+    const s = layered(layer("bottom", { locked: true }), layer("top"));
+    const vp = s.ctx.view.viewport;
+    vp.setSize(800, 600);
+    await importImageFile(s.fake as unknown as DocStore, s.selection, vp, "/tmp/a.png");
+    expect(s.fake.ops.at(-1)).toMatchObject({ op: "importImage", parentId: "top", label: "Importar" });
+    s.fake.setDocument({ ...s.fake.doc, layers: [layer("bottom"), layer("top", { locked: true })] });
+    await importPdfPage(s.fake as unknown as DocStore, s.selection, "/tmp/a.pdf", 1);
+    expect(s.fake.ops.at(-1)).toMatchObject({ op: "importPdf", parentId: "bottom", label: "Importar" });
   });
 });

@@ -1,5 +1,6 @@
 import { nodeBounds, type Box } from "../geometry/bounds";
-import type { Point, TextNode, VectorDocument } from "../model/types";
+import { findNode } from "../model/tree";
+import type { Point, SceneNode, TextNode, VectorDocument } from "../model/types";
 
 export type SnapLines = { x: number[]; y: number[] };
 export type Guide = { axis: "x" | "y"; at: number };
@@ -7,20 +8,28 @@ export type Guide = { axis: "x" | "y"; at: number };
 /**
  * Lines objects can snap to: page edges and center, plus the edges and centers of the bounds of every
  * visible first-level object (direct children of visible layers). Locked objects and references count.
+ * With a `scope` (the id of a group being edited) the objects are that group's children instead
+ * (the group itself contains what moves, so it is no target); an unknown scope falls back to first level.
  */
-export function snapTargets(doc: VectorDocument, exclude: string[], measureText?: (n: TextNode) => Box): SnapLines {
+export function snapTargets(doc: VectorDocument, exclude: string[], measureText?: (n: TextNode) => Box, scope?: string | null): SnapLines {
   const x = [0, doc.page.width / 2, doc.page.width];
   const y = [0, doc.page.height / 2, doc.page.height];
   const skip = new Set(exclude);
+  const add = (node: SceneNode) => {
+    if (!node.visible || skip.has(node.id)) return;
+    const b = nodeBounds(doc, node.id, measureText);
+    if (!b) return;
+    x.push(b.x, b.x + b.width / 2, b.x + b.width);
+    y.push(b.y, b.y + b.height / 2, b.y + b.height);
+  };
+  const group = scope ? findNode(doc, scope)?.node : undefined;
+  if (group?.type === "group") {
+    group.children.forEach(add);
+    return { x, y };
+  }
   for (const layer of doc.layers) {
     if (!layer.visible) continue;
-    for (const node of layer.children) {
-      if (!node.visible || skip.has(node.id)) continue;
-      const b = nodeBounds(doc, node.id, measureText);
-      if (!b) continue;
-      x.push(b.x, b.x + b.width / 2, b.x + b.width);
-      y.push(b.y, b.y + b.height / 2, b.y + b.height);
-    }
+    layer.children.forEach(add);
   }
   return { x, y };
 }

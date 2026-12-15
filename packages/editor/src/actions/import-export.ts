@@ -4,6 +4,7 @@ import type { Selection } from "../edit/selection";
 import { ApiError } from "../net/api";
 import { HubError } from "../net/hub-client";
 import { formatBytes } from "../ui/Toasts";
+import { pickTarget } from "../tools/shape";
 import type { Viewport } from "../view/viewport";
 import type { Action, ActionRegistry, EditorState } from "./registry";
 import type { FileFlows } from "./file";
@@ -37,10 +38,19 @@ function holds(parent: { children: readonly { id: string; type: string }[] }, id
   return parent.children.some((c) => c.id === id || (c.type === "group" && holds(c as unknown as typeof parent, id)));
 }
 
-/** The layer that contains the group being edited (`scope`); none without a scope: the server picks the first layer. */
-export function importLayer(doc: VectorDocument, scope: string | null): string | undefined {
-  if (scope === null) return undefined;
-  return doc.layers.find((l: Layer) => holds(l, scope))?.id;
+/**
+ * The layer new objects (imported, pasted, dropped) go to: the one that contains the group being
+ * edited; else `pickTarget`'s (the active layer if it is visible and unlocked, else the first that
+ * is). None when no layer can take them: the server then creates "Capa 1" in the same operation.
+ */
+export function importLayer(doc: VectorDocument, selection: Selection): string | undefined {
+  const scope = selection.scope;
+  if (scope !== null) {
+    const inScope = doc.layers.find((l: Layer) => holds(l, scope))?.id;
+    if (inScope !== undefined) return inScope;
+  }
+  const t = pickTarget(doc, selection);
+  return t.kind === "layer" ? t.id : undefined;
 }
 
 type EditResult = { ids?: string[] };
@@ -52,9 +62,10 @@ type EditResult = { ids?: string[] };
  */
 export async function importImageFile(store: DocStore, selection: Selection, vp: Viewport, imagePath: string): Promise<boolean> {
   const { document: doc, path } = store.getSnapshot();
-  const parentId = doc === null ? undefined : importLayer(doc, selection.scope);
+  const parentId = doc === null ? undefined : importLayer(doc, selection);
   const r = await store.op<EditResult>({
     op: "importImage",
+    label: "Importar",
     imagePath,
     center: viewCenter(vp),
     ...(doc === null ? {} : { maxWidth: doc.page.width }),
@@ -79,8 +90,8 @@ export async function importImageAsset(store: DocStore, imagePath: string): Prom
 /** Imports page `page` (1-based) of the PDF at `pdfPath` as a reference and selects it (false: the document changed meanwhile). */
 export async function importPdfPage(store: DocStore, selection: Selection, pdfPath: string, page: number): Promise<boolean> {
   const { document: doc, path } = store.getSnapshot();
-  const parentId = doc === null ? undefined : importLayer(doc, selection.scope);
-  const r = await store.op<EditResult>({ op: "importPdf", pdfPath, page, ...(parentId === undefined ? {} : { parentId }) });
+  const parentId = doc === null ? undefined : importLayer(doc, selection);
+  const r = await store.op<EditResult>({ op: "importPdf", label: "Importar", pdfPath, page, ...(parentId === undefined ? {} : { parentId }) });
   if (store.getSnapshot().path !== path) return false;
   if (r.ids !== undefined && r.ids.length > 0) selection.set(r.ids);
   return true;

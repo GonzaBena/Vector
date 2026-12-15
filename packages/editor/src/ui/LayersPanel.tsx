@@ -9,7 +9,7 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
-import { execEdit } from "../edit/run-edit";
+import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import { Dialog } from "./dialogs/Dialog";
 import { Field } from "./Field";
@@ -97,7 +97,7 @@ export function LayersPanel({ selection }: Props) {
 
   const toggle = (row: RowData, key: "visible" | "locked") => {
     const label = key === "visible" ? "Visibilidad" : "Bloqueo";
-    void execEdit(
+    void execGuardedEdit(
       store,
       (d): Command[] => {
         if (row.layer !== null) {
@@ -114,7 +114,7 @@ export function LayersPanel({ selection }: Props) {
   const rename = (row: RowData, text: string): boolean => {
     const name = text.trim();
     if (row.layer !== null && name === "") return false;
-    void execEdit(
+    void execGuardedEdit(
       store,
       (d): Command[] => {
         if (row.layer !== null) return d.layers.some((l) => l.id === row.id) ? [{ type: "updateLayer", id: row.id, patch: { name } }] : [];
@@ -139,7 +139,7 @@ export function LayersPanel({ selection }: Props) {
 
   const addLayer = () => {
     let created: string | null = null;
-    void execEdit(
+    void execGuardedEdit(
       store,
       (d): Command[] => {
         const layer = createLayer(newLayerName(d));
@@ -158,7 +158,7 @@ export function LayersPanel({ selection }: Props) {
 
   const deleteLayer = (id: string) => {
     setConfirm(null);
-    void execEdit(
+    void execGuardedEdit(
       store,
       (d): Command[] => {
         // A locked layer only changes its visibility, lock and name (it may have been locked meanwhile).

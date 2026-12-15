@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDocument, createRect } from "@vector/core";
+import { createDocument, createGroup, createRect } from "@vector/core";
 import { registerViewActions } from "../src/actions/view";
 import { type EditorState } from "../src/actions/registry";
 import { placeholderRegistry } from "../src/actions/placeholders";
@@ -95,5 +95,20 @@ describe("view.grid and view.snap actions", () => {
     expect(grid.checked!(state(view))).toBe(true);
     expect(snap.checked!(state(view))).toBe(false);
     expect(grid.enabled(state(view))).toBe(true);
+  });
+});
+
+describe("Snapper inside an entered group", () => {
+  it("snaps to siblings, not to the parent group", () => {
+    const doc = createDocument();
+    const moved = createRect({ id: "m", transform: { x: 10, y: 10, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const sib = createRect({ id: "s", transform: { x: 100, y: 10, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const g = createGroup([moved, sib]);
+    doc.layers[0]!.children = [g as never];
+    const view = new ViewState();
+    view.viewport.setSize(1000, 800);
+    const at = (scope: string | null) => new Snapper(doc, ["m"], view.viewport, view.getSnapshot(), measureFrame, scope).point({ x: 100.1, y: 70 }, { ctrl: false });
+    expect(at(g.id).p.x).toBe(100);
+    expect(at(null).p.x).toBe(100.1); // top level: the sibling is no target
   });
 });

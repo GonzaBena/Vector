@@ -155,6 +155,19 @@ describe("pen tool", () => {
     expect(made(s).subpaths[0]!.points.map((p) => [p.x, p.y])).toEqual([[0, 0], [4, 4]]);
   });
 
+  it("Delete while drawing removes the last node like Backspace; with none drawn it falls through", async () => {
+    const s = setup();
+    const t = penTool();
+    expect(t.onKey!(key("Delete"), s.ctx)).toBe(false);
+    click(s, t, { x: 0, y: 0 });
+    click(s, t, { x: 10, y: 0 });
+    click(s, t, { x: 20, y: 0 });
+    expect(t.onKey!(key("Delete"), s.ctx)).toBe(true);
+    t.onKey!(key("Enter"), s.ctx);
+    await tick();
+    expect(made(s).subpaths[0]!.points.map((p) => [p.x, p.y])).toEqual([[0, 0], [10, 0]]);
+  });
+
   it("Shift puts the node on the 45° diagonal from the previous one", async () => {
     const s = setup();
     const t = penTool();

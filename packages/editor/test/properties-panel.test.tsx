@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { cmyk, createDocument, createGroup, createImage, createRect, type SceneNode, type VectorDocument } from "@vector/core";
+import { actionGuards } from "../src/actions/registry";
 import { App } from "../src/App";
 import type { DocStore } from "../src/doc/doc-store";
 import { DocStoreContext } from "../src/doc/store-context";
@@ -13,6 +14,7 @@ import { FakeDocStore } from "./fake-doc-store";
 import { fakeStore, idleApi } from "./fake-hub";
 
 afterEach(() => {
+  actionGuards.clear();
   cleanup();
   vi.restoreAllMocks();
 });
@@ -73,6 +75,24 @@ const group = (name: string) => screen.getByRole("group", { name });
 /** A key typed in `field` (its `beforeinput`): false when the field refused the character. */
 const typeIn = (field: HTMLElement, data: string) =>
   fireEvent(field, new InputEvent("beforeinput", { data, inputType: "insertText", bubbles: true, cancelable: true }));
+
+describe("with a text being typed on the canvas (a guard pending)", () => {
+  it("the panel's and the context bar's edits wait for the guard, then send", async () => {
+    const rect = createRect({ width: 20, height: 10 });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    let release!: () => void;
+    const gate = new Promise<void>((res) => (release = res));
+    actionGuards.add(() => gate);
+    await type(input("Superior izquierda", group("Radio de esquinas")), "2");
+    await type(input("An"), "30", "blur");
+    expect(store.execs).toEqual([]);
+    release();
+    actionGuards.clear();
+    await settle();
+    await settle();
+    expect(store.execs.map((e) => e.label)).toEqual(["Radio", expect.any(String)]);
+  });
+});
 
 describe("properties panel", () => {
   it("a hidden selected rect still shows its fields and edits them", async () => {

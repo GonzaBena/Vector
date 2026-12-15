@@ -37,6 +37,24 @@ describe("snapTargets", () => {
   });
 });
 
+describe("snapTargets with a scope", () => {
+  it("targets the entered group's children, not the group, and keeps the page", () => {
+    const moved = rect(10, 10, 10, 10);
+    const sibling = rect(40, 40, 10, 10);
+    const g = createGroup([moved, sibling]);
+    const other = rect(200, 5, 10, 10);
+    const d = docOf(g as never, other);
+    const t = snapTargets(d, [moved.id], undefined, g.id);
+    expect(t.x).toContain(40);
+    expect(t.x).toContain(50);
+    expect(t.x).toContain(148.5);
+    expect(t.x).not.toContain(10);
+    expect(t.x).not.toContain(200);
+    const flat = snapTargets(d, [moved.id]);
+    expect(flat.x).toContain(200);
+  });
+});
+
 describe("snapPoint / snapBox", () => {
   const t = { x: [10, 148.5], y: [0] };
   it("snaps within tol with a guide", () => {

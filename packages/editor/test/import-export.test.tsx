@@ -56,8 +56,11 @@ describe("helpers", () => {
     const layer = createLayer("Capa 2");
     layer.children.push(g);
     const doc = { ...createDocument(), layers: [createLayer("Capa 1"), layer] };
-    expect(importLayer(doc, g.id)).toBe(layer.id);
-    expect(importLayer(doc, null)).toBeUndefined();
+    const sel = new Selection();
+    sel.prune(doc);
+    sel.set([g.id]);
+    sel.enter(g.id);
+    expect(importLayer(doc, sel)).toBe(layer.id);
   });
 
   it("the view center is the middle of the canvas in page mm", () => {
@@ -95,7 +98,7 @@ describe("importar", () => {
     expect(req).toMatchObject({ path: s.hub.path, imagePath: `${HOME}/foto.png`, center: viewCenter(view.viewport) });
     expect(req).toMatchObject({ maxWidth: 297 });
     expect(req).not.toHaveProperty("width");
-    expect(req).not.toHaveProperty("parentId");
+    expect(req).toMatchObject({ label: "Importar", parentId: expect.any(String) });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(localStorage.getItem("vector.importDir")).toBe(HOME);
   });

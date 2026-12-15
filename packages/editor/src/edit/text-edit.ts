@@ -79,9 +79,12 @@ export class TextEditSession {
     let seen = store.getSnapshot().document;
     this.unwatch = store.subscribe(() => {
       const doc = store.getSnapshot().document;
-      if (doc === seen) return;
-      seen = doc;
-      this.onDocument(doc);
+      if (doc !== seen) {
+        seen = doc;
+        this.onDocument(doc);
+        return;
+      }
+      this.restorePreview();
     });
   }
 
@@ -168,8 +171,7 @@ export class TextEditSession {
     const found = doc === null ? null : findNode(doc, this.id);
     if (found && found.node.type === "text") {
       this.base = found.node;
-      // The preview was dropped (an edit landed under it): show what is typed again.
-      if (this.store.getSnapshot().preview === null && this.content !== this.original) this.showPreview();
+      this.restorePreview();
       return;
     }
     this.ended = true;
@@ -177,6 +179,23 @@ export class TextEditSession {
     this.store.setPreview(null);
     this.reportGone();
     this.finish("gone");
+  }
+
+  private restoring = false;
+
+  /**
+   * An edit landed under the preview and dropped it (the document changes first, the preview goes
+   * after: two notifications): show what is typed again, whichever notification sees it gone.
+   */
+  private restorePreview(): void {
+    if (this.ended || this.restoring) return;
+    if (this.store.getSnapshot().preview !== null || this.content === (this.isNew ? "" : this.original)) return;
+    this.restoring = true;
+    try {
+      this.showPreview();
+    } finally {
+      this.restoring = false;
+    }
   }
 
   private reportGone(): void {
@@ -344,6 +363,9 @@ export class TextEditing {
 
   private readonly leaving = new Map<TextEditSession, () => void>();
 
+  /** The commits of ended sessions that have not finished: an action must wait for them too. */
+  private readonly inFlight = new Set<Promise<void>>();
+
   /** Ends the current session sending its edit. `leaving`: the tool is being switched, so none to go back to. */
   finish(leaving = false): Promise<void> {
     const s = this.current;
@@ -351,11 +373,16 @@ export class TextEditing {
     if (leaving) this.leaving.get(s)?.();
     this.current = null;
     this.notify();
-    return s.commit();
+    const done: Promise<void> = s.commit().finally(() => void this.inFlight.delete(done));
+    this.inFlight.add(done);
+    return done;
   }
 
-  /** Commits the session, if any (what an action waits for before it runs). */
-  commitPending = (): Promise<void> | null => (this.current === null ? null : this.finish());
+  /** Commits the session, if any, and waits for every commit still in flight (what an action waits for before it runs). */
+  commitPending = (): Promise<void> | null => {
+    if (this.current !== null) void this.finish();
+    return this.inFlight.size === 0 ? null : Promise.all([...this.inFlight]).then(() => undefined);
+  };
 
   private readonly focusListeners = new Set<() => void>();
 

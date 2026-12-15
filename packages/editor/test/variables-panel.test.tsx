@@ -191,7 +191,9 @@ describe("bindings in the properties panel", () => {
   it("waits for the action guards before sending", async () => {
     const r = createRect();
     let release!: () => void;
-    actionGuards.add(() => new Promise<void>((res) => (release = res)));
+    // A real guard answers the same pending promise to every caller.
+    const gate = new Promise<void>((res) => (release = res));
+    actionGuards.add(() => gate);
     const { store } = setup([r], [r.id]);
     fireEvent.click(screen.getByRole("button", { name: "Vincular radio" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "ancho" }));

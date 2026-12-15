@@ -382,7 +382,29 @@ export function nodesTool(): Tool {
         });
         return true;
       }
+      const arrow = ARROW_STEP[e.key];
+      if (arrow !== undefined && start === null && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const doc = ctx.store.getSnapshot().document;
+        if (doc === null) return false;
+        prune(doc, ctx);
+        if (nodes.length === 0) return false;
+        // Same steps as the global nudge: the selected nodes move, not their objects.
+        const step = e.shiftKey ? NUDGE_FAR : NUDGE;
+        const build = (d: VectorDocument) => [...byObject()].flatMap(([id, refs]) => moveNodesCommands(d, id, refs, arrow.x * step, arrow.y * step));
+        void execEdit(ctx.store, build, "Nodos");
+        return true;
+      }
       return false;
     },
   };
 }
+
+/** Arrow keys with nodes selected move them this far (mm), as the global nudge does; with Shift, `NUDGE_FAR`. */
+const NUDGE = 0.5;
+const NUDGE_FAR = 5;
+const ARROW_STEP: Record<string, Point | undefined> = {
+  ArrowLeft: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
+  ArrowUp: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 },
+};

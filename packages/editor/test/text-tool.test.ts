@@ -101,6 +101,16 @@ describe("text tool", () => {
     expect(s.selection.ids).toEqual([created(s).id]);
   });
 
+  it("starting a new text clears the selection, so the panels do not edit the previous object", () => {
+    const other = createText({ content: "Otro", transform: { x: 200, y: 200, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const s = setup(other);
+    s.selection.set([other.id]);
+    s.tool.onPointerDown(s.at({ x: 20, y: 25 }), s.ctx);
+    s.tool.onPointerUp(s.at({ x: 20, y: 25 }), s.ctx);
+    expect(s.editing.session?.isNew).toBe(true);
+    expect(s.selection.ids).toEqual([]);
+  });
+
   it("uses the last font of the session for the next text, else Noto Sans 400 12", async () => {
     const s = setup();
     s.tool.onPointerDown(s.at({ x: 5, y: 5 }), s.ctx);

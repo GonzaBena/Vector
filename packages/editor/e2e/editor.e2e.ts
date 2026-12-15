@@ -287,13 +287,17 @@ test("import, clip mask, text with variable, pen path, copy/paste, save and expo
   const clip = nodes.find((n): n is GroupNode => n.type === "group" && n.clip);
   expect(clip).toBeDefined();
   expect(clip!.children.some((c) => c.type === "image")).toBe(true);
+  expect(clip!.children.some((c) => c.type === "rect")).toBe(true);
   const text = nodes.find((n): n is TextNode => n.type === "text");
   expect(text?.content).toBe("#{{numero}}");
   expect(saved.variables.find((v) => v.name === "numero")).toMatchObject({ type: "text", value: "07" });
   const paths = nodes.filter((n): n is PathNode => n.type === "path");
   expect(paths).toHaveLength(2);
   expect(new Set(paths.map((p) => p.id)).size).toBe(2);
-  for (const p of paths) expect(p.subpaths.every((s) => s.closed)).toBe(true);
+  for (const p of paths) {
+    expect(p.subpaths.length).toBeGreaterThanOrEqual(1);
+    expect(p.subpaths.every((s) => s.closed)).toBe(true);
+  }
 
   // The PDF exists and its page is the document's (±0.01 mm).
   const info = (await (await fetch(`${server.url}/api/pdf/info?path=${encodeURIComponent(join(dir, "caja2.pdf"))}`)).json()) as {

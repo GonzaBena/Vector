@@ -16,7 +16,8 @@ import {
 import { colorModeWarning, convertColorMode } from "../actions/settings";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
-import { execEdit } from "../edit/run-edit";
+import { execGuardedEdit } from "../edit/run-edit";
+import { pendingGuards } from "../actions/registry";
 import type { Selection } from "../edit/selection";
 import { mmShort } from "../view/format";
 import { BindButton, bindState, BoundChip } from "./BindButton";
@@ -66,15 +67,21 @@ function commandsFor(doc: VectorDocument, ids: readonly string[], patchFor: Patc
 function edits(store: DocStore, ids: readonly string[]) {
   return {
     apply(label: string, patchFor: PatchFor): Promise<void> {
-      return execEdit(store, (doc) => commandsFor(doc, ids, patchFor), label).then((sent) => {
+      return execGuardedEdit(store, (doc) => commandsFor(doc, ids, patchFor), label).then((sent) => {
         // A preview that ends in nothing to send (back to the old value) must not stay on screen.
         if (!sent && store.getSnapshot().preview !== null) store.setPreview(null);
       });
     },
     preview(patchFor: PatchFor | null): void {
-      const doc = store.getSnapshot().document;
-      const commands = patchFor && doc ? commandsFor(doc, ids, patchFor) : [];
-      store.setPreview(commands.length > 0 ? commands : null);
+      const show = () => {
+        const doc = store.getSnapshot().document;
+        const commands = patchFor && doc ? commandsFor(doc, ids, patchFor) : [];
+        store.setPreview(commands.length > 0 ? commands : null);
+      };
+      // Not while a text being typed is committing: its preview must not be replaced.
+      const pending = pendingGuards();
+      if (pending === null) show();
+      else void pending.then(show);
     },
   };
 }

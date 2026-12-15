@@ -154,12 +154,19 @@ export function pendingGuards(): Promise<void> | null {
   return pending.length === 0 ? null : Promise.all(pending).then(() => undefined);
 }
 
-/** Runs `run` now, or once every pending guard is done. */
-function guarded<A extends unknown[], R>(run: (...args: A) => R): (...args: A) => R | Promise<Awaited<R>> {
-  return (...args) => {
+/**
+ * Runs `run` now, or once every pending guard is done. With `enabled`, that is checked again after
+ * the guards (what they finished, a text committed, changes what is enabled): a disabled action
+ * then does not run. Without pending guards the caller's own check stands.
+ */
+function guarded<R>(run: (ctx: ActionContext) => R, enabled?: (s: EditorState) => boolean): (ctx: ActionContext) => R | Promise<Awaited<R> | undefined> {
+  return (ctx) => {
     const pending = pendingGuards();
-    if (pending === null) return run(...args);
-    return pending.then(() => run(...args)) as Promise<Awaited<R>>;
+    if (pending === null) return run(ctx);
+    return pending.then(() => {
+      if (enabled !== undefined && !enabled({ doc: ctx.store.getSnapshot(), view: ctx.view.getSnapshot(), selection: ctx.selection.ids })) return undefined;
+      return run(ctx) as Awaited<R>;
+    });
   };
 }
 
@@ -167,7 +174,7 @@ export class ActionRegistry {
   private readonly actions: Action[] = [];
 
   register(action: Action): void {
-    const a: Action = { ...action, run: guarded(action.run) };
+    const a: Action = { ...action, run: guarded(action.run, action.enabled) };
     if (action.submenu) {
       const submenu = action.submenu;
       a.submenu = (s) => submenu(s).map((it) => ({ ...it, run: guarded(it.run) }));
@@ -211,7 +218,9 @@ export class ActionRegistry {
       }
       return undefined;
     };
-    return find(nameFromKey(e.key)) ?? find(nameFromCode(e.code));
+    // Spanish and Latin-American layouts have `'` on the Minus key, and Shift on it makes `?`: Ctrl+Shift+' arrives as key "?", code Minus.
+    const apostrophe = e.code === "Minus" && e.key === "?" ? "'" : undefined;
+    return find(nameFromKey(e.key)) ?? find(apostrophe) ?? find(nameFromCode(e.code));
   }
 }
 

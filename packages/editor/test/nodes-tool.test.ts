@@ -68,8 +68,8 @@ function setup(points: PathPoint[] = [pt(0, 0), pt(10, 0), pt(20, 0)]) {
     tool.onPointerMove(at(to, mods), ctx);
     tool.onPointerUp(at(to, mods), ctx);
   };
-  const key = (k: string) => {
-    const e = new KeyboardEvent("keydown", { key: k });
+  const key = (k: string, init: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent("keydown", { key: k, ...init });
     return tool.onKey!(e, ctx);
   };
   const subpath = () => (findNode(fake.doc, path.id)!.node as PathNode).subpaths[0]!;
@@ -137,6 +137,26 @@ describe("nodes tool: nodes", () => {
     await tick();
     expect(fake.execs.map((e) => e.label)).toEqual(["Eliminar nodos"]);
     expect(subpath().points.map((p) => p.x)).toEqual([0, 30]);
+  });
+
+  it("arrow keys with nodes selected move the nodes (0,5 mm; 5 with Shift) as one Nodos edit, not the object", async () => {
+    const { fake, selection, path, click, key, subpath } = setup([pt(0, 0), pt(10, 0), pt(20, 0)]);
+    selection.set([path.id]);
+    click({ x: 10, y: 0 });
+    expect(key("ArrowRight")).toBe(true);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Nodos"]);
+    expect(subpath().points.map((p) => p.x)).toEqual([0, 10.5, 20]);
+    expect(key("ArrowDown", { shiftKey: true })).toBe(true);
+    await tick();
+    expect(subpath().points[1]).toMatchObject({ x: 10.5, y: 5 });
+    expect(findNode(fake.doc, path.id)!.node.transform).toMatchObject({ x: 0, y: 0 });
+  });
+
+  it("arrow keys without selected nodes are left to the global nudge", () => {
+    const { selection, path, key } = setup();
+    selection.set([path.id]);
+    expect(key("ArrowLeft")).toBe(false);
   });
 
   it("Supr without selected nodes is left to the global action", () => {

@@ -113,6 +113,8 @@ function editNew(editing: TextEditing, node: TextNode, ctx: ToolContext): void {
   const target = pickTarget(doc, ctx.selection);
   const session = new TextEditSession({ create: node, parentId: target.kind === "layer" ? target.id : "" }, ctx.store);
   editing.begin(session, ctx, null);
+  // The panels must not edit the previous object while the new text is typed (the target was picked above).
+  ctx.selection.clear();
   session.onEnd((outcome) => {
     if (outcome === "committed") lastFont = session.node.font;
   });

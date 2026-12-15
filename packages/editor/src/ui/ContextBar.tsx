@@ -12,7 +12,7 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
-import { execEdit } from "../edit/run-edit";
+import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { MeasureText } from "../tools/types";
 import { frameSize } from "../view/handles";
@@ -97,7 +97,7 @@ export function ContextBar({ selection, measure }: Props) {
     const n = g.kind.parse(text);
     if (n === null) return false;
     const chosen = [...ids];
-    void execEdit(
+    void execGuardedEdit(
       store,
       (d) => {
         const live = chosen.filter((id) => isEditable(d, id));

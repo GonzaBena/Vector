@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createDocument, createLayer, createText, type Command, type TextNode, type VectorDocument } from "@vector/core";
 import type { DocStore } from "../src/doc/doc-store";
-import { TextEditSession } from "../src/edit/text-edit";
+import { Selection } from "../src/edit/selection";
+import { TextEditing, TextEditSession } from "../src/edit/text-edit";
 import { FakeDocStore } from "./fake-doc-store";
 
 function docWith(text?: TextNode): VectorDocument {
@@ -115,15 +116,43 @@ describe("TextEditSession (existing text)", () => {
     expect(fake.notices.some((n) => n.kind === "error" && n.message === "El objeto ya no existe")).toBe(true);
   });
 
-  it("shows the typed content again when an edit elsewhere dropped the preview", () => {
+  it("shows the typed content again when an edit elsewhere dropped the preview (document first, the preview after, as DocStore.exec does)", () => {
     const text = createText({ content: "Hola" });
-    const { fake, store, layerId } = setup(text);
+    const { fake, store } = setup(text);
     const s = new TextEditSession({ id: text.id }, store);
     s.input("Hola!", 5, 5);
+    const shown = [{ type: "updateNode", id: text.id, patch: { content: "Hola!" } }];
+    expect(fake.preview).toEqual(shown);
+    // The refreshed document arrives while the old preview is still set...
+    fake.setDocument({ ...fake.doc });
+    // ...and the exec then drops the preview: no document change in this notification.
     fake.preview = null;
-    fake.setDocument(fake.doc.layers[0] ? { ...fake.doc } : fake.doc);
-    expect(fake.preview).toEqual([{ type: "updateNode", id: text.id, patch: { content: "Hola!" } }]);
-    expect(layerId).toBeTruthy();
+    fake.setPreview(null);
+    expect(fake.preview).toEqual(shown);
+  });
+
+  it("commitPending waits for a commit still in flight after the session was ended (Esc, a click outside)", async () => {
+    const text = createText({ content: "Hola" });
+    const { fake, store } = setup(text);
+    const editing = new TextEditing();
+    const s = new TextEditSession({ id: text.id }, store);
+    editing.begin(s, { selection: new Selection(), setTool: () => {} } as never, null);
+    s.input("Hola!", 5, 5);
+    let release!: () => void;
+    fake.hold = new Promise<void>((r) => (release = r));
+    void editing.finish();
+    expect(editing.session).toBeNull();
+    let settled = false;
+    const pending = editing.commitPending();
+    expect(pending).not.toBeNull();
+    void pending!.then(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(settled).toBe(false);
+    release();
+    await pending;
+    expect(settled).toBe(true);
+    expect(fake.execs).toHaveLength(1);
+    expect(editing.commitPending()).toBeNull();
   });
 
   it("keeps the selection within the content", () => {

@@ -6,7 +6,7 @@ import { registerImportExportActions } from "./actions/import-export";
 import { registerHelpActions } from "./actions/help";
 import { registerObjectActions } from "./actions/object";
 import { placeholderRegistry } from "./actions/placeholders";
-import type { ActionContext, ActionRegistry, EditorState } from "./actions/registry";
+import { pendingGuards, type ActionContext, type ActionRegistry, type EditorState } from "./actions/registry";
 import { registerSettingsActions } from "./actions/settings";
 import { registerViewActions } from "./actions/view";
 import type { DocStore } from "./doc/doc-store";
@@ -87,6 +87,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   // what no longer exists or can no longer be selected.
   useEffect(() => {
     let seen = store.getSnapshot().document;
+    if (seen !== null) selection.prune(seen);
     return store.subscribe(() => {
       const d = store.getSnapshot().document;
       if (d === seen) return;
@@ -105,7 +106,8 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
       const a = actions.byShortcut(e);
       if (a === undefined || a.later || a.viaEvent) return;
       e.preventDefault();
-      if (a.enabled(stateRef.current)) void a.run(ctx);
+      // With a guard pending (a text still being typed) what is enabled is not known yet: `run` checks again once the guards are done.
+      if (pendingGuards() !== null || a.enabled(stateRef.current)) void a.run(ctx);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

@@ -29,9 +29,9 @@ export class Snapper {
   private readonly grid: number | undefined;
   private readonly on: boolean;
 
-  constructor(doc: VectorDocument, exclude: string[], viewport: Viewport, view: ViewSnapshot, measureText: MeasureText) {
+  constructor(doc: VectorDocument, exclude: string[], viewport: Viewport, view: ViewSnapshot, measureText: MeasureText, scope: string | null = null) {
     this.on = view.snap;
-    this.targets = view.snap ? snapTargets(doc, exclude, measureText) : { x: [], y: [] };
+    this.targets = view.snap ? snapTargets(doc, exclude, measureText, scope) : { x: [], y: [] };
     this.tol = SNAP_PX / viewport.pxPerMm();
     this.grid = view.grid ? GRID_MM : undefined;
   }

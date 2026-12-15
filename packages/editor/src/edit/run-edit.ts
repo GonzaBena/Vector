@@ -1,4 +1,5 @@
 import type { Command, VectorDocument } from "@vector/core";
+import { pendingGuards } from "../actions/registry";
 import type { DocStore } from "../doc/doc-store";
 
 const queues = new WeakMap<DocStore, Promise<void>>();
@@ -31,4 +32,19 @@ export function execEdit(
     await store.exec(commands, label);
     done = true;
   }).then(() => done);
+}
+
+/**
+ * `execEdit` for the UI (panels, context bar) after any pending action guard: a text being typed
+ * on the canvas commits first, so the edit sees it and the session's preview is not replaced.
+ * (The session's own commit uses plain `execEdit`: it is the guard.)
+ */
+export async function execGuardedEdit(
+  store: DocStore,
+  build: (doc: VectorDocument) => Command[],
+  label: string,
+): Promise<boolean> {
+  const pending = pendingGuards();
+  if (pending !== null) await pending;
+  return execEdit(store, build, label);
 }

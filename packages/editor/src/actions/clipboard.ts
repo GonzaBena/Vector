@@ -2,7 +2,7 @@ import { deleteCommands } from "@vector/core";
 import { Clipboard, imageMime, MissingAssetError, NothingToCopyError, placeImageFiles, TooLargeError, type ImageSize } from "../edit/clipboard";
 import { execEdit, queueEdit } from "../edit/run-edit";
 import { modalOpen } from "../ui/dialogs/Dialog";
-import { viewCenter } from "./import-export";
+import { importLayer, viewCenter } from "./import-export";
 import { inTextField, pendingGuards, type Action, type ActionContext, type ActionRegistry, type EditorState } from "./registry";
 
 const hasSelection = (s: EditorState) => s.doc.document !== null && s.selection.length > 0;
@@ -16,9 +16,9 @@ function fail(ctx: ActionContext, e: unknown, verb: string): void {
 }
 
 /** Copies the selection into `clipboard`; false when nothing was copied (a notice says why if it failed). */
-export async function copySelection(ctx: ActionContext, clipboard: Clipboard): Promise<boolean> {
+export async function copySelection(ctx: ActionContext, clipboard: Clipboard, only?: readonly string[]): Promise<boolean> {
   const { document: doc, path } = ctx.store.getSnapshot();
-  const ids = ctx.selection.ids;
+  const ids = only ?? ctx.selection.ids;
   if (doc === null || path === null || ids.length === 0) return false;
   try {
     await clipboard.copy(doc, path, ids);
@@ -31,20 +31,20 @@ export async function copySelection(ctx: ActionContext, clipboard: Clipboard): P
 
 /** Copies the selection and deletes it as one `Cortar` step. */
 export async function cutSelection(ctx: ActionContext, clipboard: Clipboard): Promise<void> {
-  if (!(await copySelection(ctx, clipboard))) return;
+  // The ids at the moment of Cortar: the selection may change while the copy awaits.
   const ids = [...ctx.selection.ids];
+  if (!(await copySelection(ctx, clipboard, ids))) return;
   await execEdit(ctx.store, (doc) => deleteCommands(doc, ids), "Cortar");
 }
 
-/** Pastes the internal clipboard into the active layer and selects what came in. */
+/** Pastes the internal clipboard into the layer new objects go to (`importLayer`) and selects what came in. */
 export function pasteInternal(ctx: ActionContext, clipboard: Clipboard, inPlace: boolean): Promise<void> {
   return queueEdit(ctx.store, async () => {
     const doc = ctx.store.getSnapshot().document;
     if (doc === null || clipboard.empty) return;
-    const parentId = ctx.selection.activeLayer(doc);
-    if (parentId === null) return;
+    const parentId = importLayer(doc, ctx.selection);
     try {
-      const ids = await clipboard.paste(ctx.store, { parentId }, { inPlace });
+      const ids = await clipboard.paste(ctx.store, parentId === undefined ? {} : { parentId }, { inPlace });
       if (ids.length > 0) ctx.selection.set(ids);
     } catch (e) {
       fail(ctx, e, "pegar");
@@ -63,12 +63,11 @@ export function placeImages(
   return queueEdit(ctx.store, async () => {
     const doc = ctx.store.getSnapshot().document;
     if (doc === null) return;
-    const parentId = ctx.selection.activeLayer(doc);
-    if (parentId === null) return;
+    const parentId = importLayer(doc, ctx.selection);
     try {
       const ids = await placeImageFiles(ctx.store, files, {
         center: at ?? viewCenter(ctx.view.viewport),
-        parentId,
+        ...(parentId === undefined ? {} : { parentId }),
         pageWidth: doc.page.width,
         label,
         ...(imageSize === undefined ? {} : { imageSize }),

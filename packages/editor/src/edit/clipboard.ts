@@ -127,12 +127,12 @@ export class Clipboard {
   }
 
   /**
-   * Pastes into `target.parentId` as one `Pegar` operation. In the document it was copied from,
+   * Pastes into `target.parentId` (the server's free layer without one) as one `Pegar` operation. In the document it was copied from,
    * each paste is 5 mm further right and down than the last (unless `inPlace`); elsewhere it lands
    * in the same place. Resolves with the new ids; empty when there is nothing to paste or the open
    * document changed while the paste ran (nothing is then selected).
    */
-  async paste(store: DocStore, target: { parentId: string }, opts: { inPlace: boolean }): Promise<string[]> {
+  async paste(store: DocStore, target: { parentId?: string }, opts: { inPlace: boolean }): Promise<string[]> {
     const held = this.held;
     const path = store.getSnapshot().path;
     if (held === null || path === null) return [];
@@ -141,7 +141,7 @@ export class Clipboard {
     const shifted = !opts.inPlace && held.path === path;
     const shift = shifted ? PASTE_OFFSET * (this.pastes + 1) : 0;
     const nodes = held.nodes.map((n) => ({ ...n, transform: { ...n.transform, x: n.transform.x + shift, y: n.transform.y + shift } }));
-    const r = await store.op<{ ids?: string[] }>({ op: "pasteNodes", nodes, assets: held.assets, parentId: target.parentId, label: "Pegar" });
+    const r = await store.op<{ ids?: string[] }>({ op: "pasteNodes", nodes, assets: held.assets, ...(target.parentId === undefined ? {} : { parentId: target.parentId }), label: "Pegar" });
     if (shifted && this.held === held) this.pastes++;
     if (store.getSnapshot().path !== path) return [];
     return r.ids ?? [];
@@ -174,7 +174,8 @@ async function readBytes(file: File): Promise<Uint8Array> {
 export type PlaceOptions = {
   /** Page point the images are centered on. */
   center: Point;
-  parentId: string;
+  /** The layer; none lets the server pick (a free one, or a new one). */
+  parentId?: string;
   /** The page's width (mm): images are not wider. */
   pageWidth: number;
   /** The history entry's label: `Pegar` or `Importar`. */
@@ -214,7 +215,7 @@ export async function placeImageFiles(store: DocStore, files: readonly File[], o
     );
   }
   if (nodes.length === 0) return [];
-  const r = await store.op<{ ids?: string[] }>({ op: "pasteNodes", nodes, assets, parentId: opts.parentId, label: opts.label });
+  const r = await store.op<{ ids?: string[] }>({ op: "pasteNodes", nodes, assets, ...(opts.parentId === undefined ? {} : { parentId: opts.parentId }), label: opts.label });
   if (store.getSnapshot().path !== path) return [];
   return r.ids ?? [];
 }

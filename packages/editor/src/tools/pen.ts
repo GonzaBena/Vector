@@ -189,7 +189,7 @@ export function penTool(): Tool {
 
     onKey(e, ctx) {
       if (nodes.length === 0) return false;
-      if (e.key !== "Enter" && e.key !== "Escape" && e.key !== "Backspace") return false;
+      if (e.key !== "Enter" && e.key !== "Escape" && e.key !== "Backspace" && e.key !== "Delete") return false;
       // Mid-press or with Ctrl/Meta: the key is the pen's but does nothing (never the global delete).
       if (press !== null || e.ctrlKey || e.metaKey) return true;
       if (e.key === "Enter") {

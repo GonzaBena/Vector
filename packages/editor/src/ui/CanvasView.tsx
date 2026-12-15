@@ -326,7 +326,7 @@ function mountSurface(m: Mount): () => void {
     snapper: (exclude) => {
       const doc = store.getSnapshot().document;
       if (doc === null) throw new Error("snapper without a document");
-      return new Snapper(doc, exclude, vp, view.getSnapshot(), measureText);
+      return new Snapper(doc, exclude, vp, view.getSnapshot(), measureText, m.selection.scope);
     },
   };
 

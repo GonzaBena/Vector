@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { ActionRegistry, type Action, type ActionMenu } from "../src/actions/registry";
+import { actionGuards, ActionRegistry, type Action, type ActionContext, type ActionMenu } from "../src/actions/registry";
 
 const action = (id: string, shortcut: string | undefined, menu: ActionMenu = "editar", extra: Partial<Action> = {}): Action => ({
   id,
@@ -22,6 +22,7 @@ function keydown(init: KeyboardEventInit, target: EventTarget = document.body): 
 }
 
 afterEach(() => {
+  actionGuards.clear();
   document.body.innerHTML = "";
 });
 
@@ -35,6 +36,20 @@ describe("ActionRegistry", () => {
     expect(r.list("editar").map((a) => a.label)).toEqual(["Deshacer", "rehacer"]);
     expect(r.list("archivo").map((a) => a.id)).toEqual(["nuevo"]);
     expect(r.list("ayuda")).toEqual([]);
+  });
+
+  it("Ctrl+Shift+' matches on Spanish layouts (key ?, code Minus) without confusing Ctrl+' or US layouts", () => {
+    const r = new ActionRegistry();
+    r.register(action("grid", "Ctrl+'"));
+    r.register(action("snap", "Ctrl+Shift+'"));
+    // Spanish / Latin-American: ' is on the Minus key; Shift makes it ?.
+    expect(r.byShortcut(keydown({ key: "?", code: "Minus", ctrlKey: true, shiftKey: true }))?.id).toBe("snap");
+    expect(r.byShortcut(keydown({ key: "'", code: "Minus", ctrlKey: true }))?.id).toBe("grid");
+    // US: ' is on the Quote key; Shift makes ".
+    expect(r.byShortcut(keydown({ key: '"', code: "Quote", ctrlKey: true, shiftKey: true }))?.id).toBe("snap");
+    expect(r.byShortcut(keydown({ key: "'", code: "Quote", ctrlKey: true }))?.id).toBe("grid");
+    // Ctrl+Shift+? on US (Slash) is not it.
+    expect(r.byShortcut(keydown({ key: "?", code: "Slash", ctrlKey: true, shiftKey: true }))).toBeUndefined();
   });
 
   it("byShortcut tells Ctrl+Shift+Z from Ctrl+Z for the same key", () => {
@@ -139,5 +154,29 @@ describe("ActionRegistry", () => {
     const r = new ActionRegistry();
     r.register(action("copiar", "Ctrl+C", "editar", { later: true }));
     expect(r.byShortcut(keydown({ key: "c", code: "KeyC", ctrlKey: true }))?.id).toBe("copiar");
+  });
+
+  it("after the guards, enabled is checked again: a guard that makes the action enabled lets it run; one that does not, stops it", async () => {
+    let enabled = false;
+    const ran: string[] = [];
+    const r = new ActionRegistry();
+    r.register(action("dup", "Ctrl+D", "editar", { enabled: () => enabled, run: () => void ran.push("dup") }));
+    const ctx = { store: { getSnapshot: () => ({}) }, view: { getSnapshot: () => ({}) }, selection: { ids: [] } } as unknown as ActionContext;
+    let release!: () => void;
+    actionGuards.add(() => new Promise<void>((res) => (release = () => ((enabled = true), res()))));
+    const p = r.get("dup")!.run(ctx);
+    expect(ran).toEqual([]);
+    release();
+    await p;
+    expect(ran).toEqual(["dup"]);
+    enabled = false;
+    actionGuards.clear();
+    actionGuards.add(() => Promise.resolve());
+    await r.get("dup")!.run(ctx);
+    expect(ran).toEqual(["dup"]);
+    // Without a pending guard the caller's check stands: run is not second-guessed.
+    actionGuards.clear();
+    await r.get("dup")!.run(ctx);
+    expect(ran).toEqual(["dup", "dup"]);
   });
 });
