@@ -65,6 +65,17 @@ export async function importImageFile(store: DocStore, selection: Selection, vp:
   return true;
 }
 
+/**
+ * Adds the image file at `imagePath` to the document's assets without placing it (an image
+ * variable's value) and resolves with the asset id; null when the open document changed meanwhile.
+ */
+export async function importImageAsset(store: DocStore, imagePath: string): Promise<string | null> {
+  const { path } = store.getSnapshot();
+  const r = await store.op<{ assetId?: string }>({ op: "importImage", imagePath, node: false });
+  if (store.getSnapshot().path !== path) return null;
+  return r.assetId ?? null;
+}
+
 /** Imports page `page` (1-based) of the PDF at `pdfPath` as a reference and selects it (false: the document changed meanwhile). */
 export async function importPdfPage(store: DocStore, selection: Selection, pdfPath: string, page: number): Promise<boolean> {
   const { document: doc, path } = store.getSnapshot();

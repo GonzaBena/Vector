@@ -25,7 +25,7 @@ type Ctx = {
 const deepClone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 /** Applies one binding to `node` in place, or returns the reason it could not be applied. */
-function applyBinding(node: SceneNode, b: Binding, v: Variable, assets: VectorDocument["assets"]): string | null {
+export function applyBinding(node: SceneNode, b: Binding, v: Variable, assets: VectorDocument["assets"]): string | null {
   switch (b.property) {
     case "style.fill":
       if (v.type !== "color") return `expected color, got ${v.type}`;

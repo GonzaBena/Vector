@@ -13,7 +13,8 @@ import type { Action, ActionRegistry, EditorState } from "./registry";
 export type DialogState =
   | { kind: "open" }
   | { kind: "new" }
-  | { kind: "import" }
+  /** `pickImage`: only add the image to the document (no node) and hand its asset id over (an image variable's value). */
+  | { kind: "import"; pickImage?: (assetId: string) => void }
   | { kind: "export" }
   | { kind: "saveAs"; dir?: string; name?: string }
   | { kind: "fileChanged"; path: string }

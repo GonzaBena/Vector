@@ -213,14 +213,29 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
           toggle<TextNode["overflow"]>([["shrink", "Reducir"], ["visible", "Visible"]], overflow, "Desborde", (o) =>
             patch("Desborde", (t) => (t.mode !== "box" || t.overflow === o ? null : { overflow: o })))}
         <ContentField content={content ?? null}
-          onCommit={(text) => patch("Texto", (t) => (t.content === text ? null : { content: text }))} />
+          variables={doc.variables.filter((v) => v.type === "text" || v.type === "number").map((v) => v.name)}
+          onCommit={(text) => patch("Texto", (t) => (t.content === text ? null : { content: text }))}
+          onInsert={(text) => patch("Insertar variable", (t) => (t.content === text ? null : { content: text }))} />
       </div>
     </>
   );
 }
 
 /** The text's content: confirmed on blur or Ctrl+Enter, reverted on Esc; disabled while the texts differ. */
-function ContentField({ content, onCommit }: { content: string | null; onCommit(text: string): void }) {
+function ContentField({ content, variables, onCommit, onInsert }: {
+  content: string | null;
+  /** The names of the text and number variables that can be inserted. */
+  variables: string[];
+  onCommit(text: string): void;
+  /** Sends the content with a variable inserted (its own undo step). */
+  onInsert(text: string): void;
+}) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  /** The text and selection the area had when it last changed or lost focus (the menu takes focus before it is used). */
+  const caret = useRef<{ text: string; start: number; end: number } | null>(null);
+  const remember = (el: HTMLTextAreaElement) => {
+    caret.current = { text: el.value, start: el.selectionStart, end: el.selectionEnd };
+  };
   const [draft, setDraftState] = useState<string | null>(null);
   const pending = useRef<{ draft: string | null; content: string | null; onCommit(text: string): void }>({ draft: null, content, onCommit });
   pending.current.content = content;
@@ -241,16 +256,32 @@ function ContentField({ content, onCommit }: { content: string | null; onCommit(
       if (p.draft !== null && p.content !== null && p.draft !== p.content) p.onCommit(p.draft);
     };
   }, []);
+  const insert = (name: string) => {
+    const at = caret.current ?? { text: draft ?? content ?? "", start: (draft ?? content ?? "").length, end: (draft ?? content ?? "").length };
+    const token = `{{${name}}}`;
+    setDraft(null);
+    caret.current = null;
+    onInsert(at.text.slice(0, at.start) + token + at.text.slice(at.end));
+  };
   return (
+    <>
     <textarea
+      ref={area}
       className="vin"
       aria-label="Texto"
       rows={3}
       disabled={content === null}
       placeholder={content === null ? "mixto" : undefined}
       value={draft ?? content ?? ""}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        remember(e.currentTarget);
+      }}
+      onSelect={(e) => remember(e.currentTarget)}
+      onBlur={(e) => {
+        remember(e.currentTarget);
+        commit();
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
@@ -262,5 +293,13 @@ function ContentField({ content, onCommit }: { content: string | null; onCommit(
         }
       }}
     />
+    <select className="vin" aria-label="Insertar variable" value="" disabled={content === null || variables.length === 0}
+      onChange={(e) => e.target.value !== "" && insert(e.target.value)}>
+      <option value="" disabled>{variables.length === 0 ? "Sin variables de texto o número" : "Insertar variable"}</option>
+      {variables.map((n) => (
+        <option key={n} value={n}>{`{{${n}}}`}</option>
+      ))}
+    </select>
+    </>
   );
 }

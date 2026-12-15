@@ -19,6 +19,7 @@ import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import { mmShort } from "../view/format";
+import { BindButton, bindState, BoundChip } from "./BindButton";
 import { ColorField, common, type ColorUpdate } from "./ColorField";
 import { Field } from "./Field";
 import { ImageSection } from "./ImageSection";
@@ -101,31 +102,39 @@ function SelectionProps({ doc, nodes, edit, measure, fonts }: SelectionPropsProp
   const rects = nodes.every((n) => n.type === "rect") ? (nodes as RectNode[]) : [];
   const filled = nodes.filter((n) => FILLED.has(n.type));
   const stroked = nodes.filter((n) => STROKED.has(n.type));
+  const fillBound = bindState(filled, "style.fill");
   return (
     <div className="props">
       {nodes.length === 1 && nodes[0]!.type === "image" && (
-        <ImageSection doc={doc} image={nodes[0] as ImageNode}
+        <ImageSection doc={doc} image={nodes[0] as ImageNode} apply={edit.apply}
           onFit={(fit) => void edit.apply("Ajuste de imagen", (n) => (n.type === "image" && n.fit !== fit ? { fit } : null))} />
       )}
       {texts.length > 0 && texts.length === nodes.length && (
         <TextSection doc={doc} texts={texts} measure={measure} fonts={fonts} apply={edit.apply} />
       )}
-      {rects.length > 0 && <RadiusGroup rects={rects} edit={edit} />}
+      {rects.length > 0 && <RadiusGroup doc={doc} rects={rects} edit={edit} />}
       {filled.length > 0 && (
         <div className="prop-group" role="group" aria-label="Relleno">
           <div className="prop-title">Relleno</div>
-          <ColorField
-            mode={doc.colorMode}
-            colors={filled.map((n) => n.style.fill)}
-            what="relleno"
-            noneLabel="Sin relleno"
-            onChange={(update) => void edit.apply("Relleno", fillPatch(update))}
-            onPreview={(update) => edit.preview(update && fillPatch(update))}
-          />
+          <div className="bindable">
+            {fillBound.kind === "free" ? (
+              <ColorField
+                mode={doc.colorMode}
+                colors={filled.map((n) => n.style.fill)}
+                what="relleno"
+                noneLabel="Sin relleno"
+                onChange={(update) => void edit.apply("Relleno", fillPatch(update))}
+                onPreview={(update) => edit.preview(update && fillPatch(update))}
+              />
+            ) : (
+              <BoundChip state={fillBound} what="Relleno" />
+            )}
+            <BindButton doc={doc} nodes={filled} property="style.fill" what="relleno" apply={edit.apply} />
+          </div>
         </div>
       )}
-      {stroked.length > 0 && <StrokeGroup mode={doc.colorMode} nodes={stroked} edit={edit} />}
-      <OpacityRow nodes={nodes} edit={edit} />
+      {stroked.length > 0 && <StrokeGroup doc={doc} nodes={stroked} edit={edit} />}
+      <OpacityRow doc={doc} nodes={nodes} edit={edit} />
     </div>
   );
 }
@@ -149,8 +158,9 @@ function strokePatch(change: (s: Stroke) => Stroke | null): PatchFor {
   };
 }
 
-function RadiusGroup({ rects, edit }: { rects: RectNode[]; edit: Edits }) {
+function RadiusGroup({ doc, rects, edit }: { doc: VectorDocument; rects: RectNode[]; edit: Edits }) {
   const [linked, setLinked] = useState(() => rects.every((r) => r.radius.every((v) => v === r.radius[0])));
+  const bound = bindState(rects, "radius");
   const commit = (corner: number, text: string): boolean => {
     const n = size.parse(text);
     if (n === null) return false;
@@ -166,6 +176,8 @@ function RadiusGroup({ rects, edit }: { rects: RectNode[]; edit: Edits }) {
   return (
     <div className="prop-group" role="group" aria-label="Radio de esquinas">
       <div className="prop-title">Radio de esquinas</div>
+      <div className="bindable">
+      {bound.kind !== "free" ? <BoundChip state={bound} what="Radio" /> : (
       <div className="radii">
         {RADIUS_LABELS.map((label, i) => {
           const v = common(rects.map((r) => r.radius[i]!));
@@ -176,11 +188,16 @@ function RadiusGroup({ rects, edit }: { rects: RectNode[]; edit: Edits }) {
           ∞
         </button>
       </div>
+      )}
+      <BindButton doc={doc} nodes={rects} property="radius" what="radio" apply={edit.apply} />
+      </div>
     </div>
   );
 }
 
-function StrokeGroup({ mode, nodes, edit }: { mode: ColorMode; nodes: SceneNode[]; edit: Edits }) {
+function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNode[]; edit: Edits }) {
+  const mode = doc.colorMode;
+  const bound = bindState(nodes, "style.stroke.color");
   const strokes = nodes.map((n) => n.style.stroke);
   const allNone = strokes.every((s) => s === null);
   /** A stroke property shared by all; "" when none has a stroke; null when they differ. */
@@ -215,14 +232,21 @@ function StrokeGroup({ mode, nodes, edit }: { mode: ColorMode; nodes: SceneNode[
   return (
     <div className="prop-group" role="group" aria-label="Trazo">
       <div className="prop-title">Trazo</div>
-      <ColorField
-        mode={mode}
-        colors={strokes.map((s) => s?.color ?? null)}
-        what="trazo"
-        noneLabel="Sin trazo"
-        onChange={(update) => void edit.apply("Trazo", colorStroke(update))}
-        onPreview={(update) => edit.preview(update && colorStroke(update))}
-      />
+      <div className="bindable">
+        {bound.kind === "free" ? (
+          <ColorField
+            mode={mode}
+            colors={strokes.map((s) => s?.color ?? null)}
+            what="trazo"
+            noneLabel="Sin trazo"
+            onChange={(update) => void edit.apply("Trazo", colorStroke(update))}
+            onPreview={(update) => edit.preview(update && colorStroke(update))}
+          />
+        ) : (
+          <BoundChip state={bound} what="Color del trazo" />
+        )}
+        <BindButton doc={doc} nodes={nodes} property="style.stroke.color" what="color del trazo" apply={edit.apply} />
+      </div>
       <div className="stroke-row">
         <Field
           label="Grosor"
@@ -251,7 +275,19 @@ function colorStroke(update: ColorUpdate): PatchFor {
   };
 }
 
-function OpacityRow({ nodes, edit }: { nodes: SceneNode[]; edit: Edits }) {
+function OpacityRow({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNode[]; edit: Edits }) {
+  const bound = bindState(nodes, "opacity");
+  if (bound.kind === "free") return <OpacityControls doc={doc} nodes={nodes} edit={edit} />;
+  return (
+    <div className="opacity">
+      Opacidad
+      <BoundChip state={bound} what="Opacidad" />
+      <BindButton doc={doc} nodes={nodes} property="opacity" what="opacidad" apply={edit.apply} />
+    </div>
+  );
+}
+
+function OpacityControls({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNode[]; edit: Edits }) {
   const shared = common(nodes.map((n) => n.opacity));
   /** The slider's value while it is dragged (percent). */
   const [drag, setDrag] = useState<number | null>(null);
@@ -302,6 +338,7 @@ function OpacityRow({ nodes, edit }: { nodes: SceneNode[]; edit: Edits }) {
           return true;
         }}
       />
+      <BindButton doc={doc} nodes={nodes} property="opacity" what="opacidad" apply={edit.apply} />
     </div>
   );
 }

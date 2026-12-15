@@ -27,7 +27,7 @@ export function FileDialogs({ flows, registry, view, selection }: Props) {
     case "new":
       return <NewDialog flows={flows} />;
     case "import":
-      return <ImportDialog flows={flows} view={view} selection={selection} />;
+      return <ImportDialog flows={flows} view={view} selection={selection} {...(d.pickImage ? { pickImage: d.pickImage } : {})} />;
     case "export":
       return <ExportDialog flows={flows} />;
     case "saveAs": {

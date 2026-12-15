@@ -100,6 +100,25 @@ describe("importar", () => {
     expect(localStorage.getItem("vector.importDir")).toBe(HOME);
   });
 
+  it("for a variable it lists images only and adds the asset without a node, handing its id over", async () => {
+    const s = await setup({ tree });
+    const picked: string[] = [];
+    s.flows.show({ kind: "import", pickImage: (id) => picked.push(id) });
+    render(<FileDialogs flows={s.flows} registry={new ActionRegistry()} view={new ViewState()} selection={new Selection()} />);
+    const spy = vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) => {
+      if (op.op === "importImage") return { assetId: "a7", summary: {} } as never;
+      return { summary: {}, recoveredAvailable: false } as never;
+    });
+    const d = await screen.findByRole("dialog", { name: "Importar imagen" });
+    expect(s.api.listDir).toHaveBeenCalledWith(undefined, ["image"]);
+    fireEvent.click(await within(d).findByText("foto.png"));
+    fireEvent.click(within(d).getByRole("button", { name: "Importar" }));
+    await waitFor(() => expect(picked).toEqual(["a7"]));
+    const req = spy.mock.calls.map((c) => c[0] as Record<string, unknown>).find((r) => r.op === "importImage")!;
+    expect(req).toMatchObject({ imagePath: `${HOME}/foto.png`, node: false });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("with a group scope the image goes into the group's layer, is selected and the scope is left", async () => {
     const s = await setup({ tree });
     const g = createGroup([]);

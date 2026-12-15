@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { joinPath, type FileFlows } from "../../actions/file";
-import { IMPORT_DIR_KEY, importImageFile, importPdfPage, operationError } from "../../actions/import-export";
+import { IMPORT_DIR_KEY, importImageAsset, importImageFile, importPdfPage, operationError } from "../../actions/import-export";
 import type { Selection } from "../../edit/selection";
 import type { DirEntry, PdfInfo } from "../../net/api";
 import type { ViewState } from "../../view/view-state";
@@ -15,9 +15,20 @@ const mm = (n: number) => String(Math.round(n * 10) / 10).replace(".", ",");
  * *Importar*: an image (placed at the center of the view, 300 dpi) or a PDF page (a locked
  * reference) from the server's disk. A PDF of several pages asks which one.
  */
-export function ImportDialog({ flows, view, selection }: { flows: FileFlows; view: ViewState; selection: Selection }) {
+export function ImportDialog({
+  flows,
+  view,
+  selection,
+  pickImage,
+}: {
+  flows: FileFlows;
+  view: ViewState;
+  selection: Selection;
+  /** Set (from a variable's "Importar imagen…"): lists images only and, instead of placing one, adds it as an asset and hands its id over. */
+  pickImage?: (assetId: string) => void;
+}) {
   const folder = useFolder(flows, flows.getItem(IMPORT_DIR_KEY) ?? undefined, {
-    kinds: ["image", "pdf"],
+    kinds: pickImage ? ["image"] : ["image", "pdf"],
     remember: (d) => flows.setItem(IMPORT_DIR_KEY, d),
   });
   const [selected, setSelected] = useState<string | null>(null);
@@ -44,6 +55,12 @@ export function ImportDialog({ flows, view, selection }: { flows: FileFlows; vie
     if (e === null || dir === undefined || busy) return;
     const path = joinPath(dir, e.name);
     void attempt(async () => {
+      if (pickImage) {
+        const id = await importImageAsset(flows.store, path);
+        if (id === null) return false;
+        pickImage(id);
+        return true;
+      }
       if (e.kind === "image") {
         return importImageFile(flows.store, selection, view.viewport, path);
       }
@@ -72,7 +89,7 @@ export function ImportDialog({ flows, view, selection }: { flows: FileFlows; vie
 
   return (
     <Dialog
-      title="Importar"
+      title={pickImage ? "Importar imagen" : "Importar"}
       className="wide"
       onCancel={() => flows.dismiss()}
       onDefault={() => (pages === null ? importEntry(entry) : importPage())}
@@ -106,7 +123,7 @@ export function ImportDialog({ flows, view, selection }: { flows: FileFlows; vie
             onSelect={(e) => setSelected(e.kind === "dir" ? null : e.name)}
             onActivate={importEntry}
           />
-          <div className="hint">Imágenes (PNG, JPG) y PDF. Un PDF entra como referencia.</div>
+          <div className="hint">{pickImage ? "Imágenes (PNG, JPG)." : "Imágenes (PNG, JPG) y PDF. Un PDF entra como referencia."}</div>
         </>
       ) : (
         <>

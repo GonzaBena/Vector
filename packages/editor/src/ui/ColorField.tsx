@@ -20,6 +20,8 @@ type Props = {
   onChange(update: ColorUpdate): void;
   /** While the picker is open: shows `update` without sending it (null clears). */
   onPreview(update: ColorUpdate | null): void;
+  /** Without the "none" button (a variable's color is never none). Default: with it. */
+  allowNone?: boolean;
 };
 
 const CHANNELS = ["c", "m", "y", "k"] as const;
@@ -36,7 +38,7 @@ export function common<T>(values: T[]): T | undefined {
  * several objects, a channel they do not share reads "mixto"; editing it sets it on all of them.
  * The swatch opens the color picker, starting from the first object's color.
  */
-export function ColorField({ mode, colors, what, noneLabel, onChange, onPreview }: Props) {
+export function ColorField({ mode, colors, what, noneLabel, onChange, onPreview, allowNone = true }: Props) {
   const [picking, setPicking] = useState(false);
   const allNone = colors.every((c) => c === null);
   const someNone = colors.some((c) => c === null);
@@ -58,10 +60,12 @@ export function ColorField({ mode, colors, what, noneLabel, onChange, onPreview 
     <div className="color-row">
       <button type="button" className="chip swatch" aria-label={`Elegir color de ${what}`} title={`Elegir color de ${what}`}
         style={{ background }} onClick={() => setPicking(true)} />
-      <button type="button" className="btn none-btn" aria-label={noneLabel} title={noneLabel} aria-pressed={allNone}
-        onClick={() => onChange(() => null)}>
-        ⌀
-      </button>
+      {allowNone && (
+        <button type="button" className="btn none-btn" aria-label={noneLabel} title={noneLabel} aria-pressed={allNone}
+          onClick={() => onChange(() => null)}>
+          ⌀
+        </button>
+      )}
       {mode === "cmyk" ? (
         <div className="cmyk">
           {CHANNELS.map((ch) => {

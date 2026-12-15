@@ -21,6 +21,7 @@ import { EmptyState } from "./ui/EmptyState";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
+import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
 import { Toasts, useLastAiEdit } from "./ui/Toasts";
 import { Toolbar } from "./ui/Toolbar";
@@ -66,6 +67,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   const actions = useMemo(() => registry ?? defaultRegistry(flows), [registry, flows]);
   const { home } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const [selection] = useState(() => new Selection());
+  const [tab, setTab] = useState<"props" | "vars">("props");
   // The canvas publishes its text measurer here (it has the fonts); the context bar reads it.
   const [measure] = useState<{ current: MeasureText }>(() => ({ current: measureFrame }));
   // Likewise its font loader, for the properties panel.
@@ -134,14 +136,18 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
         {viewSnap.panel && (
           <aside className="side-panel">
             <div role="tablist" className="tabs">
-              <button type="button" role="tab" className="tab" aria-selected="true">
+              <button type="button" role="tab" className="tab" aria-selected={tab === "props"} onClick={() => setTab("props")}>
                 Propiedades
               </button>
-              <button type="button" role="tab" className="tab" aria-selected="false" disabled title="Variables · 3b">
-                Variables<span className="tag">3b</span>
+              <button type="button" role="tab" className="tab" aria-selected={tab === "vars"} onClick={() => setTab("vars")}>
+                Variables
               </button>
             </div>
-            <PropertiesPanel selection={selection} measure={measure} fonts={fonts} />
+            {tab === "props" ? (
+              <PropertiesPanel selection={selection} measure={measure} fonts={fonts} />
+            ) : (
+              <VariablesPanel flows={flows} selection={selection} />
+            )}
             <LayersPanel selection={selection} />
           </aside>
         )}

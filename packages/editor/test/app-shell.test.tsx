@@ -55,14 +55,15 @@ describe("App shell", () => {
     expect(within(tools).getByRole("button", { name: "Seleccionar (V)" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("shows the Propiedades and Variables tabs; Variables is disabled (3b)", () => {
+  it("shows the Propiedades and Variables tabs; Variables switches the panel", () => {
     renderApp();
     const props = screen.getByRole("tab", { name: "Propiedades" });
-    const vars = screen.getByRole("tab", { name: /^Variables/ });
+    const vars = screen.getByRole("tab", { name: "Variables" });
     expect(props.getAttribute("aria-selected")).toBe("true");
-    expect((props as HTMLButtonElement).disabled).toBe(false);
-    expect((vars as HTMLButtonElement).disabled).toBe(true);
-    expect(vars.textContent).toContain("3b");
+    expect((vars as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(vars);
+    expect(vars.getAttribute("aria-selected")).toBe("true");
+    expect(props.getAttribute("aria-selected")).toBe("false");
   });
 
   it("lays out the design regions", () => {

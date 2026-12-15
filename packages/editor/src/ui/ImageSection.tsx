@@ -1,4 +1,5 @@
-import { findNode, type ImageNode, type VectorDocument } from "@vector/core";
+import { findNode, type ImageNode, type SceneNode, type VectorDocument } from "@vector/core";
+import { BindButton, bindState, BoundChip } from "./BindButton";
 
 type Fit = ImageNode["fit"];
 
@@ -13,6 +14,8 @@ type Props = {
   image: ImageNode;
   /** Sends `fit` as one edit (Ajuste de imagen). */
   onFit(fit: Fit): void;
+  /** Sends a binding edit as one exec; resolves once it landed. */
+  apply(label: string, patchFor: (node: SceneNode) => Record<string, unknown> | null): Promise<void>;
 };
 
 /** Whether `image` sits in a clipping group and is not its mask (the first child). */
@@ -22,7 +25,8 @@ function maskedByGroup(doc: VectorDocument, image: ImageNode): boolean {
 }
 
 /** The selected image: its file, its pixel size and, inside a clipping mask, how it fits the mask. */
-export function ImageSection({ doc, image, onFit }: Props) {
+export function ImageSection({ doc, image, onFit, apply }: Props) {
+  const bound = bindState([image], "asset");
   const asset = doc.assets[image.asset];
   const pixels = asset?.width !== undefined && asset.height !== undefined ? `${asset.width} × ${asset.height} px` : null;
   return (
@@ -31,7 +35,10 @@ export function ImageSection({ doc, image, onFit }: Props) {
         <div className="prop-title">Imagen</div>
         <div className="prop-row">
           <span>Archivo</span>
-          <span className="prop-value">{asset?.name ?? "—"}</span>
+          <span className="bindable">
+            {bound.kind === "free" ? <span className="prop-value">{asset?.name ?? "—"}</span> : <BoundChip state={bound} what="Imagen" />}
+            <BindButton doc={doc} nodes={[image]} property="asset" what="imagen" apply={apply} />
+          </span>
         </div>
         {pixels !== null && (
           <div className="prop-row">

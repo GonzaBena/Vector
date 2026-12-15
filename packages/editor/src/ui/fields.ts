@@ -190,6 +190,15 @@ export const byte: NumberKind = {
   max: 255,
 };
 
+/** A number variable's value: any decimal (no unit), so it can feed an opacity or a length alike. */
+export const variableNumber: NumberKind = {
+  allowed: /[-0-9.,]/,
+  parse: (t) => number(t, null),
+  format: (n) => plain(n, 4),
+  min: -LIMIT,
+  max: LIMIT,
+};
+
 /** A font size (the unit pt is a label outside the field). */
 export const fontSize: NumberKind = {
   allowed: /[0-9., pt]/i,
