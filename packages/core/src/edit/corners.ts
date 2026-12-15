@@ -32,22 +32,31 @@ export function effectiveRadius(rect: RectNode, c: Corner): number {
   return Math.max(0, Math.min(rect.radius[c], maxRadius(rect)));
 }
 
-/** Page position of each requested corner's widget: inside the corner at max(radius, minLocal) on both axes. */
+/**
+ * Page position of each requested corner's widget: inside the corner, along each local axis at
+ * max(radius, minPage converted to local units along that axis). `minPage` is in page mm, so the
+ * widget keeps its distance from the corner whatever the scale of the rect and its groups.
+ */
 export function cornerWidgets(
   doc: VectorDocument,
   id: string,
   corners: readonly Corner[],
-  minLocal: number,
+  minPage: number,
 ): { corner: Corner; p: Point }[] {
   const rect = asRect(doc, id);
   if (!rect || radiusBound(rect)) return [];
   const m = nodeWorldMatrix(doc, id);
+  const toLocal = (len: number) => (len > 0 ? minPage / len : 0);
+  const minX = toLocal(Math.hypot(m[0], m[1]));
+  const minY = toLocal(Math.hypot(m[2], m[3]));
   return corners.map((corner) => {
     const [sx, sy] = INWARD[corner];
-    const d = Math.max(effectiveRadius(rect, corner), minLocal);
+    const r = effectiveRadius(rect, corner);
+    const dx = Math.max(r, minX);
+    const dy = Math.max(r, minY);
     const x = corner === 0 || corner === 3 ? 0 : rect.width;
     const y = corner === 0 || corner === 1 ? 0 : rect.height;
-    return { corner, p: applyToPoint(m, { x: x + sx * d, y: y + sy * d }) };
+    return { corner, p: applyToPoint(m, { x: x + sx * dx, y: y + sy * dy }) };
   });
 }
 
