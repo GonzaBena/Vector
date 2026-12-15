@@ -8,8 +8,8 @@ Que la herramienta Nodos (A) se comporte como la Selección directa de Illustrat
 
 ## Objetivos
 
-- **Nodos visibles sin convertir.** Con Nodos, un rectángulo o una elipse muestran sus nodos al instante: los mismos que daría `toPathNode`, sin convertir todavía.
-- **Conversión en el primer cambio.** Al primer cambio real sobre esos nodos, la figura se convierte sola en trayecto. Cuentan como cambio real: mover un nodo o una manija, flechas, agregar o borrar nodos, o pasar un nodo a esquina o suave. La conversión y el cambio van en una sola operación con la etiqueta del cambio (`Nodos`, `Agregar nodo`…). Un Ctrl+Z deja el rectángulo o la elipse como estaban.
+- **Nodos visibles sin convertir.** Con Nodos, un rectángulo muestra sus nodos al instante: los mismos que daría `toPathNode`, sin convertir todavía.
+- **Conversión en el primer cambio.** Al primer cambio real sobre esos nodos, la figura se convierte sola en trayecto. Cuentan como cambio real: mover un nodo o una manija, flechas, agregar o borrar nodos, o pasar un nodo a esquina o suave. La conversión y el cambio van en una sola operación con la etiqueta del cambio (`Nodos`, `Agregar nodo`…). Un Ctrl+Z deja el rectángulo como estaba.
 - **Sin cambio, sin conversión.** Mirar o seleccionar nodos no convierte nada.
 - **Esquinas redondeables en rectángulos.** Cada rectángulo seleccionado muestra un indicador circular dentro de sus esquinas.
   - El indicador aparece en las esquinas seleccionadas; si no hay ninguna, en las cuatro. Una esquina cuenta como seleccionada si alguno de sus nodos lo está.
@@ -19,8 +19,8 @@ Que la herramienta Nodos (A) se comporte como la Selección directa de Illustrat
 ## No objetivos (por ahora)
 
 - Indicadores de esquina en trayectos y polígonos dibujados con la pluma (opción B, para el 3c). Tampoco esquinas "vivas" en trayectos (opción C, cambiaría el formato `.vct`).
-- Variables: un rectángulo o una elipse con enlaces de `width`, `height` o `radius` no se convierte solo. Sigue mostrando el aviso de hoy, y su indicador de esquina no aparece si el radio está enlazado. Queda para pensar cómo hacerlo sin perder los enlaces.
-- Elipses y líneas no tienen indicadores.
+- Variables: un rectángulo con enlaces de `width`, `height` o `radius` no se convierte solo. Sigue mostrando el aviso de hoy, y su indicador de esquina no aparece si el radio está enlazado. Queda para pensar cómo hacerlo sin perder los enlaces.
+- Elipses: por decisión del usuario (2026-12-15), por ahora todo esto es solo para rectángulos. Una elipse sigue mostrando el aviso de "Convertir a trayecto" y no se convierte sola. Las líneas ya editan sus nodos como hoy y no tienen indicadores.
 
 ## Anti-objetivos
 
