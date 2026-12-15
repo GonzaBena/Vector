@@ -8,8 +8,8 @@ import type { Overlay, ToolContext, ToolPointer } from "../src/tools/types";
 import { ViewState } from "../src/view/view-state";
 import { FakeDocStore } from "./fake-doc-store";
 
-function setup() {
-  const fake = new FakeDocStore(createDocument());
+function setup(doc = createDocument()) {
+  const fake = new FakeDocStore(doc);
   const store = fake as unknown as DocStore;
   const view = new ViewState();
   const viewport = view.viewport;
@@ -191,5 +191,56 @@ describe("pen tool", () => {
     expect(o.nodes).toHaveLength(2);
     expect(o.outline![0]!.at(-1)).toMatchObject({ type: "L", x: 20, y: 5 });
     expect(s.fake.execs).toHaveLength(0);
+  });
+
+  it("Backspace, Enter and Esc during a press, or with Ctrl, are consumed and change nothing", async () => {
+    const s = setup();
+    const t = penTool();
+    click(s, t, { x: 0, y: 0 });
+    click(s, t, { x: 10, y: 0 });
+    t.onPointerDown(s.at({ x: 20, y: 0 }), s.ctx);
+    for (const k of ["Backspace", "Enter", "Escape"]) expect(t.onKey!(key(k), s.ctx)).toBe(true);
+    t.onPointerUp(s.at({ x: 20, y: 0 }), s.ctx);
+    expect(t.onKey!(new KeyboardEvent("keydown", { key: "Backspace", ctrlKey: true }), s.ctx)).toBe(true);
+    t.onKey!(key("Enter"), s.ctx);
+    await tick();
+    expect(made(s).subpaths[0]!.points).toHaveLength(3);
+  });
+
+  it("a press on the sole first node adds no node", async () => {
+    const s = setup();
+    const t = penTool();
+    click(s, t, { x: 0, y: 0 });
+    click(s, t, { x: 0, y: 0 });
+    click(s, t, { x: 10, y: 0 });
+    t.onKey!(key("Enter"), s.ctx);
+    await tick();
+    expect(made(s).subpaths[0]!.points).toHaveLength(2);
+  });
+
+  it("Ctrl disables snapping: the pointer stays raw", async () => {
+    const s = setup(createDocument({ width: 297 }));
+    const mm2 = 2 / s.ctx.viewport.pxPerMm();
+    const t = penTool();
+    click(s, t, { x: 20, y: 10 });
+    click(s, t, { x: 148.5 - mm2, y: 40 }, { ctrl: true });
+    t.onKey!(key("Enter"), s.ctx);
+    await tick();
+    expect(made(s).subpaths[0]!.points[1]!.x).toBeCloseTo(128.5 - mm2, 9);
+  });
+
+  it("with no layers the exec creates Capa 1 first", async () => {
+    const doc = createDocument();
+    doc.layers = [];
+    const s = setup(doc);
+    const t = penTool();
+    click(s, t, { x: 0, y: 0 });
+    click(s, t, { x: 10, y: 0 });
+    t.onKey!(key("Enter"), s.ctx);
+    await tick();
+    expect(s.fake.execs).toHaveLength(1);
+    const cmds = s.fake.execs[0]!.commands;
+    expect(cmds.map((c) => c.type)).toEqual(["createLayer", "createNode"]);
+    expect((cmds[0] as Extract<Command, { type: "createLayer" }>).layer.name).toBe("Capa 1");
   });
 });

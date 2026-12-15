@@ -104,6 +104,10 @@ export function penTool(): Tool {
     ctx.setOverlay(null);
   };
 
+  /**
+   * Asks for a redraw: the path itself comes from `overlay()`, which the canvas merges under the
+   * one set here, so this only clears any stale overlay (e.g. a marquee) and invalidates the scene.
+   */
   const show = (ctx: ToolContext) => ctx.setOverlay(null);
 
   return {
@@ -136,6 +140,9 @@ export function penTool(): Tool {
         first !== undefined &&
         nodes.length >= 2 &&
         Math.hypot(ctx.viewport.toScreen(first.p).x - e.screen.x, ctx.viewport.toScreen(first.p).y - e.screen.y) <= CLOSE_PX;
+      const sole = nodes.length === 1 && Math.hypot(ctx.viewport.toScreen(first!.p).x - e.screen.x, ctx.viewport.toScreen(first!.p).y - e.screen.y) <= CLOSE_PX;
+      // A press on the only node would add a zero-length duplicate: ignored.
+      if (sole) return;
       press = { screen: e.screen, closing, dragged: false };
       if (!closing) {
         const last = nodes[nodes.length - 1];
@@ -182,6 +189,9 @@ export function penTool(): Tool {
 
     onKey(e, ctx) {
       if (nodes.length === 0) return false;
+      if (e.key !== "Enter" && e.key !== "Escape" && e.key !== "Backspace") return false;
+      // Mid-press or with Ctrl/Meta: the key is the pen's but does nothing (never the global delete).
+      if (press !== null || e.ctrlKey || e.metaKey) return true;
       if (e.key === "Enter") {
         finish(ctx, false);
         return true;
@@ -191,13 +201,10 @@ export function penTool(): Tool {
         else finish(ctx, false);
         return true;
       }
-      if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && press === null) {
-        nodes.pop();
-        if (nodes.length === 0) discard(ctx);
-        else show(ctx);
-        return true;
-      }
-      return false;
+      nodes.pop();
+      if (nodes.length === 0) discard(ctx);
+      else show(ctx);
+      return true;
     },
 
     onDeactivate(ctx) {
