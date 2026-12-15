@@ -146,12 +146,18 @@ function allowedInTextField(c: Combo): boolean {
  */
 export const actionGuards = new Set<() => Promise<void> | null>();
 
+/** The promise of every pending guard together, or null when none has anything pending. */
+export function pendingGuards(): Promise<void> | null {
+  const pending = [...actionGuards].map((g) => g()).filter((p): p is Promise<void> => p !== null);
+  return pending.length === 0 ? null : Promise.all(pending).then(() => undefined);
+}
+
 /** Runs `run` now, or once every pending guard is done. */
 function guarded<A extends unknown[], R>(run: (...args: A) => R): (...args: A) => R | Promise<Awaited<R>> {
   return (...args) => {
-    const pending = [...actionGuards].map((g) => g()).filter((p): p is Promise<void> => p !== null);
-    if (pending.length === 0) return run(...args);
-    return Promise.all(pending).then(() => run(...args)) as Promise<Awaited<R>>;
+    const pending = pendingGuards();
+    if (pending === null) return run(...args);
+    return pending.then(() => run(...args)) as Promise<Awaited<R>>;
   };
 }
 

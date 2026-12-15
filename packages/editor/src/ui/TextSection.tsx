@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type SceneNode, type TextNode, type VectorDocument } from "@vector/core";
+import { pendingGuards } from "../actions/registry";
 import { listFonts, type FontFamily } from "../net/api";
 import { setLastFont } from "../tools/text";
 import type { FontSupport, MeasureText } from "../tools/types";
@@ -53,7 +54,14 @@ function closest(weights: number[], want: number): number {
 }
 
 /** The properties of the selected texts: font, size, line height, alignment, type, overflow and content. */
-export function TextSection({ doc, texts, measure, fonts, apply }: Props) {
+export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Props) {
+  /** Every edit waits for the text being edited on the canvas to commit (as an action does). */
+  const apply: Props["apply"] = async (label, patchFor) => {
+    await pendingGuards();
+    return applyNow(label, patchFor);
+  };
+  /** Families whose face could not be loaded (neither embedded nor on the server). */
+  const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(new Set());
   const [system, setSystem] = useState<FontFamily[] | null>(null);
   const list = fonts?.listFonts ?? listFonts;
   useEffect(() => {
@@ -72,8 +80,13 @@ export function TextSection({ doc, texts, measure, fonts, apply }: Props) {
   const families = [...new Set(texts.map((t) => t.font.family))];
   const faces = families.flatMap((f) => facesOf(doc, known, f));
   const hasItalic = faces.some((f) => f.style === "italic");
-  const weights = [...new Set([...faces.map((f) => f.weight), ...texts.map((t) => t.font.weight)])].sort((a, b) => a - b);
-  const missing = system === null ? [] : families.filter((f) => !embedded.includes(f) && !system.some((s) => s.family === f));
+  const shownStyle = italic === undefined ? null : italic ? "italic" : "normal";
+  const weights = [
+    ...new Set([...faces.filter((f) => shownStyle === null || f.style === shownStyle).map((f) => f.weight), ...texts.map((t) => t.font.weight)]),
+  ].sort((a, b) => a - b);
+  const missing = families.filter(
+    (f) => unavailable.has(f) || (system !== null && !embedded.includes(f) && !system.some((s) => s.family === f)),
+  );
 
   /** Applies a font change; then makes sure each new face is loaded (the exec does not wait for it). */
   const setFont = (label: string, change: (t: TextNode) => Partial<TextNode["font"]>) => {
@@ -87,8 +100,22 @@ export function TextSection({ doc, texts, measure, fonts, apply }: Props) {
       return { font };
     }).then(() => {
       if (picked[0]) setLastFont(picked[0]);
-      for (const f of picked) void fonts?.ensureFont(f.family, f.weight, f.style).catch(() => {});
-    });
+      for (const f of picked) {
+        void fonts?.ensureFont(f.family, f.weight, f.style).then(
+          (ok) => ok || setUnavailable((u) => new Set(u).add(f.family)),
+          () => {},
+        );
+      }
+    }).catch(() => {});
+  };
+
+  /** `t`'s font with the face of its family nearest the wanted weight and style (as asked when the family has none). */
+  const snap = (t: TextNode, weight: number, style: "normal" | "italic"): TextNode["font"] => {
+    const fs = facesOf(doc, known, t.font.family);
+    if (fs.length === 0) return { ...t.font, weight, style };
+    const st = style === "italic" && fs.some((f) => f.style === "italic") ? "italic" : "normal";
+    const same = fs.filter((f) => f.style === st);
+    return { ...t.font, style: st, weight: same.length > 0 ? closest(same.map((f) => f.weight), weight) : weight };
   };
 
   const pickFamily = (name: string) =>
@@ -137,7 +164,7 @@ export function TextSection({ doc, texts, measure, fonts, apply }: Props) {
           <select className="vin" aria-label="Peso" value={weight === undefined ? "" : String(weight)}
             onChange={(e) => {
               const w = Number(e.target.value);
-              if (w > 0) setFont("Fuente", () => ({ weight: w }));
+              if (w > 0) setFont("Fuente", (t) => snap(t, w, t.font.style));
             }}>
             {weight === undefined && <option value="" disabled>mixto</option>}
             {weights.map((w) => (
@@ -145,11 +172,11 @@ export function TextSection({ doc, texts, measure, fonts, apply }: Props) {
             ))}
           </select>
           <label className="check">
-            <input type="checkbox" aria-label="Cursiva" checked={italic === true} disabled={!hasItalic && italic !== true}
+            <input type="checkbox" aria-label="Cursiva" checked={italic === true} disabled={!hasItalic && texts.every((t) => t.font.style !== "italic")}
               ref={(el) => void (el && (el.indeterminate = italic === undefined))}
               onChange={(e) => {
                 const style = e.target.checked ? "italic" : "normal";
-                setFont("Fuente", () => ({ style }));
+                setFont("Fuente", (t) => snap(t, t.font.weight, style));
               }} />
             Cursiva
           </label>
@@ -194,12 +221,26 @@ export function TextSection({ doc, texts, measure, fonts, apply }: Props) {
 
 /** The text's content: confirmed on blur or Ctrl+Enter, reverted on Esc; disabled while the texts differ. */
 function ContentField({ content, onCommit }: { content: string | null; onCommit(text: string): void }) {
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraftState] = useState<string | null>(null);
+  const pending = useRef<{ draft: string | null; content: string | null; onCommit(text: string): void }>({ draft: null, content, onCommit });
+  pending.current.content = content;
+  pending.current.onCommit = onCommit;
+  const setDraft = (text: string | null) => {
+    pending.current.draft = text;
+    setDraftState(text);
+  };
   const commit = () => {
-    const text = draft;
+    const text = pending.current.draft;
     setDraft(null);
     if (text !== null && text !== content) onCommit(text);
   };
+  // A selection change unmounts the field before its blur: what was typed is not lost.
+  useEffect(() => {
+    const p = pending.current;
+    return () => {
+      if (p.draft !== null && p.content !== null && p.draft !== p.content) p.onCommit(p.draft);
+    };
+  }, []);
   return (
     <textarea
       className="vin"

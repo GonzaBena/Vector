@@ -6,11 +6,15 @@ import { DocStoreContext } from "../src/doc/store-context";
 import { Selection } from "../src/edit/selection";
 import { measureFrame, type FontSupport } from "../src/tools/types";
 import { lastUsedFont, resetLastFont } from "../src/tools/text";
+import { actionGuards } from "../src/actions/registry";
+import { TextEditing, TextEditSession } from "../src/edit/text-edit";
+import type { ToolContext } from "../src/tools/types";
 import { PropertiesPanel } from "../src/ui/PropertiesPanel";
 import { FakeDocStore } from "./fake-doc-store";
 
 afterEach(() => {
   cleanup();
+  actionGuards.clear();
   resetLastFont();
 });
 
@@ -23,7 +27,7 @@ const FAMILIES = [
   { family: "Noto Serif", faces: [300, 400, 600].map((weight) => ({ weight, style: "normal" as const })).concat([{ weight: 400, style: "italic" as never }]) },
 ];
 
-function setup(nodes: TextNode[], ids = nodes.map((n) => n.id), assets: VectorDocument["assets"] = {}) {
+function setup(nodes: TextNode[], ids = nodes.map((n) => n.id), assets: VectorDocument["assets"] = {}, families = FAMILIES, ensure = true) {
   const doc = createDocument();
   doc.layers[0]!.children = nodes;
   doc.assets = assets;
@@ -33,8 +37,8 @@ function setup(nodes: TextNode[], ids = nodes.map((n) => n.id), assets: VectorDo
   const ensured: unknown[][] = [];
   const fonts: { current: FontSupport } = {
     current: {
-      ensureFont: async (...a) => (ensured.push(a), true),
-      listFonts: async () => FAMILIES,
+      ensureFont: async (...a) => (ensured.push(a), ensure),
+      listFonts: async () => families,
     },
   };
   render(
@@ -42,7 +46,7 @@ function setup(nodes: TextNode[], ids = nodes.map((n) => n.id), assets: VectorDo
       <PropertiesPanel selection={selection} measure={{ current: measureFrame }} fonts={fonts} />
     </DocStoreContext.Provider>,
   );
-  return { store, ensured };
+  return { store, ensured, selection };
 }
 
 const sans = (p: Partial<TextNode> = {}) =>
@@ -195,5 +199,93 @@ describe("text section", () => {
     fireEvent.click(within(screen.getByRole("listbox", { name: "Fuentes" })).getByRole("option", { name: "Noto Serif" }));
     await settle();
     expect(lastUsedFont()).toEqual({ family: "Noto Serif", weight: 600, style: "normal", size: 12 });
+  });
+});
+
+describe("text section: faces and edit sessions", () => {
+  it("a weight one family lacks snaps to that family's closest face", async () => {
+    const a = sans({ font: { family: "Noto Sans", weight: 400, style: "normal", size: 12 } });
+    const b = sans({ font: { family: "Noto Serif", weight: 400, style: "normal", size: 12 } });
+    const { store } = setup([a, b]);
+    await settle();
+    fireEvent.change(screen.getByRole("combobox", { name: "Peso" }), { target: { value: "700" } });
+    await settle();
+    const weights = store.execs[0]!.commands.map((c) => (c as unknown as { patch: { font: { weight: number } } }).patch.font.weight);
+    expect(weights).toEqual([700, 600]);
+  });
+
+  it("italic on 700 where the italic exists only at 400 ends at 400 italic; the weight list follows the style", async () => {
+    const t = createText({ content: "x", font: { family: "Noto Serif", weight: 600, style: "normal", size: 12 } });
+    const { store } = setup([t]);
+    await settle();
+    const weight = screen.getByRole("combobox", { name: "Peso" }) as HTMLSelectElement;
+    expect([...weight.options].map((o) => o.value)).toEqual(["300", "400", "600"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Cursiva" }));
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: t.id, patch: { font: { family: "Noto Serif", weight: 400, style: "italic", size: 12 } } },
+    ]);
+    expect([...(screen.getByRole("combobox", { name: "Peso" }) as HTMLSelectElement).options].map((o) => o.value)).toEqual(["400"]);
+  });
+
+  it("Cursiva is disabled when no selected family has italic", async () => {
+    setup([sans()]);
+    await settle();
+    expect((screen.getByRole("checkbox", { name: "Cursiva" }) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("a face that cannot be loaded shows the missing-font alert", async () => {
+    setup([sans()], undefined, {}, FAMILIES, false);
+    await settle();
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Peso" }), { target: { value: "400" } });
+    await settle();
+    expect(screen.getByRole("alert").textContent).toBe("Falta la fuente «Noto Sans». Elegí otra.");
+  });
+
+  it("shows no alert before the system list arrives", () => {
+    setup([sans({ font: { family: "Inexistente", weight: 400, style: "normal", size: 12 } })]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a size of 12 reads 12 and a {{var}} content round-trips raw", async () => {
+    const t = sans({ content: "Hola {{nombre}}" });
+    const { store } = setup([t]);
+    expect(field("Tamaño").value).toBe("12");
+    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
+    expect(area.value).toBe("Hola {{nombre}}");
+    fireEvent.change(area, { target: { value: "Hola {{otro}}" } });
+    fireEvent.blur(area);
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { content: "Hola {{otro}}" } }]);
+  });
+
+  it("with the text being edited on the canvas, its session commits before the panel's exec", async () => {
+    const t = sans({ content: "Hola" });
+    const { store, selection } = setup([t]);
+    const editing = new TextEditing();
+    const session = new TextEditSession({ id: t.id }, store as unknown as DocStore);
+    editing.begin(session, { selection } as unknown as ToolContext, null);
+    actionGuards.add(editing.commitPending);
+    session.input("Hola!", 5, 5);
+    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "Panel" } });
+    fireEvent.blur(area);
+    await settle();
+    await settle();
+    expect(store.execs.map((e) => e.label)).toEqual(["Texto", "Texto"]);
+    expect((store.doc.layers[0]!.children[0] as TextNode).content).toBe("Panel");
+  });
+
+  it("a draft is committed when the selection changes before the blur", async () => {
+    const t = sans({ content: "Hola" });
+    const u = sans({ content: "Otro" });
+    const { store, selection } = setup([t, u], [t.id]);
+    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "Cambiado" } });
+    act(() => selection.set([u.id]));
+    await settle();
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { content: "Cambiado" } }]);
   });
 });
