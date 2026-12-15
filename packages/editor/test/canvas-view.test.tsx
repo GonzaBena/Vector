@@ -430,7 +430,11 @@ describe("dropping files", () => {
     const pastes = hub.requests.filter((r) => r.op === "pasteNodes");
     expect(pastes).toHaveLength(1);
     expect(pastes[0]).toMatchObject({ label: "Importar" });
-    expect((pastes[0]!.nodes as unknown[]).length).toBe(2);
+    const nodes = pastes[0]!.nodes as { transform: { x: number; y: number } }[];
+    expect(nodes).toHaveLength(2);
+    // the second one is 5 mm right and down of the first
+    expect(nodes[1]!.transform.x - nodes[0]!.transform.x).toBeCloseTo(5);
+    expect(nodes[1]!.transform.y - nodes[0]!.transform.y).toBeCloseTo(5);
     expect((pastes[0]!.assets as { mime: string }[]).map((a) => a.mime)).toEqual(["image/png", "image/jpeg"]);
   });
 

@@ -1,5 +1,5 @@
 import { deleteCommands } from "@vector/core";
-import { Clipboard, imageMime, placeImageFiles, TooLargeError, type ImageSize } from "../edit/clipboard";
+import { Clipboard, imageMime, MissingAssetError, NothingToCopyError, placeImageFiles, TooLargeError, type ImageSize } from "../edit/clipboard";
 import { execEdit, queueEdit } from "../edit/run-edit";
 import { modalOpen } from "../ui/dialogs/Dialog";
 import { viewCenter } from "./import-export";
@@ -11,6 +11,7 @@ const TOO_LARGE = (verb: string) => `Es demasiado grande para ${verb} (más de 4
 
 function fail(ctx: ActionContext, e: unknown, verb: string): void {
   if (e instanceof TooLargeError) ctx.store.report({ kind: "error", code: "TOO_LARGE", message: TOO_LARGE(verb) });
+  else if (e instanceof MissingAssetError) ctx.store.report({ kind: "error", code: "ASSET_NOT_FOUND", message: "No se pudo copiar: falta una imagen del documento" });
   else ctx.store.reportError(e);
 }
 
@@ -23,7 +24,7 @@ export async function copySelection(ctx: ActionContext, clipboard: Clipboard): P
     await clipboard.copy(doc, path, ids);
     return true;
   } catch (e) {
-    fail(ctx, e, "copiar");
+    if (!(e instanceof NothingToCopyError)) fail(ctx, e, "copiar");
     return false;
   }
 }
@@ -144,11 +145,11 @@ export function installClipboardEvents(opts: ClipboardEvents): () => void {
     guarded(() => cutSelection(ctx, clipboard));
   };
   const onPaste = (e: ClipboardEvent) => {
+    const inPlace = shiftPaste;
+    shiftPaste = false;
     if (!ours(e)) return;
     // The event's data is only readable during the event.
     const images = Array.from(e.clipboardData?.files ?? []).filter((f) => imageMime(f) !== null);
-    const inPlace = shiftPaste;
-    shiftPaste = false;
     const systemWins = images.length > 0 && (clipboard.empty || clipboard.copiedAt < blurredAt);
     if (!systemWins && clipboard.empty) return;
     e.preventDefault();
@@ -161,12 +162,20 @@ export function installClipboardEvents(opts: ClipboardEvents): () => void {
     blurredAt = Date.now();
   };
 
+  // Files dropped anywhere in the window must not make the browser navigate to them (only the canvas imports).
+  const holdFiles = (e: DragEvent) => {
+    if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+  };
+  window.addEventListener("dragover", holdFiles);
+  window.addEventListener("drop", holdFiles);
   document.addEventListener("copy", onCopy);
   document.addEventListener("cut", onCut);
   document.addEventListener("paste", onPaste);
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("blur", onBlur);
   return () => {
+    window.removeEventListener("dragover", holdFiles);
+    window.removeEventListener("drop", holdFiles);
     document.removeEventListener("copy", onCopy);
     document.removeEventListener("cut", onCut);
     document.removeEventListener("paste", onPaste);

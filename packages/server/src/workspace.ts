@@ -165,7 +165,7 @@ export class Workspace {
       }
       const after = { version: entry.session.version, dirty: entry.session.dirty };
       if (after.version !== before.version || after.dirty !== before.dirty) {
-        const label = op.op === "commands" ? op.label : undefined;
+        const label = op.op === "commands" || op.op === "pasteNodes" ? op.label : undefined;
         this.emit({
           type: "changed",
           path: entry.path,

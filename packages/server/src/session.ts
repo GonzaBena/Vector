@@ -489,7 +489,7 @@ export class DocumentSession {
       return { type: "createNode", parentId, ...at, node };
     });
     const ids = plan.nodes.map((n) => n.id);
-    const r = await this.edit(op.op, [...pre, ...plan.commands, ...creates], {
+    const r = await this.edit(op.label, [...pre, ...plan.commands, ...creates], {
       bytes: plan.bytes,
       ids,
       fontNodeIds: ids,

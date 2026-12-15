@@ -16,6 +16,16 @@ export class TooLargeError extends Error {
   }
 }
 
+/** Thrown when none of the ids can be copied (they do not exist or cannot be expressed in page coordinates). */
+export class NothingToCopyError extends Error {}
+
+/** Thrown when a copied image's asset is not in the document: the copy would paste a broken node. */
+export class MissingAssetError extends Error {
+  constructor(id: string) {
+    super(`asset ${id} is not in the document`);
+  }
+}
+
 type PastedAsset = {
   id: string;
   kind: "image" | "pdf";
@@ -89,14 +99,15 @@ export class Clipboard {
       const n = nodeInPage(doc, id);
       if (n !== null) nodes.push(n);
     }
-    if (nodes.length === 0) return;
+    if (nodes.length === 0) throw new NothingToCopyError();
     const used = new Set<string>();
     for (const n of nodes) assetIds(n, used);
     const assets: PastedAsset[] = [];
     let total = 0;
     for (const id of used) {
       const meta: Asset | undefined = Object.prototype.hasOwnProperty.call(doc.assets, id) ? doc.assets[id] : undefined;
-      if (meta === undefined || meta.kind === "font") continue;
+      if (meta === undefined) throw new MissingAssetError(id);
+      if (meta.kind === "font") continue;
       const bytes = await this.deps.fetchAsset(path, id);
       total += bytes.byteLength;
       if (total > MAX_ASSET_BYTES) throw new TooLargeError();
@@ -127,9 +138,11 @@ export class Clipboard {
     if (held === null || path === null) return [];
     const total = held.assets.reduce((n, a) => n + Math.floor((a.data.length * 3) / 4), 0);
     if (total > MAX_ASSET_BYTES) throw new TooLargeError();
-    const shift = opts.inPlace || held.path !== path ? 0 : PASTE_OFFSET * ++this.pastes;
+    const shifted = !opts.inPlace && held.path === path;
+    const shift = shifted ? PASTE_OFFSET * (this.pastes + 1) : 0;
     const nodes = held.nodes.map((n) => ({ ...n, transform: { ...n.transform, x: n.transform.x + shift, y: n.transform.y + shift } }));
     const r = await store.op<{ ids?: string[] }>({ op: "pasteNodes", nodes, assets: held.assets, parentId: target.parentId, label: "Pegar" });
+    if (shifted && this.held === held) this.pastes++;
     if (store.getSnapshot().path !== path) return [];
     return r.ids ?? [];
   }
@@ -170,8 +183,8 @@ export type PlaceOptions = {
 };
 
 /**
- * Adds one image per PNG/JPG file, centered on `center` (each further one 5 mm right and down so
- * they do not hide each other), as one operation. Size: pixels at 300 dpi, at most the page's
+ * Adds one image per PNG/JPG file, centered on `center` (each further one 5 mm right and down, on purpose, so
+ * they do not all hide each other), as one operation. Size: pixels at 300 dpi, at most the page's
  * width, ratio kept. Throws `TooLargeError` (nothing sent) when the files pass `MAX_ASSET_BYTES`.
  * Resolves with the new ids; empty when the open document changed meanwhile.
  */

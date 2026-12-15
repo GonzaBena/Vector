@@ -3,7 +3,7 @@ import { createDocument, createGroup, createImage, createRect, findNode, nodeWor
 import { installClipboardEvents, registerClipboardActions } from "../src/actions/clipboard";
 import { ActionRegistry, type ActionContext } from "../src/actions/registry";
 import type { DocStore } from "../src/doc/doc-store";
-import { Clipboard, MAX_ASSET_BYTES } from "../src/edit/clipboard";
+import { Clipboard, MAX_ASSET_BYTES, toBase64 } from "../src/edit/clipboard";
 import { Selection } from "../src/edit/selection";
 import { ViewState } from "../src/view/view-state";
 import { FakeDocStore } from "./fake-doc-store";
@@ -125,6 +125,44 @@ function pasteEvent(files: File[]): Event {
   return e;
 }
 
+describe("edge cases", () => {
+  it("toBase64 round-trips a buffer longer than one chunk", () => {
+    const bytes = Uint8Array.from({ length: 0x8000 * 2 + 5 }, (_, i) => (i * 31) % 256);
+    const back = Uint8Array.from(atob(toBase64(bytes)), (c) => c.charCodeAt(0));
+    expect(back).toEqual(bytes);
+  });
+
+  it("cut with nothing copyable deletes nothing", async () => {
+    const { fake, selection, run, clipboard } = setup();
+    selection.set(["ghost"]);
+    await run("edit.cut");
+    expect(fake.execs).toEqual([]);
+    expect(clipboard.empty).toBe(true);
+  });
+
+  it("a copied image with no asset in the document fails the copy with a notice", async () => {
+    const img = createImage("missing");
+    const { fake, selection, run, clipboard } = setup(() => [img]);
+    selection.set([img.id]);
+    await run("edit.cut");
+    expect(clipboard.empty).toBe(true);
+    expect(fake.execs).toEqual([]);
+    expect(fake.notices).toHaveLength(1);
+  });
+
+  it("a failed paste does not advance the offset", async () => {
+    const { rect, fake, selection, run } = setup();
+    selection.set([rect.id]);
+    await run("edit.copy");
+    const op = fake.op.bind(fake);
+    fake.op = (() => Promise.reject(new Error("x"))) as typeof fake.op;
+    await run("edit.paste");
+    fake.op = op;
+    await run("edit.paste");
+    expect(nodeOf(fake.ops[0]!).transform).toMatchObject({ x: 15, y: 25 });
+  });
+});
+
 describe("paste events", () => {
   let off: () => void;
   beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
@@ -194,6 +232,31 @@ describe("paste events", () => {
     expect(paste.defaultPrevented).toBe(false);
     expect(clipboard.empty).toBe(true);
     expect(fake.ops).toEqual([]);
+  });
+
+  it("a Shift+V that went to a text field does not make the next paste in place", async () => {
+    const { rect, fake, selection, ctx, clipboard } = setup();
+    off = installClipboardEvents({ ctx, clipboard });
+    selection.set([rect.id]);
+    await clipboard.copy(fake.doc, "/tmp/caja.vct", [rect.id]);
+    const ta = document.createElement("textarea");
+    document.body.append(ta);
+    ta.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "V", ctrlKey: true, shiftKey: true }));
+    ta.dispatchEvent(pasteEvent([]));
+    ta.blur();
+    document.body.dispatchEvent(pasteEvent([]));
+    await flush();
+    expect(nodeOf(fake.ops[0]!).transform).toMatchObject({ x: 15, y: 25 });
+  });
+
+  it("files dragged over the window are held so the browser does not open them", () => {
+    const { ctx, clipboard } = setup();
+    off = installClipboardEvents({ ctx, clipboard });
+    const e = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "dataTransfer", { value: { files: [], types: ["Files"] } });
+    document.body.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
   });
 
   it("Ctrl+Shift+V pastes in place", async () => {

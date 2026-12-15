@@ -585,6 +585,13 @@ describe("pasteNodes", () => {
   const run = (s: DocumentSession, nodes: unknown[], assets: unknown[] = []) =>
     s.apply(parseOperation({ op: "pasteNodes", path: P, nodes, assets, label: "Pegar" }) as never) as Promise<any>;
 
+  it("the history entry carries the operation's label", async () => {
+    const s = session();
+    await s.apply(parseOperation({ op: "pasteNodes", path: P, nodes: [rect("r1")], assets: [], label: "Importar" }) as never);
+    const stack = (s as unknown as { history: { undoStack: { label?: string }[] } }).history.undoStack;
+    expect(stack.at(-1)?.label).toBe("Importar");
+  });
+
   it("pasting the same rect twice gives distinct ids", async () => {
     const s = session();
     const a = await run(s, [rect("r1")]);
