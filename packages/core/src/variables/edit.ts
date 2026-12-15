@@ -92,13 +92,24 @@ export function removeVariableCommands(doc: VectorDocument, name: string): Comma
     const patch: Record<string, unknown> = {};
     const mine = n.bindings.filter((b) => b.variable === name);
     if (mine.length > 0) {
-      for (const b of mine) {
-        // References are not resolved: their bindings have no effect to preserve.
-        if (n.type === "reference") continue;
+      const dropped = new Set<number>();
+      // References are not resolved: their bindings have no effect to preserve.
+      if (n.type !== "reference") {
+        // All of the node's bindings apply to one copy in resolve's order, so what each property
+        // ends up with (another variable's binding may win) is what gets written.
         const copy = JSON.parse(JSON.stringify(n)) as SceneNode;
-        if (applyBinding(copy, b, variable, doc.assets) === null) written(b.property, copy, patch);
+        const applied: boolean[] = n.bindings.map((b) => {
+          const v = doc.variables.find((x) => x.name === b.variable);
+          return v !== undefined && applyBinding(copy, b, v, doc.assets) === null;
+        });
+        n.bindings.forEach((b, i) => {
+          if (b.variable !== name || !applied[i]) return;
+          written(b.property, copy, patch);
+          // Earlier bindings of the same property were already overridden by this one.
+          n.bindings.forEach((o, j) => j < i && o.property === b.property && dropped.add(j));
+        });
       }
-      patch.bindings = n.bindings.filter((b) => b.variable !== name);
+      patch.bindings = n.bindings.filter((b, i) => b.variable !== name && !dropped.has(i));
     }
     if (n.type === "text" && names(n.content).includes(name)) {
       patch.content = n.content.replace(TOKEN_RE, (whole, raw: string) =>

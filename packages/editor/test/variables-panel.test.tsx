@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { createDocument, createRect, createText, rgb, type SceneNode, type Variable, type VectorDocument } from "@vector/core";
+import { createDocument, createGroup, createRect, createText, rgb, type SceneNode, type Variable, type VectorDocument } from "@vector/core";
 import type { FileFlows } from "../src/actions/file";
 import { actionGuards } from "../src/actions/registry";
 import type { DocStore } from "../src/doc/doc-store";
@@ -203,6 +203,38 @@ describe("bindings in the properties panel", () => {
   });
 });
 
+describe("bindings only reach nodes that have the property", () => {
+  it("binding the fill of a rect and a group touches only the rect", async () => {
+    const r = createRect();
+    const g = createGroup([]);
+    const { store } = setup([r, g], [r.id, g.id]);
+    fireEvent.click(screen.getByRole("button", { name: "Vincular relleno" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "fondo" }));
+    await settle();
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.commands.map((c) => (c as { id: string }).id)).toEqual([r.id]);
+  });
+
+  it("offers no stroke binding when no selected node has a stroke", () => {
+    const r = createRect({ style: { fill: null, stroke: null } });
+    setup([r], [r.id]);
+    expect(screen.queryByRole("button", { name: "Vincular color del trazo" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Vincular relleno" })).toBeTruthy();
+  });
+});
+
+describe("delete dialog", () => {
+  it("Cancelar sends nothing", async () => {
+    const a = createRect({ bindings: [{ property: "style.fill", variable: "fondo" }] });
+    const { store } = setup([a]);
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar variable fondo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    await settle();
+    expect(store.execs).toHaveLength(0);
+    expect(store.doc.variables.map((v) => v.name)).toContain("fondo");
+  });
+});
+
 describe("insert variable in a text", () => {
   it("puts {{name}} at the cursor of the content", async () => {
     const t = createText({ content: "Hola mundo" });
@@ -215,5 +247,18 @@ describe("insert variable in a text", () => {
     expect(store.execs).toEqual([
       { commands: [{ type: "updateNode", id: t.id, patch: { content: "Hola {{numero}}mundo" } }], label: "Insertar variable" },
     ]);
+  });
+
+  it("falls back to the end of the current content when the remembered caret is stale", async () => {
+    const t = createText({ content: "Hola" });
+    const { store } = setup([t], [t.id]);
+    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
+    area.setSelectionRange(1, 1);
+    fireEvent.select(area);
+    // The document changes under the field (an undo, an MCP edit).
+    act(() => store.setDocument({ ...store.doc, layers: [{ ...store.doc.layers[0]!, children: [{ ...t, content: "Chau" }] }] }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Insertar variable" }), { target: { value: "numero" } });
+    await settle();
+    expect((store.execs[0]!.commands[0] as unknown as { patch: { content: string } }).patch.content).toBe("Chau{{numero}}");
   });
 });

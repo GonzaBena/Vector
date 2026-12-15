@@ -233,6 +233,8 @@ function ContentField({ content, variables, onCommit, onInsert }: {
   const area = useRef<HTMLTextAreaElement>(null);
   /** The text and selection the area had when it last changed or lost focus (the menu takes focus before it is used). */
   const caret = useRef<{ text: string; start: number; end: number } | null>(null);
+  /** The text the last blur sent (the content prop catches up after the exec). */
+  const sent = useRef<string | null>(null);
   const remember = (el: HTMLTextAreaElement) => {
     caret.current = { text: el.value, start: el.selectionStart, end: el.selectionEnd };
   };
@@ -247,6 +249,7 @@ function ContentField({ content, variables, onCommit, onInsert }: {
   const commit = () => {
     const text = pending.current.draft;
     setDraft(null);
+    sent.current = text;
     if (text !== null && text !== content) onCommit(text);
   };
   // A selection change unmounts the field before its blur: what was typed is not lost.
@@ -257,7 +260,11 @@ function ContentField({ content, variables, onCommit, onInsert }: {
     };
   }, []);
   const insert = (name: string) => {
-    const at = caret.current ?? { text: draft ?? content ?? "", start: (draft ?? content ?? "").length, end: (draft ?? content ?? "").length };
+    const current = draft ?? content ?? "";
+    // The remembered caret counts only while its text is the field's (or the one just sent on blur); else the cursor is at the end.
+    const at = caret.current !== null && (caret.current.text === current || caret.current.text === sent.current)
+      ? caret.current
+      : { text: current, start: current.length, end: current.length };
     const token = `{{${name}}}`;
     setDraft(null);
     caret.current = null;

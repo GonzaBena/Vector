@@ -177,19 +177,21 @@ function RadiusGroup({ doc, rects, edit }: { doc: VectorDocument; rects: RectNod
     <div className="prop-group" role="group" aria-label="Radio de esquinas">
       <div className="prop-title">Radio de esquinas</div>
       <div className="bindable">
-      {bound.kind !== "free" ? <BoundChip state={bound} what="Radio" /> : (
-      <div className="radii">
-        {RADIUS_LABELS.map((label, i) => {
-          const v = common(rects.map((r) => r.radius[i]!));
-          return <Field key={label} label={label} number={size} value={v === undefined ? null : size.format(v)} onCommit={(t) => commit(i, t)} />;
-        })}
-        <button type="button" className="btn" aria-label="Vincular las cuatro" title="Vincular las cuatro"
-          aria-pressed={linked} onClick={() => setLinked(!linked)}>
-          ∞
-        </button>
-      </div>
-      )}
-      <BindButton doc={doc} nodes={rects} property="radius" what="radio" apply={edit.apply} />
+        {bound.kind !== "free" ? (
+          <BoundChip state={bound} what="Radio" />
+        ) : (
+          <div className="radii">
+            {RADIUS_LABELS.map((label, i) => {
+              const v = common(rects.map((r) => r.radius[i]!));
+              return <Field key={label} label={label} number={size} value={v === undefined ? null : size.format(v)} onCommit={(t) => commit(i, t)} />;
+            })}
+            <button type="button" className="btn" aria-label="Vincular las cuatro" title="Vincular las cuatro"
+              aria-pressed={linked} onClick={() => setLinked(!linked)}>
+              ∞
+            </button>
+          </div>
+        )}
+        <BindButton doc={doc} nodes={rects} property="radius" what="radio" apply={edit.apply} />
       </div>
     </div>
   );

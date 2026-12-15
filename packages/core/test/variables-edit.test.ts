@@ -45,6 +45,13 @@ describe("variableUsage", () => {
 });
 
 describe("renameVariableCommands", () => {
+  it("renames {{name}} inside a group too", () => {
+    const inner = createText({ content: "{{numero}}!" });
+    const doc = docWith([createGroup([inner])], VARS);
+    const next = applyCommand(doc, renameVariableCommands(doc, "numero", "folio")).doc;
+    expect((findNode(next, inner.id)!.node as { content: string }).content).toBe("{{folio}}!");
+  });
+
   it("renames in place, rewrites bindings and exact tokens, and resolves the same", () => {
     const rect = createRect({ bindings: [{ property: "radius", variable: "ancho" }] });
     const text = createText({ content: "#{{ancho}} {{ancho_x}}" });
@@ -129,5 +136,55 @@ describe("removeVariableCommands", () => {
     const doc = docWith([rect], VARS);
     const next = applyCommand(doc, removeVariableCommands(doc, "fondo")).doc;
     expect(findNode(next, rect.id)!.node.style.stroke!.color).toEqual(RED);
+  });
+
+  it("keeps both values when one variable is bound to transform.x and transform.y", () => {
+    const rect = createRect({
+      bindings: [
+        { property: "transform.x", variable: "pos" },
+        { property: "transform.y", variable: "pos" },
+      ],
+    });
+    const doc = docWith([rect], [{ name: "pos", type: "number", value: 7 }]);
+    const next = applyCommand(doc, removeVariableCommands(doc, "pos")).doc;
+    const t = (findNode(next, rect.id)!.node as typeof rect).transform;
+    expect([t.x, t.y]).toEqual([7, 7]);
+    expect(resolveDocument(next).doc.layers).toEqual(resolveDocument(doc).doc.layers.map((l) => ({
+      ...l,
+      children: l.children.map((c) => ({ ...c, bindings: [] })),
+    })));
+  });
+
+  it("a fill bound to a then b: removing b leaves the resolved fill unchanged", () => {
+    const BLUE = rgb(0, 0, 255);
+    const rect = createRect({
+      bindings: [
+        { property: "style.fill", variable: "a" },
+        { property: "style.fill", variable: "b" },
+      ],
+    });
+    const doc = docWith([rect], [
+      { name: "a", type: "color", value: RED },
+      { name: "b", type: "color", value: BLUE },
+    ]);
+    const next = applyCommand(doc, removeVariableCommands(doc, "b")).doc;
+    expect(resolveDocument(next).doc.layers[0]!.children[0]!.style.fill).toEqual(BLUE);
+    expect(resolveDocument(doc).doc.layers[0]!.children[0]!.style.fill).toEqual(BLUE);
+  });
+
+  it("another variable's later binding of the same property keeps winning", () => {
+    const BLUE = rgb(0, 0, 255);
+    const rect = createRect({
+      bindings: [
+        { property: "style.fill", variable: "a" },
+        { property: "style.fill", variable: "b" },
+      ],
+    });
+    const doc = docWith([rect], [
+      { name: "a", type: "color", value: RED },
+      { name: "b", type: "color", value: BLUE },
+    ]);
+    const next = applyCommand(doc, removeVariableCommands(doc, "a")).doc;
+    expect(resolveDocument(next).doc.layers[0]!.children[0]!.style.fill).toEqual(BLUE);
   });
 });

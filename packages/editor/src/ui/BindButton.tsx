@@ -16,7 +16,31 @@ const TYPE_FOR: Partial<Record<Property, Variable["type"]>> = {
 /** How the nodes stand on a property: free, all bound to the same variable, or some other mix. */
 export type BindState = { kind: "free" } | { kind: "bound"; name: string } | { kind: "mixed" };
 
-export function bindState(nodes: readonly SceneNode[], property: Property): BindState {
+const FILLED = new Set<SceneNode["type"]>(["rect", "ellipse", "path", "text"]);
+const STROKED = new Set<SceneNode["type"]>(["rect", "ellipse", "line", "path", "text"]);
+
+/** Whether `property` can be bound on `node`: it has the property (a stroke color needs a stroke). */
+export function canBind(node: SceneNode, property: Property): boolean {
+  switch (property) {
+    case "style.fill":
+      return FILLED.has(node.type);
+    case "style.stroke.color":
+      return STROKED.has(node.type) && node.style.stroke !== null;
+    case "radius":
+      return node.type === "rect";
+    case "asset":
+      return node.type === "image";
+    default:
+      return true;
+  }
+}
+
+/** The nodes a binding of `property` concerns: those that can take it, or already carry one. */
+const relevant = (nodes: readonly SceneNode[], property: Property): SceneNode[] =>
+  nodes.filter((n) => canBind(n, property) || n.bindings.some((b) => b.property === property));
+
+export function bindState(all: readonly SceneNode[], property: Property): BindState {
+  const nodes = relevant(all, property);
   const names = nodes.map((n) => n.bindings.find((b) => b.property === property)?.variable ?? null);
   if (names.every((n) => n === null)) return { kind: "free" };
   const first = names[0];
@@ -26,6 +50,7 @@ export function bindState(nodes: readonly SceneNode[], property: Property): Bind
 /** What a node's bindings become when `property` is bound to `variable` (null: unbound); null leaves the node as it is. */
 export function bindPatch(property: Property, variable: string | null) {
   return (node: SceneNode): Record<string, unknown> | null => {
+    if (variable !== null && !canBind(node, property)) return null;
     const others = node.bindings.filter((b) => b.property !== property);
     const bindings = variable === null ? others : [...others, { property, variable }];
     return JSON.stringify(bindings) === JSON.stringify(node.bindings) ? null : { bindings };
@@ -76,6 +101,7 @@ export function BindButton({ doc, nodes, property, what, apply }: Props) {
     await apply(label, bindPatch(property, variable));
   };
 
+  if (relevant(nodes, property).length === 0) return null;
   return (
     <span className="bind" ref={root} onKeyDown={(e) => {
       if (e.key === "Escape" && open) {
