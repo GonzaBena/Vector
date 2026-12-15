@@ -56,6 +56,26 @@ export function walkNodes(doc: VectorDocument, fn: (n: SceneNode, parent: Contai
   for (const layer of doc.layers) visit(layer);
 }
 
+/** Pre-order over visible layers and visible nodes; with `skipClipMasks`, skips a clip group's mask child. */
+export function walkVisibleNodes(
+  doc: VectorDocument,
+  fn: (n: SceneNode, parent: Container) => void,
+  opts: { skipClipMasks?: boolean } = {},
+): void {
+  const visit = (parent: Container, children: readonly SceneNode[]) => {
+    for (const node of children) {
+      if (!node.visible) continue;
+      fn(node, parent);
+      if (node.type === "group") {
+        visit(node, node.clip && opts.skipClipMasks ? node.children.slice(1) : node.children);
+      }
+    }
+  };
+  for (const layer of doc.layers) {
+    if (layer.visible) visit(layer, layer.children);
+  }
+}
+
 type ChildrenEdit = (children: SceneNode[]) => SceneNode[];
 
 // Returns new children with the container `id` (a group below `children`) edited, or null if absent.

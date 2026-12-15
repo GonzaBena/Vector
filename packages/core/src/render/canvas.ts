@@ -31,6 +31,10 @@ export type RenderOptions = {
   includeReferences?: boolean;
   /** Page background painted before everything else. */
   background?: Color | null;
+  /** Fallback font library used when a text's family is missing (only when `allowMissingFonts` is true). */
+  fallbackFont?: FontLibrary;
+  /** When true, missing fonts do not throw: fallbackFont or a dashed frame placeholder is drawn. Default false. */
+  allowMissingFonts?: boolean;
   /**
    * Makes an offscreen layer the size of the target. With it, a node's or group's opacity applies
    * to the node rendered as a whole, as in SVG/PDF; without it, the opacity is multiplied into each
@@ -204,6 +208,18 @@ function drawNode(node: SceneNode, ctx: Ctx, own: number): void {
       return;
     }
   }
+  if (node.type === "text" && ctx.opts.allowMissingFonts && !ctx.layouts.has(node.id) && node.content.trim() !== "") {
+    const box = nodeToSubpaths({
+      ...node,
+      type: "rect",
+      radius: [0, 0, 0, 0],
+    });
+    save(ctx);
+    applyMatrix(fromTransform(node.transform), g);
+    paintOutline(box, { fill: null, stroke: REFERENCE_STROKE }, own, g);
+    restore(ctx);
+    return;
+  }
   const outline = node.type === "reference" ? nodeToSubpaths(node) : outlineOf(node, ctx);
   if (!outline || !hasSegments(outline)) return;
   const style: Style = node.type === "reference" ? { fill: null, stroke: REFERENCE_STROKE } : node.style;
@@ -271,8 +287,12 @@ function checkImages(nodes: readonly SceneNode[], images: Map<string, unknown>):
  * handle in `opts.images`, MISSING_FONT for printable text whose font can't be matched.
  */
 export function renderToContext(ctx: Render2DContext, doc: VectorDocument, opts: RenderOptions): void {
-  const { doc: resolved, layouts } = resolveDocument(doc, opts.fonts);
-  assertTextLaidOut(resolved, layouts);
+  const { doc: resolved, layouts } = resolveDocument(
+    doc,
+    opts.fonts,
+    opts.allowMissingFonts && opts.fallbackFont ? { fallbackFont: opts.fallbackFont } : undefined,
+  );
+  if (!opts.allowMissingFonts) assertTextLaidOut(resolved, layouts);
   for (const layer of resolved.layers) if (layer.visible) checkImages(layer.children, opts.images);
   const c: Ctx = { g: ctx, opts, layouts, depth: 0, layers: [], level: 0 };
   try {

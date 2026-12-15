@@ -3,13 +3,17 @@ import { subpathsBounds } from "../geometry/bounds";
 import { nodeToSubpaths, transformSubpaths } from "../geometry/shapes";
 import type { Binding, GroupNode, ImageNode, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
 import { FontNotFoundError, type FontLibrary } from "../text/fonts";
-import { layoutText, type TextLayout } from "../text/layout";
+import { layoutTextWithFont, type TextLayout } from "../text/layout";
 import { interpolate } from "./interpolate";
 
 export type ResolveIssue = {
   nodeId: string;
-  kind: "missing_variable" | "type_mismatch" | "text_overflow" | "missing_font";
+  kind: "missing_variable" | "type_mismatch" | "text_overflow" | "missing_font" | "font_substituted";
   detail: string;
+};
+export type ResolveOptions = {
+  /** Fallback font library used when a text's family is missing (canvas only; never exporters). */
+  fallbackFont?: FontLibrary;
 };
 export type ResolvedDocument = { doc: VectorDocument; issues: ResolveIssue[]; layouts: Map<string, TextLayout> };
 
@@ -17,6 +21,7 @@ type Ctx = {
   variables: Variable[];
   assets: VectorDocument["assets"];
   fonts: FontLibrary | undefined;
+  fallbackFont: FontLibrary | undefined;
   issues: ResolveIssue[];
   layouts: Map<string, TextLayout>;
 };
@@ -123,13 +128,24 @@ function resolveText(node: SceneNode & { type: "text" }, ctx: Ctx): void {
   if (!ctx.fonts) return;
   let layout: TextLayout;
   try {
-    layout = layoutText(node, node.content, ctx.fonts);
+    const matched = ctx.fonts.match(node.font.family, node.font.weight, node.font.style);
+    if (matched.substituted) {
+      ctx.issues.push({
+        nodeId: node.id,
+        kind: "font_substituted",
+        detail: `${node.font.family} ${node.font.weight} ${node.font.style}`,
+      });
+    }
+    layout = layoutTextWithFont(node, node.content, matched.font);
   } catch (e) {
     if (e instanceof FontNotFoundError) {
       ctx.issues.push({ nodeId: node.id, kind: "missing_font", detail: `${e.family} ${e.weight} ${e.style}` });
-      return;
+      const fb = ctx.fallbackFont?.first();
+      if (!fb) return;
+      layout = layoutTextWithFont(node, node.content, fb.font);
+    } else {
+      throw e;
     }
-    throw e;
   }
   ctx.layouts.set(node.id, layout);
   if (node.overflow === "shrink") node.font.size = layout.fontSize;
@@ -150,9 +166,20 @@ function resolveChildren(parent: Layer | GroupNode, ctx: Ctx): void {
 }
 
 /** Returns a concrete copy of `doc` with variables applied; never mutates `doc` and never throws on data problems. */
-export function resolveDocument(doc: VectorDocument, fonts?: FontLibrary): ResolvedDocument {
+export function resolveDocument(
+  doc: VectorDocument,
+  fonts?: FontLibrary,
+  opts?: ResolveOptions,
+): ResolvedDocument {
   const out = deepClone(doc);
-  const ctx: Ctx = { variables: out.variables, assets: out.assets, fonts, issues: [], layouts: new Map() };
+  const ctx: Ctx = {
+    variables: out.variables,
+    assets: out.assets,
+    fonts,
+    fallbackFont: opts?.fallbackFont,
+    issues: [],
+    layouts: new Map(),
+  };
   for (const layer of out.layers) resolveChildren(layer, ctx);
   return { doc: out, issues: ctx.issues, layouts: ctx.layouts };
 }

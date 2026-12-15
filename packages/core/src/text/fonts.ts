@@ -22,6 +22,14 @@ export class FontNotFoundError extends Error {
   }
 }
 
+export class FontParseError extends Error {
+  readonly code = "INVALID_FONT" as const;
+  constructor(detail?: string) {
+    super(detail ? `INVALID_FONT: ${detail}` : "INVALID_FONT");
+    this.name = "FontParseError";
+  }
+}
+
 type FontStyle = "normal" | "italic";
 type Entry = { assetId: string; font: opentypeNs.Font; family: string; weight: number; style: FontStyle };
 
@@ -47,7 +55,12 @@ export class FontLibrary {
   add(assetId: string, bytes: Uint8Array): { family: string; weight: number; style: FontStyle } {
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
-    const font = opentype.parse(copy.buffer);
+    let font: opentypeNs.Font;
+    try {
+      font = opentype.parse(copy.buffer);
+    } catch (e) {
+      throw new FontParseError(e instanceof Error ? e.message : String(e));
+    }
     const family = nameOf(font, "preferredFamily") ?? nameOf(font, "fontFamily") ?? "Unknown";
     const os2 = font.tables["os2"] as { usWeightClass?: number; fsSelection?: number } | undefined;
     const weight = os2?.usWeightClass ?? 400;
@@ -58,7 +71,11 @@ export class FontLibrary {
     return { family, weight, style };
   }
 
-  match(family: string, weight: number, style: FontStyle): { assetId: string; font: opentypeNs.Font } {
+  match(
+    family: string,
+    weight: number,
+    style: FontStyle,
+  ): { assetId: string; font: opentypeNs.Font; substituted: boolean } {
     const same = this.entries.filter((e) => e.family === family);
     const pool = same.some((e) => e.style === style) ? same.filter((e) => e.style === style) : same;
     let best: Entry | undefined;
@@ -66,7 +83,20 @@ export class FontLibrary {
       if (!best || Math.abs(e.weight - weight) < Math.abs(best.weight - weight)) best = e;
     }
     if (!best) throw new FontNotFoundError(family, weight, style);
-    return { assetId: best.assetId, font: best.font };
+    return {
+      assetId: best.assetId,
+      font: best.font,
+      substituted: best.weight !== weight || best.style !== style,
+    };
+  }
+
+  /** First loaded face (preferring normal 400 when available), or null if empty. */
+  first(): { assetId: string; font: opentypeNs.Font; family: string; weight: number; style: FontStyle } | null {
+    const best =
+      this.entries.find((e) => e.style === "normal" && e.weight === 400) ??
+      this.entries.find((e) => e.style === "normal") ??
+      this.entries[0];
+    return best ? { assetId: best.assetId, font: best.font, family: best.family, weight: best.weight, style: best.style } : null;
   }
 
   families(): string[] {

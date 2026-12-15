@@ -213,15 +213,49 @@ export const AssetSchema = z.object({
   style: z.enum(["normal", "italic"]).optional(),
 });
 
-export const DocumentSchema = z.object({
+const pos = z.number().finite().positive();
+
+export const DocumentBaseSchema = z.object({
   formatVersion: z.literal(1),
   id: z.string().min(1),
   name: z.string(),
-  page: z.object({ width: nonNeg, height: nonNeg }),
+  page: z.object({ width: pos, height: pos }),
   colorMode: ColorModeSchema,
   isTemplate: z.boolean(),
   layers: z.array(LayerSchema),
   variables: z.array(VariableSchema),
   assets: z.record(z.string(), AssetSchema),
   metadata: z.record(z.string(), z.string()),
+});
+
+export const DocumentSchema = DocumentBaseSchema.superRefine((doc, ctx) => {
+  for (const [key, asset] of Object.entries(doc.assets)) {
+    if (asset.id !== key) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["assets", key, "id"],
+        message: `asset id "${asset.id}" does not match key "${key}"`,
+      });
+    }
+  }
+  const seen = new Set<string>();
+  const checkId = (id: string, path: (string | number)[]) => {
+    if (seen.has(id)) {
+      ctx.addIssue({ code: "custom", path, message: `duplicate id "${id}"` });
+    } else {
+      seen.add(id);
+    }
+  };
+  const visit = (nodes: z.infer<typeof SceneNodeSchema>[], path: (string | number)[]) => {
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i]!;
+      checkId(n.id, [...path, i, "id"]);
+      if (n.type === "group") visit(n.children, [...path, i, "children"]);
+    }
+  };
+  for (let i = 0; i < doc.layers.length; i++) {
+    const l = doc.layers[i]!;
+    checkId(l.id, ["layers", i, "id"]);
+    visit(l.children, ["layers", i, "children"]);
+  }
 });

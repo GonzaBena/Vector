@@ -127,6 +127,11 @@ function outlineOf(font: Font, lines: TextLine[], sizeMm: number): Subpath[] {
 
 export function layoutText(node: TextNode, content: string, fonts: FontLibrary): TextLayout {
   const { font } = fonts.match(node.font.family, node.font.weight, node.font.style);
+  return layoutTextWithFont(node, content, font);
+}
+
+/** Internal helper so callers (resolveDocument) can pass an already-matched or fallback face. */
+export function layoutTextWithFont(node: TextNode, content: string, font: Font): TextLayout {
   const finish = (sizePt: number, overflow: boolean, r: ReturnType<typeof build>): TextLayout => ({
     lines: r.lines,
     fontSize: sizePt,

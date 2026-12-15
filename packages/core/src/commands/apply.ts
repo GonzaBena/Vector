@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import {
   AssetSchema,
+  DocumentBaseSchema,
   DocumentSchema,
   LayerSchema,
   SceneNodeSchema,
@@ -322,7 +323,7 @@ function removeAsset(doc: VectorDocument, cmd: Of<"removeAsset">): ApplyResult {
 
 // ---------- document ----------
 
-const DocumentPatchSchema = DocumentSchema.pick({
+const DocumentPatchSchema = DocumentBaseSchema.pick({
   name: true,
   page: true,
   colorMode: true,
@@ -334,7 +335,7 @@ const DocumentPatchSchema = DocumentSchema.pick({
 
 function updateDocument(doc: VectorDocument, cmd: Of<"updateDocument">): ApplyResult {
   const patch = parseStrict(DocumentPatchSchema, cmd.patch);
-  const { next, prev } = patchObject(doc, patch, DocumentSchema.shape as unknown as Shape);
+  const { next, prev } = patchObject(doc, patch, DocumentBaseSchema.shape as unknown as Shape);
   validate(DocumentSchema, next); // structural sharing preserved: only the parsed patch is stored
   return {
     doc: next as VectorDocument,

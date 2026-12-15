@@ -1,4 +1,4 @@
-import { VctError } from "./vct";
+import { VctError } from "./vct-error";
 
 export const CURRENT_FORMAT_VERSION = 1;
 

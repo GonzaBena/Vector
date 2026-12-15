@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createDocument, createGroup, createLayer, createRect } from "../src/model/factory";
-import { findContainer, findNode, insertNodeIn, removeNodeIn, updateNodeIn, walkNodes } from "../src/model/tree";
+import { findContainer, findNode, insertNodeIn, removeNodeIn, updateNodeIn, walkNodes, walkVisibleNodes } from "../src/model/tree";
 import type { SceneNode, VectorDocument } from "../src/model/types";
 
 function deepFreeze<T>(o: T): T {
@@ -110,5 +110,25 @@ describe("tree", () => {
     };
     expect(() => run(doc)).not.toThrow();
     expect(doc).toEqual(snapshot);
+  });
+  it("walkVisibleNodes skips hidden layers, hidden nodes, and optionally clip masks", () => {
+    const mask = createRect();
+    const img = createRect();
+    const hidden = createRect({ visible: false });
+    const clipGroup = createGroup([mask, img], { clip: true });
+    const doc = createDocument();
+    doc.layers[0]!.children = [clipGroup, hidden];
+    const hiddenLayer = createLayer("Oculta");
+    hiddenLayer.visible = false;
+    hiddenLayer.children = [createRect()];
+    doc.layers.push(hiddenLayer);
+
+    const allVis: string[] = [];
+    walkVisibleNodes(doc, (n) => allVis.push(n.id));
+    expect(allVis).toEqual([clipGroup.id, mask.id, img.id]);
+
+    const noMasks: string[] = [];
+    walkVisibleNodes(doc, (n) => noMasks.push(n.id), { skipClipMasks: true });
+    expect(noMasks).toEqual([clipGroup.id, img.id]);
   });
 });

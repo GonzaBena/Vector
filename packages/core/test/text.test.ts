@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import * as opentype from "opentype.js";
 import { createText } from "../src/model/factory";
 import type { TextNode } from "../src/model/types";
-import { FontLibrary, FontNotFoundError } from "../src/text/fonts";
+import { FontLibrary, FontNotFoundError, FontParseError } from "../src/text/fonts";
+import { resolveDocument } from "../src/variables/resolve";
+import { createDocument } from "../src/model/factory";
 import { layoutText } from "../src/text/layout";
 
 const readFixture = (n: string) => new Uint8Array(readFileSync(fileURLToPath(new URL(`./fixtures/fonts/${n}`, import.meta.url))));
@@ -137,5 +139,31 @@ describe("layoutText", () => {
     for (const sp of r.outline) for (const s of sp) if ("x" in s) max = Math.max(max, s.x);
     expect(max).toBeLessThanOrEqual(r.lines[0]!.width + 1e-6);
     expect(max).toBeGreaterThan(r.lines[0]!.width * 0.9);
+  });
+  it("FontLibrary.add wraps corrupt bytes in FontParseError", () => {
+    const f = new FontLibrary();
+    expect(() => f.add("bad", new Uint8Array([1, 2, 3, 4]))).toThrow(FontParseError);
+    try {
+      f.add("bad", new Uint8Array([1, 2, 3, 4]));
+    } catch (e) {
+      expect((e as FontParseError).code).toBe("INVALID_FONT");
+    }
+  });
+  it("reports font_substituted when weight or style is approximated", () => {
+    expect(lib.match("Noto Sans", 900, "normal").substituted).toBe(true);
+    expect(lib.match("Noto Sans", 400, "italic").substituted).toBe(true);
+    expect(lib.match("Noto Sans", 400, "normal").substituted).toBe(false);
+    expect(lib.match("Noto Sans", 700, "normal").substituted).toBe(false);
+
+    const doc = createDocument();
+    const heavy = createText({
+      content: "Hola",
+      font: { family: "Noto Sans", weight: 900, style: "italic", size: 12 },
+    });
+    doc.layers[0]!.children = [heavy];
+    const resolved = resolveDocument(doc, lib);
+    expect(resolved.issues).toContainEqual(
+      expect.objectContaining({ nodeId: heavy.id, kind: "font_substituted" }),
+    );
   });
 });

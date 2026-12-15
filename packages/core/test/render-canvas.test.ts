@@ -405,4 +405,29 @@ describe("renderToContext", () => {
     const t = createText({ content: "Hi", visible: false, font: { family: "Nope", weight: 400, style: "normal", size: 12 } });
     expect(render([t]).calls()).toEqual([]);
   });
+
+  it("allowMissingFonts draws text using fallbackFont without throwing", () => {
+    const t = createText({ content: "Hi", font: { family: "Nope", weight: 400, style: "normal", size: 12 }, style: { fill: rgb(0, 0, 0), stroke: null } });
+    const rec = new RecordingContext();
+    renderToContext(rec.ctx, docWith([t]), {
+      fonts: new FontLibrary(),
+      fallbackFont: lib,
+      allowMissingFonts: true,
+      images: new Map(),
+    });
+    expect(rec.callsOf("fill")).toHaveLength(1);
+    expect(rec.callsOf("bezierCurveTo").length + rec.callsOf("lineTo").length).toBeGreaterThan(0);
+  });
+
+  it("allowMissingFonts without fallbackFont draws a dashed placeholder instead of throwing", () => {
+    const t = createText({ content: "Hi", width: 20, height: 8, font: { family: "Nope", weight: 400, style: "normal", size: 12 } });
+    const rec = new RecordingContext();
+    renderToContext(rec.ctx, docWith([t]), {
+      fonts: new FontLibrary(),
+      allowMissingFonts: true,
+      images: new Map(),
+    });
+    expect(rec.callsOf("stroke")).toHaveLength(1);
+    expect(rec.callsOf("setLineDash")).toEqual([[[2, 2]]]);
+  });
 });

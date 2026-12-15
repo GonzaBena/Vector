@@ -39,4 +39,27 @@ describe("model", () => {
     expect(encodeBase64(new Uint8Array([1, 2]))).toBe("AQI=");
     expect(encodeBase64(new Uint8Array([]))).toBe("");
   });
+  it("DocumentSchema rejects zero/negative page sizes", () => {
+    const d = createDocument();
+    expect(DocumentSchema.safeParse({ ...d, page: { width: 0, height: 100 } }).success).toBe(false);
+    expect(DocumentSchema.safeParse({ ...d, page: { width: 100, height: 0 } }).success).toBe(false);
+  });
+  it("DocumentSchema rejects mismatched asset keys and duplicate node/layer ids", () => {
+    const badAsset = createDocument();
+    badAsset.assets = { a: { id: "b", kind: "image", mime: "image/png", path: "assets/b.png", name: "b.png" } };
+    expect(DocumentSchema.safeParse(badAsset).success).toBe(false);
+
+    const dupNodes = createDocument();
+    dupNodes.layers[0]!.children = [createRect({ id: "same" }), createRect({ id: "same" })];
+    expect(DocumentSchema.safeParse(dupNodes).success).toBe(false);
+
+    const dupLayerNode = createDocument();
+    dupLayerNode.layers[0]!.children = [createRect({ id: dupLayerNode.layers[0]!.id })];
+    expect(DocumentSchema.safeParse(dupLayerNode).success).toBe(false);
+  });
+  it("factories ignore explicit undefined overrides", () => {
+    const r = createRect({ width: undefined, height: undefined });
+    expect(r.width).toBe(10);
+    expect(r.height).toBe(10);
+  });
 });

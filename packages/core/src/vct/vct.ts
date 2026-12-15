@@ -4,25 +4,9 @@ import { newId } from "../model/id";
 import { DocumentSchema } from "../model/schema";
 import type { VectorDocument } from "../model/types";
 import { CURRENT_FORMAT_VERSION, migrate } from "./migrations";
+import { VctError, type VctErrorCode } from "./vct-error";
 
-export type VctErrorCode =
-  | "NOT_A_ZIP"
-  | "MISSING_DOCUMENT"
-  | "INVALID_JSON"
-  | "INVALID_DOCUMENT"
-  | "MISSING_ASSET"
-  | "UNSUPPORTED_VERSION";
-
-export class VctError extends Error {
-  readonly code: VctErrorCode;
-  readonly detail?: string;
-  constructor(code: VctErrorCode, detail?: string) {
-    super(detail ? `${code}: ${detail}` : code);
-    this.name = "VctError";
-    this.code = code;
-    if (detail !== undefined) this.detail = detail;
-  }
-}
+export { VctError, type VctErrorCode };
 
 export type VctFile = {
   document: VectorDocument;

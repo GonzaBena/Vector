@@ -50,6 +50,13 @@ function base(styleKind: "shape" | "line" | "text" | null, mode: ColorMode) {
   };
 }
 
+/** Returns a shallow copy without explicit `undefined` entries so defaults are never wiped out. */
+function defined<T extends Record<string, unknown>>(p: T): Partial<T> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(p)) if (v !== undefined) out[k] = v;
+  return out as Partial<T>;
+}
+
 export function createRect(p: Partial<RectNode> = {}, mode: ColorMode = "rgb"): RectNode {
   return {
     ...base("shape", mode),
@@ -57,12 +64,12 @@ export function createRect(p: Partial<RectNode> = {}, mode: ColorMode = "rgb"): 
     width: 10,
     height: 10,
     radius: [0, 0, 0, 0],
-    ...p,
+    ...defined(p),
   };
 }
 
 export function createEllipse(p: Partial<EllipseNode> = {}, mode: ColorMode = "rgb"): EllipseNode {
-  return { ...base("shape", mode), type: "ellipse", width: 10, height: 10, ...p };
+  return { ...base("shape", mode), type: "ellipse", width: 10, height: 10, ...defined(p) };
 }
 
 export function createLine(p: Partial<LineNode> = {}, mode: ColorMode = "rgb"): LineNode {
@@ -73,12 +80,12 @@ export function createLine(p: Partial<LineNode> = {}, mode: ColorMode = "rgb"): 
       { x: 0, y: 0 },
       { x: 10, y: 0 },
     ],
-    ...p,
+    ...defined(p),
   };
 }
 
 export function createPath(p: Partial<PathNode> = {}, mode: ColorMode = "rgb"): PathNode {
-  return { ...base("shape", mode), type: "path", subpaths: [], ...p };
+  return { ...base("shape", mode), type: "path", subpaths: [], ...defined(p) };
 }
 
 export function createText(p: Partial<TextNode> = {}, mode: ColorMode = "rgb"): TextNode {
@@ -93,7 +100,7 @@ export function createText(p: Partial<TextNode> = {}, mode: ColorMode = "rgb"): 
     lineHeight: 1.2,
     align: "left",
     overflow: "shrink",
-    ...p,
+    ...defined(p),
   };
 }
 
@@ -102,7 +109,7 @@ export function createImage(
   p: Partial<ImageNode> = {},
   mode: ColorMode = "rgb",
 ): ImageNode {
-  return { ...base(null, mode), type: "image", asset, width: 10, height: 10, fit: "fill", ...p };
+  return { ...base(null, mode), type: "image", asset, width: 10, height: 10, fit: "fill", ...defined(p) };
 }
 
 export function createReference(
@@ -117,12 +124,12 @@ export function createReference(
     page: 1,
     width: 10,
     height: 10,
-    ...p,
+    ...defined(p),
   };
 }
 
 export function createGroup(children: SceneNode[] = [], p: Partial<GroupNode> = {}): GroupNode {
-  return { ...base(null, "rgb"), type: "group", clip: false, children, ...p };
+  return { ...base(null, "rgb"), type: "group", clip: false, children, ...defined(p) };
 }
 
 export function createLayer(name: string): Layer {
