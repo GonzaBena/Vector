@@ -22,6 +22,8 @@ export type Overlay = {
   outline?: Subpath[];
   /** Their nodes (6 px squares: filled when selected) and, for the selected ones, the handles' points. */
   nodes?: { p: Point; selected: boolean; handles: Point[] }[];
+  /** The corner-rounding widgets of the selected rects (page mm; 7 px hollow circles). */
+  corners?: Point[];
   /** A notice drawn over the canvas (not tied to the selection). */
   hint?: string;
   /** The text being edited: its caret (null while blinking off, or with a selection) and selection, in its local coordinates. */

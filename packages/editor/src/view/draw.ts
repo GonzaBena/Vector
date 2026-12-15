@@ -318,6 +318,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
   if (overlay.text) drawTextEditing(ctx, overlay.text, viewport);
   if (overlay.outline) drawOutline(ctx, overlay.outline, viewport);
   if (overlay.nodes) drawNodes(ctx, overlay.nodes, viewport);
+  if (overlay.corners) drawCorners(ctx, overlay.corners, viewport);
   if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label);
   if (overlay.hint) drawHint(ctx, overlay.hint, viewport);
 }
@@ -389,6 +390,7 @@ function drawTextEditing(ctx: CanvasRenderingContext2D, t: NonNullable<Overlay["
 
 /** Node squares and handle circles, CSS px. */
 const NODE_PX = 6;
+const CORNER_PX = 7;
 const NODE_HANDLE_PX = 5;
 
 /** The outline of the objects being edited node by node: 1 px accent line. */
@@ -443,6 +445,22 @@ function drawNodes(ctx: CanvasRenderingContext2D, nodes: NonNullable<Overlay["no
     ctx.fillStyle = n.selected ? ACCENT : "#ffffff";
     ctx.fillRect(p.x - half, p.y - half, NODE_PX, NODE_PX);
     ctx.strokeRect(p.x - half, p.y - half, NODE_PX, NODE_PX);
+  }
+  ctx.restore();
+}
+
+/** Corner-rounding widgets: hollow 7 px circles. */
+function drawCorners(ctx: CanvasRenderingContext2D, corners: Point[], viewport: Viewport): void {
+  ctx.save();
+  ctx.strokeStyle = ACCENT;
+  ctx.fillStyle = "#ffffff";
+  ctx.lineWidth = 1;
+  for (const c of corners) {
+    const p = viewport.toScreen(c);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, CORNER_PX / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
   }
   ctx.restore();
 }

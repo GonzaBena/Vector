@@ -59,6 +59,12 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
   máscaras de recorte con doble clic; crear (Ctrl+7) y soltar (Ctrl+Alt+7) máscaras de recorte.
 - **Trazados:** herramienta Nodos (A: mover puntos y manijas, agregar, borrar, cambiar tipo),
   Convertir a trayecto (Ctrl+Shift+O) y Pluma (P) para dibujar trazados con curvas.
+- **Después de 3b — rectángulos en Nodos:** la herramienta Nodos (A) edita los rectángulos sin
+  enlaces de tamaño directamente (se convierten a trayecto con el primer cambio) y redondea sus
+  esquinas arrastrando los tiradores circulares (solo las esquinas con nodo seleccionado, o las
+  cuatro).
+  - Pendientes: tiradores de esquina en trazados (opción B), en elipses, y convertir rectángulos
+    con enlaces de tamaño.
 - **Texto:** herramienta Texto (T) con edición en el lienzo, sección de propiedades de texto con
   selector de fuente (`/api/fonts`, `/api/fonts/file`) y variables `{{nombre}}` dentro del texto.
 - **Archivos:** Importar (Ctrl+I: PNG/JPG, o una página de PDF como referencia) y Exportar

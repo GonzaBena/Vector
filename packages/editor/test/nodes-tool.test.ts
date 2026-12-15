@@ -9,6 +9,7 @@ import {
   nodePositions,
   type PathNode,
   type PathPoint,
+  type RectNode,
   type Point,
 } from "@vector/core";
 import { registerObjectActions } from "../src/actions/object";
@@ -430,6 +431,88 @@ describe("nodes tool: rect nodes", () => {
     const n = findNode(fake.doc, rect.id)!.node as PathNode;
     expect(n.type).toBe("path");
     expect(n.subpaths[0]!.points).toHaveLength(3);
+  });
+});
+
+describe("nodes tool: corner widgets", () => {
+  const corner = (r: { transform: { x: number; y: number }; width: number; height: number }, i: number): Point => ({
+    x: r.transform.x + (i === 1 || i === 2 ? r.width : 0),
+    y: r.transform.y + (i >= 2 ? r.height : 0),
+  });
+
+  it("a selected rect shows four corner widgets in Nodes; none in Select", () => {
+    const s = setup();
+    s.selection.set([s.rect.id]);
+    expect(s.tool.overlay!(s.ctx)!.corners).toHaveLength(4);
+    expect(selectTool().overlay?.(s.ctx)?.corners).toBeUndefined();
+  });
+
+  it("with node 2 selected only corner 2 has a widget", () => {
+    const s = setup();
+    s.selection.set([s.rect.id]);
+    s.click(corner(s.rect, 2));
+    expect(s.tool.overlay!(s.ctx)!.corners).toHaveLength(1);
+  });
+
+  it("dragging a widget inward previews and commits one updateNode radius, label Radio, rect stays a rect", async () => {
+    const s = setup();
+    s.selection.set([s.rect.id]);
+    const w = s.tool.overlay!(s.ctx)!.corners![0]!;
+    s.tool.onPointerDown(s.at(w), s.ctx);
+    s.tool.onPointerMove(s.at({ x: w.x + 4, y: w.y + 4 }), s.ctx);
+    expect(s.fake.preview).not.toBeNull();
+    s.tool.onPointerUp(s.at({ x: w.x + 4, y: w.y + 4 }), s.ctx);
+    await tick();
+    expect(s.fake.execs).toHaveLength(1);
+    expect(s.fake.execs[0]!.label).toBe("Radio");
+    expect(s.fake.execs[0]!.commands.map((c) => c.type)).toEqual(["updateNode"]);
+    const n = findNode(s.fake.doc, s.rect.id)!.node as RectNode;
+    expect(n.type).toBe("rect");
+    expect(n.radius).toEqual([4, 4, 4, 4]);
+  });
+
+  it("with corners 0 and 3 selected, dragging sets only those two", async () => {
+    const s = setup();
+    s.selection.set([s.rect.id]);
+    s.click(corner(s.rect, 0));
+    s.click(corner(s.rect, 3), { shift: true });
+    const ws = s.tool.overlay!(s.ctx)!.corners!;
+    expect(ws).toHaveLength(2);
+    const w = ws[0]!;
+    s.drag(w, { x: w.x + 4, y: w.y + 4 });
+    await tick();
+    expect((findNode(s.fake.doc, s.rect.id)!.node as RectNode).radius).toEqual([4, 0, 0, 4]);
+  });
+
+  it("Esc during a widget drag clears the preview and sends nothing", async () => {
+    const s = setup();
+    s.selection.set([s.rect.id]);
+    const w = s.tool.overlay!(s.ctx)!.corners![0]!;
+    s.tool.onPointerDown(s.at(w), s.ctx);
+    s.tool.onPointerMove(s.at({ x: w.x + 4, y: w.y + 4 }), s.ctx);
+    expect(s.fake.preview).not.toBeNull();
+    s.key("Escape");
+    expect(s.fake.preview).toBeNull();
+    s.tool.onPointerUp(s.at({ x: w.x + 4, y: w.y + 4 }), s.ctx);
+    await tick();
+    expect(s.fake.execs).toHaveLength(0);
+  });
+
+  it("a rect with a radius binding shows no widgets", () => {
+    const s = setup();
+    (s.rect as RectNode).bindings = [{ property: "radius", variable: "v" }] as RectNode["bindings"];
+    s.selection.set([s.rect.id]);
+    expect(s.tool.overlay!(s.ctx)!.corners ?? []).toHaveLength(0);
+  });
+
+  it("a click on a widget without dragging sends nothing", async () => {
+    const s = setup();
+    s.selection.set([s.rect.id]);
+    const w = s.tool.overlay!(s.ctx)!.corners![0]!;
+    s.click(w);
+    await tick();
+    expect(s.fake.execs).toHaveLength(0);
+    expect(findNode(s.fake.doc, s.rect.id)!.node.type).toBe("rect");
   });
 });
 

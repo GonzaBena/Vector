@@ -314,6 +314,16 @@ describe("snap guides and grid", () => {
     expect(ctx.calls.some((c) => c.name === "stroke")).toBe(true);
   });
 
+  it("draws corner widgets as 7 px circles in the accent color", () => {
+    const ctx = recordingContext();
+    drawOverlay(ctx, { corners: [{ x: 5, y: 5 }] }, viewport(1, 0, 0, 1000, 800));
+    const arc = ctx.calls.find((c) => c.name === "arc")!;
+    expect(arc.args[2]).toBe(3.5);
+    expect(ctx.calls.filter((c) => c.name === "fillStyle=").map((c) => c.args[0])).toContain("#ffffff");
+    expect(ctx.calls.filter((c) => c.name === "strokeStyle=").map((c) => c.args[0])).toContain("#4c8dff");
+    expect(ctx.calls.some((c) => c.name === "stroke")).toBe(true);
+  });
+
   it("drawGrid paints 5 mm and 10 mm lines; the 5 mm ones go when under 4 px apart", () => {
     const page = { width: 40, height: 20 };
     const near = recordingContext();
