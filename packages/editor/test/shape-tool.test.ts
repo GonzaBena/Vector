@@ -97,6 +97,16 @@ describe("shape tool: snapping", () => {
     expect(onlyNode<RectNode>(s).width).toBeCloseTo(128.5 - mm2, 9);
   });
 
+  it("Shift-square: the guide of the axis the constraint overrides is not shown", () => {
+    const s = setup(createDocument({ width: 297 }));
+    const mm2 = 2 / s.ctx.viewport.pxPerMm();
+    const tool = shapeTool("rect");
+    tool.onPointerDown(s.at({ x: 20, y: 10 }), s.ctx);
+    // x snaps to 148.5 (width 128.5) and y to 148.5 (height 138.5); the square takes 138.5.
+    tool.onPointerMove(s.at({ x: 148.5 - mm2, y: 148.5 - mm2 }, { shift: true }), s.ctx);
+    expect(s.overlays.at(-1)?.guides).toEqual([{ axis: "y", at: 148.5 }]);
+  });
+
   it("the overlay shows the guides while dragging", () => {
     const s = setup(createDocument({ width: 297 }));
     const tool = shapeTool("rect");

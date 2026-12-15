@@ -174,6 +174,50 @@ describe("select tool: snapping", () => {
     expect(s.rect(s.a.id).transform.x).toBeCloseTo(20 - mm(s, 2), 9);
   });
 
+  it("a two-object move snaps the union box and moves both by the same delta", async () => {
+    const s = setup();
+    s.selection.set([s.a.id, s.b.id]);
+    const tool = selectTool();
+    // The union is 0..30; its right edge would end 2 px short of the page center (105).
+    const end = { x: 5 + 75 - mm(s, 2), y: 5 };
+    tool.onPointerDown(s.at({ x: 5, y: 5 }), s.ctx);
+    tool.onPointerMove(s.at(end), s.ctx);
+    tool.onPointerUp(s.at(end), s.ctx);
+    await tick();
+    expect(s.rect(s.a.id).transform.x).toBeCloseTo(75, 9);
+    expect(s.rect(s.b.id).transform.x).toBeCloseTo(95, 9);
+  });
+
+  it("Esc during a snapped drag clears the preview and the overlay and sends nothing", () => {
+    const s = setup();
+    s.selection.set([s.a.id]);
+    const tool = selectTool();
+    const end = { x: 5 + 20 - mm(s, 2), y: 5 };
+    tool.onPointerDown(s.at({ x: 5, y: 5 }), s.ctx);
+    tool.onPointerMove(s.at(end), s.ctx);
+    expect(s.overlays.at(-1)?.guides?.length).toBeGreaterThan(0);
+    expect(tool.onKey!(new KeyboardEvent("keydown", { key: "Escape" }), s.ctx)).toBe(true);
+    expect(s.fake.previews.at(-1)).toBeNull();
+    expect(s.overlays.at(-1)).toBeNull();
+    expect(s.fake.execs).toHaveLength(0);
+  });
+
+  it("a side-handle resize shows no guide for the axis it does not change", () => {
+    const s = setup();
+    s.selection.set([s.a.id]);
+    const tool = selectTool();
+    // A third rect at y = 50: the handle's y would snap to its top, which a's box never reaches.
+    const c = createRect({ name: "c", transform: { x: 100, y: 50, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const doc = structuredClone(s.fake.doc);
+    doc.layers[0]!.children.push(c);
+    s.fake.setDocument(doc);
+    // e handle at (10,5): x lands on b's left edge (20).
+    const end = { x: 20 - mm(s, 2), y: 50 + mm(s, 1) };
+    tool.onPointerDown(s.at({ x: 10, y: 5 }), s.ctx);
+    tool.onPointerMove(s.at(end), s.ctx);
+    expect(s.overlays.at(-1)?.guides).toEqual([{ axis: "x", at: 20 }]);
+  });
+
   it("resizing snaps the dragged handle's point", async () => {
     const s = setup();
     s.selection.set([s.a.id]);

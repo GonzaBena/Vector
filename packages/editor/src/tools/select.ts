@@ -1,4 +1,5 @@
 import {
+  applyCommand,
   applyToPoint,
   findNode,
   hitTest,
@@ -16,7 +17,7 @@ import {
   type Point,
   type VectorDocument,
 } from "@vector/core";
-import type { Snapper } from "../edit/snapper";
+import { landedGuides, type Snapper } from "../edit/snapper";
 import { execEdit } from "../edit/run-edit";
 import { handleCursor, ROTATE_CURSOR } from "../view/cursors";
 import { degrees } from "../view/format";
@@ -179,7 +180,14 @@ export function selectTool(): Tool {
           to = { x: e.page.x + s.p.x - h.x, y: e.page.y + s.p.y - h.y };
           guides = s.guides;
         }
-        return { commands: resizeCommands(doc, g.ids, g.handle, from, to, opts), label: null, guides };
+        const commands = resizeCommands(doc, g.ids, g.handle, from, to, opts);
+        if (guides.length > 0) {
+          // Only the guides the resized selection really lands on (ratio, center and rotation may move it elsewhere).
+          const after = applyCommand(doc, { type: "batch", commands }).doc;
+          const sel = selectionBox(after, g.ids, ctx.measureText);
+          guides = sel ? landedGuides(guides, movedBounds(sel, 0, 0)) : [];
+        }
+        return { commands, label: null, guides };
       }
       case "rotate": {
         const angle = (p: Point) => (Math.atan2(p.y - g.center.y, p.x - g.center.x) * 180) / Math.PI;

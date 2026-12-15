@@ -46,3 +46,13 @@ export class Snapper {
     return snapBox(b, this.targets, this.tol, this.grid);
   }
 }
+
+/** The guides the result really lands on: an edge or the center of `b` within 1e-6 mm of the guide. */
+export function landedGuides(guides: Guide[], b: Box): Guide[] {
+  const hit = (g: Guide) => {
+    const start = g.axis === "x" ? b.x : b.y;
+    const size = g.axis === "x" ? b.width : b.height;
+    return [start, start + size / 2, start + size].some((v) => Math.abs(v - g.at) < 1e-6);
+  };
+  return guides.filter(hit);
+}

@@ -4,13 +4,14 @@ import {
   createLine,
   createRect,
   newId,
+  type Box,
   type Command,
   type Layer,
   type Point,
   type SceneNode,
   type VectorDocument,
 } from "@vector/core";
-import type { Snapper } from "../edit/snapper";
+import { landedGuides, type Snapper } from "../edit/snapper";
 import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { Tool, ToolContext, ToolPointer } from "./types";
@@ -103,6 +104,20 @@ function shapeNode(kind: ShapeKind, id: string, from: Point, e: ToolPointer, doc
   return kind === "rect" ? createRect(box, mode) : createEllipse(box, mode);
 }
 
+/** The page box a new shape covers (a line: the box of its two points). */
+function nodeSpan(node: SceneNode): Box {
+  if (node.type === "line") {
+    const [p, q] = node.points;
+    const x = node.transform.x;
+    const y = node.transform.y;
+    const bx = Math.min(x + p.x, x + q.x);
+    const by = Math.min(y + p.y, y + q.y);
+    return { x: bx, y: by, width: Math.abs(q.x - p.x), height: Math.abs(q.y - p.y) };
+  }
+  const n = node as SceneNode & { width: number; height: number };
+  return { x: n.transform.x, y: n.transform.y, width: n.width, height: n.height };
+}
+
 const isClick = (from: Point, e: ToolPointer) =>
   Math.abs(e.page.x - from.x) < CLICK_MM && Math.abs(e.page.y - from.y) < CLICK_MM;
 
@@ -181,8 +196,11 @@ export function shapeTool(kind: ShapeKind): Tool {
       }
       dragging = true;
       const end = snapper.point(e.page, e);
-      ctx.store.setPreview(commands(target, shapeNode(kind, id, from, { ...e, page: end.p }, doc)));
-      ctx.setOverlay(end.guides.length > 0 ? { guides: end.guides } : null);
+      const node = shapeNode(kind, id, from, { ...e, page: end.p }, doc);
+      ctx.store.setPreview(commands(target, node));
+      // Shift and Alt may move the end elsewhere: only the guides the shape lands on.
+      const guides = landedGuides(end.guides, nodeSpan(node));
+      ctx.setOverlay(guides.length > 0 ? { guides } : null);
     },
 
     onPointerUp(e, ctx) {
