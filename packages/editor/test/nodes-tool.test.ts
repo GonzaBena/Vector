@@ -681,3 +681,54 @@ describe("nodes tool: edge cases", () => {
     expect(findNode(fake.doc, line.id)).not.toBeNull();
   });
 });
+
+describe("nodes tool: a selected group shows what it holds", () => {
+  const grouped = async () => {
+    const s = setup();
+    const { createGroup } = await import("@vector/core");
+    const rect = createRect({ name: "gr", width: 40, height: 20, radius: [7, 7, 7, 7], transform: { x: 100, y: 100, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const inner = createGroup([s.path]);
+    const g = createGroup([rect, inner]);
+    s.fake.doc.layers[0]!.children = [g];
+    s.fake.setDocument(s.fake.doc);
+    s.selection.set([g.id]);
+    return { ...s, rect, g };
+  };
+
+  it("shows the nodes of every rect and path inside, nested groups too, and the rect's corner widgets", async () => {
+    const { tool, ctx } = await grouped();
+    const o = tool.overlay!(ctx)!;
+    // rect with 4 rounded corners: 8 nodes; path: 3 nodes
+    expect(o.nodes).toHaveLength(11);
+    expect(o.corners).toHaveLength(4);
+    expect(o.hint).toBeUndefined();
+  });
+
+  it("dragging a node of the grouped rect converts it in one exec and keeps the group selected", async () => {
+    const { fake, selection, rect, g, drag } = await grouped();
+    const n = nodePositions(fake.doc, rect.id)[0]!.p;
+    drag(n, { x: n.x + 5, y: n.y });
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.execs[0]!.label).toBe("Nodos");
+    expect(findNode(fake.doc, rect.id)!.node.type).toBe("path");
+    expect(selection.ids).toEqual([g.id]);
+  });
+
+  it("an ellipse inside the selected group shows the convert hint", async () => {
+    const { fake, tool, ctx, g } = await grouped();
+    const e = createEllipse({ name: "e" });
+    (findNode(fake.doc, g.id)!.node as { children: unknown[] }).children.push(e);
+    fake.setDocument(fake.doc);
+    expect(tool.overlay!(ctx)!.hint).toBe(CONVERT_HINT);
+  });
+
+  it("a locked rect inside the group shows nothing", async () => {
+    const { fake, tool, ctx, rect } = await grouped();
+    (findNode(fake.doc, rect.id)!.node as RectNode).locked = true;
+    fake.setDocument(fake.doc);
+    const o = tool.overlay!(ctx)!;
+    expect(o.nodes).toHaveLength(3);
+    expect(o.corners).toBeUndefined();
+  });
+});

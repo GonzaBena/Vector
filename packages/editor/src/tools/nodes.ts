@@ -23,6 +23,7 @@ import {
   type HandleRef,
   type NodeRef,
   type Point,
+  type SceneNode,
   type VectorDocument,
 } from "@vector/core";
 import { execEdit } from "../edit/run-edit";
@@ -59,6 +60,23 @@ const sameNode = (a: Sel, b: Sel) => a.id === b.id && a.ref.subpath === b.ref.su
 
 /** Whether `id` can be edited node by node: a path, a line, or a rect without size or radius bindings. */
 const editsNodes = (doc: VectorDocument, id: string) => editsAsPath(doc, id) && isEditable(doc, id);
+
+/**
+ * The objects the tool works on for the selection `ids`: each id, and for a group everything inside
+ * it (nested groups too), as Illustrator's Direct Selection does with a selected group.
+ */
+function reach(doc: VectorDocument, ids: readonly string[]): string[] {
+  const out = new Set<string>();
+  const add = (node: SceneNode) => {
+    out.add(node.id);
+    if (node.type === "group") for (const c of node.children) add(c);
+  };
+  for (const id of ids) {
+    const node = findNode(doc, id)?.node;
+    if (node) add(node);
+  }
+  return [...out];
+}
 
 /** The deepest object under `p`, going into groups without entering them (locked ones are never picked). */
 function deepest(doc: VectorDocument, p: Point, tol: number, ctx: ToolContext): string | null {
@@ -110,7 +128,7 @@ export function nodesTool(): Tool {
   };
 
   /** The selected path and line objects that can still be edited. */
-  const targets = (doc: VectorDocument, ctx: ToolContext) => ctx.selection.ids.filter((id) => editsNodes(doc, id));
+  const targets = (doc: VectorDocument, ctx: ToolContext) => reach(doc, ctx.selection.ids).filter((id) => editsNodes(doc, id));
 
   /**
    * Drops the selected nodes that no longer exist (or whose object is no longer selected), and all
@@ -119,9 +137,10 @@ export function nodesTool(): Tool {
    */
   const prune = (doc: VectorDocument | null, ctx: ToolContext) => {
     const have = new Map<string, Set<string>>();
+    const reached = new Set(doc === null ? [] : reach(doc, ctx.selection.ids));
     const keys = (id: string) => {
       let s = have.get(id);
-      if (!s) have.set(id, (s = new Set(doc === null || !ctx.selection.ids.includes(id) ? [] : nodePositions(doc, id).map((n) => nodeKey(id, n.ref)))));
+      if (!s) have.set(id, (s = new Set(doc === null || !reached.has(id) ? [] : nodePositions(doc, id).map((n) => nodeKey(id, n.ref)))));
       return s;
     };
     const now = new Map<string, string>();
@@ -273,7 +292,7 @@ export function nodesTool(): Tool {
       if (doc === null) return null;
       prune(ctx.store.getSnapshot().document, ctx);
       const shown = targets(doc, ctx);
-      const convert = ctx.selection.ids.some((id) => {
+      const convert = reach(doc, ctx.selection.ids).some((id) => {
         const t = findNode(doc, id)?.node.type;
         return t === "ellipse" || (t === "rect" && !editsAsPath(doc, id));
       });
@@ -339,10 +358,11 @@ export function nodesTool(): Tool {
         return;
       }
       const hit = deepest(doc, e.page, tol, ctx);
-      if (hit !== null && !ctx.selection.ids.includes(hit)) {
+      if (hit !== null && !reach(doc, ctx.selection.ids).includes(hit)) {
         if (e.shift) ctx.selection.toggle(hit);
         else ctx.selection.set([hit]);
-        nodes = nodes.filter((n) => ctx.selection.ids.includes(n.id));
+        const now = reach(doc, ctx.selection.ids);
+        nodes = nodes.filter((n) => now.includes(n.id));
         grab = { kind: "object" };
         return;
       }
