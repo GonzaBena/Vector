@@ -213,6 +213,34 @@ describe("drawRulers", () => {
 });
 
 describe("drawOverlay", () => {
+  it("draws the edited text's selection translucent and its caret as a 1 px accent line", () => {
+    const ctx = recordingContext();
+    const v = viewport(1, 10, 20);
+    const matrix = [1, 0, 0, 1, 5, 5] as [number, number, number, number, number, number];
+    drawOverlay(ctx, { text: { matrix, caret: { x: 2, top: 1, height: 4 }, selection: [{ x: 0, y: 1, width: 2, height: 4 }] } }, v);
+    expect(ctx.calls.some((c) => c.name === "fillStyle=" && c.args[0] === "rgba(76, 141, 255, 0.3)")).toBe(true);
+    expect(names(ctx.calls)).toContain("fill");
+    const to = ctx.calls.filter((c) => c.name === "lineTo").at(-1)!.args as number[];
+    const from = ctx.calls.filter((c) => c.name === "moveTo").at(-1)!.args as number[];
+    expect(to[1]! - from[1]!).toBeCloseTo(4 * PX_PER_MM, 9);
+    expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === "#4c8dff")).toBe(true);
+  });
+
+  it("draws no caret when the overlay says none", () => {
+    const ctx = recordingContext();
+    drawOverlay(ctx, { text: { matrix: [1, 0, 0, 1, 0, 0], caret: null, selection: [] } }, viewport(1, 0, 0));
+    expect(names(ctx.calls)).not.toContain("stroke");
+  });
+
+  it("marks an overflowing text with a #e05555 frame and a + at its bottom-right corner", () => {
+    const ctx = recordingContext();
+    drawOverlay(ctx, { overflow: [{ matrix: [1, 0, 0, 1, 0, 0], box: { x: 0, y: 0, width: 10, height: 5 } }] }, viewport(1, 0, 0));
+    expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === "#e05555")).toBe(true);
+    const mark = ctx.calls.find((c) => c.name === "fillRect")!.args as number[];
+    expect(mark[0]! + mark[2]!).toBeCloseTo(Math.round(10 * PX_PER_MM), 5);
+    expect(mark[1]).toBeCloseTo(Math.round(5 * PX_PER_MM), 5);
+  });
+
   it("draws the marquee in screen space, dashed in the accent color", () => {
     const ctx = recordingContext();
     const v = viewport(1, 10, 20);

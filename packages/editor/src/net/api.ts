@@ -60,6 +60,20 @@ export async function fetchReference(path: string, asset: string, page: number, 
   return (await get("/api/doc/reference", { path, asset, page, dpi })).blob();
 }
 
+/** A system font family and the faces the server has of it. */
+export type FontFamily = { family: string; faces: { weight: number; style: "normal" | "italic" }[] };
+
+/** The system fonts the server can serve, families alphabetical. */
+export async function listFonts(): Promise<FontFamily[]> {
+  const body = (await (await get("/api/fonts", {})).json()) as { families: FontFamily[] };
+  return body.families;
+}
+
+/** The bytes of the system face that best matches `family`, `weight` and `style` (404 `FONT_NOT_FOUND` if none). */
+export async function fetchFont(family: string, weight: number, style: "normal" | "italic"): Promise<Uint8Array> {
+  return new Uint8Array(await (await get("/api/fonts/file", { family, weight, style })).arrayBuffer());
+}
+
 /** The server's `/health`: its name and version. */
 export async function health(): Promise<{ version: string }> {
   return (await (await get("/health", {})).json()) as { version: string };

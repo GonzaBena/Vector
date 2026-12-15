@@ -85,6 +85,7 @@ export function registerViewActions(r: ActionRegistry): void {
     { id: "tool.ellipse", label: "Elipse", shortcut: "L", enabled: () => true, run: ({ view }) => view.setTool("ellipse") },
     { id: "tool.line", label: "Línea", shortcut: "\\", enabled: () => true, run: ({ view }) => view.setTool("line") },
     { id: "tool.pen", label: "Pluma", shortcut: "P", enabled: () => true, run: ({ view }) => view.setTool("pen") },
+    { id: "tool.text", label: "Texto", shortcut: "T", enabled: () => true, run: ({ view }) => view.setTool("text") },
     { id: "tool.hand", label: "Mano", shortcut: "H", enabled: () => true, run: ({ view }) => view.setTool("hand") },
     { id: "tool.zoom", label: "Zoom", shortcut: "Z", enabled: () => true, run: ({ view }) => view.setTool("zoom") },
   ];

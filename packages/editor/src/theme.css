@@ -1355,3 +1355,22 @@ dialog.dlg.color-dlg {
   color: var(--accent, #4c8dff);
   white-space: nowrap;
 }
+
+/* The invisible field that takes the typing while a text is edited on the canvas (at the caret, for the IME). */
+.text-editor {
+  position: absolute;
+  width: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  opacity: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  white-space: pre;
+  line-height: 1;
+  font-size: 12px;
+}

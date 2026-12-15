@@ -1,4 +1,4 @@
-import { renderToContext, type FontLibrary, type Guide, type Point, type RenderLayer, type Subpath, type VectorDocument } from "@vector/core";
+import { applyToPoint, renderToContext, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type Subpath, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
 import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
 import type { Viewport } from "./viewport";
@@ -314,10 +314,77 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
   }
   if (overlay.scope) drawScope(ctx, frameGeometry(overlay.scope, viewport));
   if (overlay.guides && overlay.guides.length > 0) drawGuides(ctx, overlay.guides, viewport);
+  if (overlay.overflow) drawOverflow(ctx, overlay.overflow, viewport);
+  if (overlay.text) drawTextEditing(ctx, overlay.text, viewport);
   if (overlay.outline) drawOutline(ctx, overlay.outline, viewport);
   if (overlay.nodes) drawNodes(ctx, overlay.nodes, viewport);
   if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label);
   if (overlay.hint) drawHint(ctx, overlay.hint, viewport);
+}
+
+/** The frame and "+" of a text that does not fit its box. */
+export const OVERFLOW_COLOR = "#e05555";
+const OVERFLOW_MARK_PX = 12;
+
+/** `box` (local) as four screen points under `matrix`. */
+function screenCorners(box: Box, matrix: Matrix, viewport: Viewport): Point[] {
+  return [
+    { x: box.x, y: box.y },
+    { x: box.x + box.width, y: box.y },
+    { x: box.x + box.width, y: box.y + box.height },
+    { x: box.x, y: box.y + box.height },
+  ].map((p) => viewport.toScreen(applyToPoint(matrix, p)));
+}
+
+/** A red frame around each text that overflows its box and a "+" at its bottom-right corner. */
+function drawOverflow(ctx: CanvasRenderingContext2D, items: NonNullable<Overlay["overflow"]>, viewport: Viewport): void {
+  ctx.save();
+  for (const { matrix, box } of items) {
+    const c = screenCorners(box, matrix, viewport);
+    ctx.strokeStyle = OVERFLOW_COLOR;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    c.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.stroke();
+    const corner = c[2]!;
+    const x = Math.round(corner.x);
+    const y = Math.round(corner.y);
+    ctx.fillStyle = OVERFLOW_COLOR;
+    ctx.fillRect(x - OVERFLOW_MARK_PX, y, OVERFLOW_MARK_PX, OVERFLOW_MARK_PX);
+    ctx.strokeStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(x - OVERFLOW_MARK_PX + 3, y + OVERFLOW_MARK_PX / 2);
+    ctx.lineTo(x - 3, y + OVERFLOW_MARK_PX / 2);
+    ctx.moveTo(x - OVERFLOW_MARK_PX / 2, y + 3);
+    ctx.lineTo(x - OVERFLOW_MARK_PX / 2, y + OVERFLOW_MARK_PX - 3);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** The selection of the text being edited (translucent accent) and its caret (1 px accent line). */
+function drawTextEditing(ctx: CanvasRenderingContext2D, t: NonNullable<Overlay["text"]>, viewport: Viewport): void {
+  ctx.save();
+  ctx.fillStyle = "rgba(76, 141, 255, 0.3)";
+  for (const r of t.selection) {
+    const c = screenCorners(r, t.matrix, viewport);
+    ctx.beginPath();
+    c.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.fill();
+  }
+  if (t.caret) {
+    const a = viewport.toScreen(applyToPoint(t.matrix, { x: t.caret.x, y: t.caret.top }));
+    const b = viewport.toScreen(applyToPoint(t.matrix, { x: t.caret.x, y: t.caret.top + t.caret.height }));
+    ctx.strokeStyle = ACCENT;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(a.x) + 0.5, a.y);
+    ctx.lineTo(Math.round(b.x) + 0.5, b.y);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 /** Node squares and handle circles, CSS px. */

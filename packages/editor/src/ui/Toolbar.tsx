@@ -28,7 +28,7 @@ const TOOLS: (Tool | null)[] = [
       </>,
     ),
   },
-  { id: "text", label: "Texto (T)", letter: "T", plan3b: true, icon: svg(<path d="M5 6V4h14v2M12 4v16M9 20h6" />) },
+  { id: "text", label: "Texto (T)", letter: "T", icon: svg(<path d="M5 6V4h14v2M12 4v16M9 20h6" />) },
   null,
   {
     id: "hand",

@@ -1,5 +1,5 @@
-import { FontLibrary, type SceneNode, type VectorDocument } from "@vector/core";
-import { fetchAsset, fetchReference } from "../net/api";
+import { FontLibrary, type SceneNode, type TextNode, type VectorDocument } from "@vector/core";
+import { fetchAsset, fetchFont, fetchReference } from "../net/api";
 
 /** Raster resolution for reference pages at `zoom`: clamp(round(150 · zoom), 36, 300) dpi. */
 export function referenceDpi(zoom: number): number {
@@ -10,9 +10,19 @@ export type AssetDeps = {
   fetchAsset(path: string, id: string): Promise<Uint8Array>;
   fetchReference(path: string, asset: string, page: number, dpi: number): Promise<Blob>;
   decode(data: Blob): Promise<ImageBitmap>;
+  /** The bytes of a system font face (default: the server's `/api/fonts/file`). */
+  fetchFont?(family: string, weight: number, style: "normal" | "italic"): Promise<Uint8Array>;
 };
 
 const DEFAULT_DEPS: AssetDeps = { fetchAsset, fetchReference, decode: (b) => createImageBitmap(b) };
+
+/** Every text node of `nodes`, in any group. */
+function textNodes(nodes: readonly SceneNode[], out: TextNode[]): void {
+  for (const n of nodes) {
+    if (n.type === "text") out.push(n);
+    else if (n.type === "group") textNodes(n.children, out);
+  }
+}
 
 /** The zoom and dpi a reference raster was asked at. */
 type RefEntry = { zoom: number; dpi: number };
@@ -41,6 +51,7 @@ export class AssetCache {
   private readonly have = new Set<string>();
   private readonly failed = new Set<string>();
   private readonly pending = new Set<string>();
+  private readonly system = new Map<string, Promise<boolean>>();
   private readonly listeners = new Set<() => void>();
   private disposed = false;
   private placeholder: unknown;
@@ -91,7 +102,54 @@ export class AssetCache {
       } else if (this.failed.has(job)) continue;
       jobs.push(this.track(job, () => this.loadReference(key, asset, page, dpi, zoom)));
     }
-    return Promise.all(jobs).then(() => undefined);
+    return Promise.all(jobs).then(() => this.syncSystemFonts(doc));
+  }
+
+  /** Whether the library has a face of `family` at exactly `weight` (the closest `match` is not enough). */
+  private hasFace(family: string, weight: number, style: "normal" | "italic"): boolean {
+    try {
+      const { font } = this.fonts.match(family, weight, style);
+      const os2 = font.tables["os2"] as { usWeightClass?: number } | undefined;
+      return (os2?.usWeightClass ?? 400) === weight;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Makes sure the library has the face `family`/`weight`/`style`: if it does not, downloads the
+   * system font from the server and adds it as `system:<family>:<weight>:<style>`. One download
+   * per face, whatever the number of callers; false when the server has no such face. Fonts
+   * embedded in the document come first: they are only complemented, never replaced.
+   */
+  ensureSystemFont(family: string, weight: number, style: "normal" | "italic"): Promise<boolean> {
+    if (this.hasFace(family, weight, style)) return Promise.resolve(true);
+    const id = `system:${family}:${weight}:${style}`;
+    let job = this.system.get(id);
+    if (job === undefined) {
+      job = this.loadSystemFont(id, family, weight, style);
+      this.system.set(id, job);
+    }
+    return job;
+  }
+
+  /** The faces the document's texts use that neither it nor an earlier call brought (once the downloads of `sync` are in). */
+  private async syncSystemFonts(doc: VectorDocument): Promise<void> {
+    const texts: TextNode[] = [];
+    for (const layer of doc.layers) textNodes(layer.children, texts);
+    await Promise.all(texts.map((t) => this.ensureSystemFont(t.font.family, t.font.weight, t.font.style)));
+  }
+
+  private async loadSystemFont(id: string, family: string, weight: number, style: "normal" | "italic"): Promise<boolean> {
+    try {
+      const bytes = await (this.deps.fetchFont ?? fetchFont)(family, weight, style);
+      if (this.disposed) return false;
+      this.fonts.add(id, bytes);
+    } catch {
+      return false;
+    }
+    for (const fn of [...this.listeners]) fn();
+    return true;
   }
 
   onChange(fn: () => void): () => void {

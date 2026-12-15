@@ -134,3 +134,45 @@ describe("AssetCache", () => {
     expect(arrived.closed).toBe(true);
   });
 });
+
+describe("AssetCache.ensureSystemFont", () => {
+  it("downloads each face once and adds it to the library as system:<family>:<weight>:<style>", async () => {
+    const fetchFont = vi.fn(async () => FONT);
+    const cache = new AssetCache("/tmp/caja.vct", { ...deps(), fetchFont });
+    const [a, b] = await Promise.all([
+      cache.ensureSystemFont("Noto Sans", 400, "normal"),
+      cache.ensureSystemFont("Noto Sans", 400, "normal"),
+    ]);
+    expect([a, b]).toEqual([true, true]);
+    expect(await cache.ensureSystemFont("Noto Sans", 400, "normal")).toBe(true);
+    expect(fetchFont).toHaveBeenCalledTimes(1);
+    expect(fetchFont).toHaveBeenCalledWith("Noto Sans", 400, "normal");
+    expect(cache.fonts.match("Noto Sans", 400, "normal").assetId).toBe("system:Noto Sans:400:normal");
+  });
+
+  it("returns false when the server fails, without asking again", async () => {
+    const fetchFont = vi.fn(async () => {
+      throw new Error("FONT_NOT_FOUND");
+    });
+    const cache = new AssetCache("/tmp/caja.vct", { ...deps(), fetchFont });
+    expect(await cache.ensureSystemFont("Fantasma", 400, "normal")).toBe(false);
+    expect(await cache.ensureSystemFont("Fantasma", 400, "normal")).toBe(false);
+    expect(fetchFont).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not download a face the document already embeds", async () => {
+    const fetchFont = vi.fn(async () => FONT);
+    const cache = new AssetCache("/tmp/caja.vct", { ...deps(), fetchFont });
+    await cache.sync(docWith([asset("font1", "font", "font/ttf")]));
+    expect(await cache.ensureSystemFont("Noto Sans", 400, "normal")).toBe(true);
+    expect(fetchFont).not.toHaveBeenCalled();
+  });
+
+  it("sync brings the system faces the document's texts use", async () => {
+    const fetchFont = vi.fn(async () => FONT);
+    const cache = new AssetCache("/tmp/caja.vct", { ...deps(), fetchFont });
+    await cache.sync(docWith([], [createText({ content: "Hola" })]));
+    expect(fetchFont).toHaveBeenCalledTimes(1);
+    expect(cache.fonts.families()).toEqual(["Noto Sans"]);
+  });
+});

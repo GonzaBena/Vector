@@ -1,16 +1,29 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { interpolate, layoutText, selectionBox, type Box, type TextNode } from "@vector/core";
+import {
+  findNode,
+  interpolate,
+  layoutText,
+  nodeWorldMatrix,
+  resolveDocument,
+  selectionBox,
+  type Box,
+  type TextNode,
+  type VectorDocument,
+} from "@vector/core";
 import { inTextField } from "../actions/registry";
 import { AssetCache } from "../doc/assets";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import type { Selection } from "../edit/selection";
 import { Snapper } from "../edit/snapper";
+import { BLINK_MS, TextEditing, withRawText } from "../edit/text-edit";
+import { listFonts } from "../net/api";
 import { handTool } from "../tools/hand";
 import { nodesTool } from "../tools/nodes";
 import { penTool } from "../tools/pen";
-import { selectTool } from "../tools/select";
+import { onDoubleClickNode, selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
+import { startTextEdit, textTool } from "../tools/text";
 import {
   measureFrame,
   type CanvasToolId,
@@ -23,6 +36,7 @@ import {
 } from "../tools/types";
 import { zoomTool } from "../tools/zoom";
 import { modalOpen } from "./dialogs/Dialog";
+import { TextEditor } from "./TextEditor";
 import { drawGrid, drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
 import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
 
@@ -66,12 +80,14 @@ function Surface({ path, selection, measure }: { path: string; selection: Select
   const leftRef = useRef<HTMLCanvasElement>(null);
   const invalidateRef = useRef<(scene: boolean) => void>(() => {});
   const [problem, setProblem] = useState<string | null>(null);
+  // The text being edited, shared by the Text tool, the drawing and the invisible field.
+  const [editing] = useState(() => new TextEditing());
 
   useEffect(() => {
     const host = hostRef.current!;
     const scene = sceneRef.current!;
-    return mountSurface({ path, store, view, selection, measure, host, scene, topRef, leftRef, invalidateRef, setProblem });
-  }, [path, store, view, selection, measure]);
+    return mountSurface({ path, store, view, selection, measure, editing, host, scene, topRef, leftRef, invalidateRef, setProblem });
+  }, [path, store, view, selection, measure, editing]);
 
   // Hiding or showing the rulers moves the canvas by their size: keep the page where it was.
   const shownRulers = useRef(rulers);
@@ -101,6 +117,7 @@ function Surface({ path, selection, measure }: { path: string; selection: Select
       )}
       <div ref={hostRef} className={rulers ? "canvas-host" : "canvas-host no-rulers"}>
         <canvas ref={sceneRef} aria-label="Lienzo" role="img" />
+        <TextEditor editing={editing} viewport={view.viewport} store={store} />
       </div>
       {problem !== null && (
         <div className="canvas-problem" role="status">
@@ -117,6 +134,7 @@ type Mount = {
   view: ViewState;
   selection: Selection;
   measure: Props["measure"];
+  editing: TextEditing;
   host: HTMLDivElement;
   scene: HTMLCanvasElement;
   topRef: { current: HTMLCanvasElement | null };
@@ -141,6 +159,25 @@ function mountSurface(m: Mount): () => void {
   let fitted = false;
   let syncedZoom = vp.zoom;
   let problem: string | null = null;
+  /** Texts that overflow their box, for the document they were computed for (and the fonts then). */
+  let overflow: { doc: VectorDocument; fonts: number; items: NonNullable<Overlay["overflow"]> } | null = null;
+  let fontsEpoch = 0;
+
+  const overflowOf = (doc: VectorDocument): NonNullable<Overlay["overflow"]> => {
+    if (overflow && overflow.doc === doc && overflow.fonts === fontsEpoch) return overflow.items;
+    const items: NonNullable<Overlay["overflow"]> = [];
+    try {
+      for (const issue of resolveDocument(doc, cache.fonts).issues) {
+        if (issue.kind !== "text_overflow") continue;
+        const node = findNode(doc, issue.nodeId)?.node;
+        if (node?.type === "text") items.push({ matrix: nodeWorldMatrix(doc, node.id), box: { x: 0, y: 0, width: node.width, height: node.height } });
+      }
+    } catch {
+      // a document that cannot be resolved is the scene's problem, not the marker's
+    }
+    overflow = { doc, fonts: fontsEpoch, items };
+    return items;
+  };
 
   const draw = () => {
     frame = 0;
@@ -152,7 +189,8 @@ function mountSurface(m: Mount): () => void {
       sizeCanvas(scene, vp.width, vp.height, dpr);
       const g = scene.getContext("2d");
       if (g) {
-        const err = drawScene(g, doc, vp, cache, dpr);
+        const editedText = m.editing.session;
+        const err = drawScene(g, editedText ? withRawText(doc, editedText.content) : doc, vp, cache, dpr);
         if (view.getSnapshot().grid) drawGrid(g, vp, doc.page);
         const ids = m.selection.ids;
         const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
@@ -161,7 +199,7 @@ function mountSurface(m: Mount): () => void {
         const shownFrame = frame && !tool?.frameless ? frame : null;
         drawOverlay(
           g,
-          { ...tool?.overlay?.(ctx), ...overlay, ...(shownFrame ? { selection: shownFrame } : {}), ...(scoped ? { scope: scoped } : {}) },
+          { overflow: overflowOf(doc), ...tool?.overlay?.(ctx), ...overlay, ...(shownFrame ? { selection: shownFrame } : {}), ...(scoped ? { scope: scoped } : {}) },
           vp,
           dpr,
         );
@@ -208,7 +246,12 @@ function mountSurface(m: Mount): () => void {
       fitOnce();
       invalidate(true);
     }),
-    cache.onChange(() => invalidate(true)),
+    cache.onChange(() => {
+      fontsEpoch++;
+      m.editing.session && m.editing.fontsChanged();
+      invalidate(true);
+    }),
+    m.editing.subscribe(() => invalidate(true)),
     m.selection.onChange(() => invalidate(true)),
     vp.onChange(() => {
       if (vp.zoom !== syncedZoom) {
@@ -231,12 +274,13 @@ function mountSurface(m: Mount): () => void {
 
   const hand = handTool();
   const tools: Partial<Record<CanvasToolId, Tool>> = {
-    select: selectTool(),
+    select: selectTool({ onDoubleClickNode: (node, c) => startTextEdit(m.editing, node, c) || onDoubleClickNode(node, c) }),
     nodes: nodesTool(),
     rect: shapeTool("rect"),
     ellipse: shapeTool("ellipse"),
     line: shapeTool("line"),
     pen: penTool(),
+    text: textTool(m.editing),
     hand,
     zoom: zoomTool(),
   };
@@ -257,6 +301,7 @@ function mountSurface(m: Mount): () => void {
     }
   }
   if (m.measure) m.measure.current = measureText;
+  let families: Promise<Awaited<ReturnType<typeof listFonts>>> | null = null;
   const ctx: ToolContext = {
     store,
     viewport: vp,
@@ -266,6 +311,11 @@ function mountSurface(m: Mount): () => void {
       invalidate(true);
     },
     measureText,
+    text: {
+      fonts: cache.fonts,
+      ensureFont: (family, weight, style) => cache.ensureSystemFont(family, weight, style),
+      listFonts: () => (families ??= listFonts().catch((e: unknown) => ((families = null), Promise.reject(e)))),
+    },
     setTool: (id) => view.setTool(id),
     snapper: (exclude) => {
       const doc = store.getSnapshot().document;
@@ -450,9 +500,16 @@ function mountSurface(m: Mount): () => void {
     window.removeEventListener("blur", onBlur);
   });
 
+  // The caret blinks: while a text is edited the overlay is redrawn on its period.
+  const blink = setInterval(() => {
+    if (m.editing.session !== null) invalidate(true);
+  }, BLINK_MS / 2);
+  offs.push(() => clearInterval(blink));
+
   invalidate(true);
 
   return () => {
+    m.editing.session?.cancel();
     for (const off of offs) off();
     if (frame) cancelAnimationFrame(frame);
     m.invalidateRef.current = () => {};

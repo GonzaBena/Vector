@@ -1,0 +1,391 @@
+import {
+  caretRect,
+  createLayer,
+  findNode,
+  layoutText,
+  nodeWorldMatrix,
+  fromTransform,
+  selectionRects,
+  type Box,
+  type Command,
+  type FontLibrary,
+  type Layer,
+  type Matrix,
+  type TextNode,
+  type VectorDocument,
+} from "@vector/core";
+import type { DocStore } from "../doc/doc-store";
+import type { ToolContext, ToolId } from "../tools/types";
+import { execEdit } from "./run-edit";
+
+/** What a session edits: an existing text, or a new one that the commit adds under layer `parentId`. */
+export type TextTarget = { id: string } | { create: TextNode; parentId: string };
+
+/** How a session ended. */
+export type EndOutcome = "committed" | "unchanged" | "deleted" | "cancelled" | "gone";
+
+const LABEL = "Texto";
+/** The name of the layer made for a document without a free one. */
+const NEW_LAYER = "Capa 1";
+/** The caret blinks on this period, ms (half on, half off). */
+export const BLINK_MS = 530;
+
+const usable = (l: Layer) => l.visible && !l.locked;
+
+/**
+ * The content of one text being edited on the canvas. Every change shows as a preview
+ * (`updateNode {content}`, or `createNode` for a new text); `commit` sends one edit: only the
+ * content for an existing text, the whole node for a new one (an empty new text is never created;
+ * an existing one left empty is deleted). If the text leaves the document meanwhile, the session
+ * ends without sending anything and says so.
+ */
+export class TextEditSession {
+  content: string;
+  selStart: number;
+  selEnd: number;
+  readonly id: string;
+  readonly isNew: boolean;
+  /** When the user last typed or moved the caret (the blink restarts there), ms. */
+  activity = Date.now();
+  private base: TextNode;
+  private readonly original: string;
+  private readonly parentId: string;
+  private madeLayer: Layer | null = null;
+  private ended = false;
+  private readonly unwatch: () => void;
+  private readonly endListeners = new Set<(outcome: EndOutcome) => void>();
+  private readonly changeListeners = new Set<() => void>();
+
+  constructor(
+    target: TextTarget,
+    private readonly store: DocStore,
+  ) {
+    if ("create" in target) {
+      this.isNew = true;
+      this.base = target.create;
+      this.parentId = target.parentId;
+    } else {
+      const found = store.getSnapshot().document && findNode(store.getSnapshot().document!, target.id);
+      if (!found || found.node.type !== "text") throw new Error(`text node ${target.id} not found`);
+      this.isNew = false;
+      this.base = found.node;
+      this.parentId = "";
+    }
+    this.id = this.base.id;
+    this.original = this.base.content;
+    this.content = this.base.content;
+    // The caret starts at the end.
+    this.selStart = this.selEnd = this.content.length;
+    let seen = store.getSnapshot().document;
+    this.unwatch = store.subscribe(() => {
+      const doc = store.getSnapshot().document;
+      if (doc === seen) return;
+      seen = doc;
+      this.onDocument(doc);
+    });
+  }
+
+  /** The text as it is being edited (the node's own style, the content typed so far). */
+  get node(): TextNode {
+    return { ...this.base, content: this.content };
+  }
+
+  /** Replaces the content and the selection (what the text field says after an input). */
+  input(content: string, selStart: number, selEnd: number): void {
+    if (this.ended) return;
+    this.content = content;
+    this.selStart = Math.min(selStart, content.length);
+    this.selEnd = Math.min(selEnd, content.length);
+    this.activity = Date.now();
+    this.showPreview();
+    this.changed();
+  }
+
+  setSelection(a: number, b: number): void {
+    if (this.ended) return;
+    const max = this.content.length;
+    const start = Math.max(0, Math.min(a, max));
+    const end = Math.max(0, Math.min(b, max));
+    if (start === this.selStart && end === this.selEnd) return;
+    this.selStart = start;
+    this.selEnd = end;
+    this.activity = Date.now();
+    this.changed();
+  }
+
+  /** The font of a new text (the one that was a guess until the server's list arrived). */
+  setFont(font: TextNode["font"]): void {
+    if (this.ended || !this.isNew) return;
+    this.base = { ...this.base, font };
+    this.showPreview();
+    this.changed();
+  }
+
+  /** Ends the session sending its edit. */
+  async commit(): Promise<void> {
+    if (this.ended) return;
+    this.ended = true;
+    this.unwatch();
+    this.finish(await this.send());
+  }
+
+  /** Ends the session dropping what was typed. */
+  cancel(): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.unwatch();
+    this.store.setPreview(null);
+    this.finish("cancelled");
+  }
+
+  onEnd(fn: (outcome: EndOutcome) => void): () => void {
+    this.endListeners.add(fn);
+    return () => void this.endListeners.delete(fn);
+  }
+
+  /** Called when the content, the selection or the font changed. */
+  onChange(fn: () => void): () => void {
+    this.changeListeners.add(fn);
+    return () => void this.changeListeners.delete(fn);
+  }
+
+  private changed(): void {
+    for (const fn of [...this.changeListeners]) fn();
+  }
+
+  private finish(outcome: EndOutcome): void {
+    for (const fn of [...this.endListeners]) fn(outcome);
+    this.endListeners.clear();
+    this.changeListeners.clear();
+  }
+
+  private onDocument(doc: VectorDocument | null): void {
+    if (this.ended) return;
+    if (this.isNew) {
+      if (doc === null) this.cancel();
+      return;
+    }
+    const found = doc === null ? null : findNode(doc, this.id);
+    if (found && found.node.type === "text") {
+      this.base = found.node;
+      return;
+    }
+    this.ended = true;
+    this.unwatch();
+    this.store.setPreview(null);
+    this.reportGone();
+    this.finish("gone");
+  }
+
+  private reportGone(): void {
+    this.store.report({ kind: "error", code: "NODE_GONE", message: "El objeto ya no existe" });
+  }
+
+  /** Where a new text goes: its layer if it is free, else the first free one, else a new one. */
+  private commands(doc: VectorDocument): Command[] {
+    const node = this.node;
+    const layer = doc.layers.find((l) => l.id === this.parentId && usable(l)) ?? doc.layers.find(usable);
+    if (layer) return [{ type: "createNode", parentId: layer.id, node }];
+    this.madeLayer ??= createLayer(NEW_LAYER);
+    return [
+      { type: "createLayer", layer: this.madeLayer },
+      { type: "createNode", parentId: this.madeLayer.id, node },
+    ];
+  }
+
+  private showPreview(): void {
+    const doc = this.store.getSnapshot().document;
+    if (doc === null) return;
+    if (this.isNew) {
+      this.store.setPreview(this.content === "" ? null : this.commands(doc));
+    } else {
+      this.store.setPreview(
+        this.content === this.original ? null : [{ type: "updateNode", id: this.id, patch: { content: this.content } }],
+      );
+    }
+  }
+
+  private async send(): Promise<EndOutcome> {
+    const { store } = this;
+    if (this.isNew) {
+      if (this.content === "") {
+        store.setPreview(null);
+        return "cancelled";
+      }
+      const done = await execEdit(store, (doc) => this.commands(doc), LABEL);
+      if (!done) store.setPreview(null);
+      return done ? "committed" : "cancelled";
+    }
+    if (this.content === this.original) {
+      store.setPreview(null);
+      return "unchanged";
+    }
+    let gone = false;
+    const content = this.content;
+    const done = await execEdit(
+      store,
+      (doc) => {
+        if (findNode(doc, this.id)?.node.type !== "text") {
+          gone = true;
+          return [];
+        }
+        return content === ""
+          ? [{ type: "deleteNode", id: this.id }]
+          : [{ type: "updateNode", id: this.id, patch: { content } }];
+      },
+      LABEL,
+    );
+    if (gone) {
+      store.setPreview(null);
+      this.reportGone();
+      return "gone";
+    }
+    if (!done) store.setPreview(null);
+    return done ? (content === "" ? "deleted" : "committed") : "cancelled";
+  }
+}
+
+/** The caret and selection of the edited text, with the box that counts as "inside" it (local coordinates). */
+export type TextGeometry = {
+  node: TextNode;
+  matrix: Matrix;
+  caret: { x: number; top: number; height: number } | null;
+  selection: Box[];
+  /** A click inside it moves the caret; outside it ends the editing. */
+  box: Box;
+  /** The font is not available: the box is the node's frame and the caret an estimate. */
+  missingFont: boolean;
+};
+
+const MM_PER_PT = 25.4 / 72;
+/** Reach around the text that still counts as inside it, mm. */
+const INSIDE_PAD_MM = 1;
+
+type Computed = { caret: TextGeometry["caret"]; selection: Box[]; box: Box; missingFont: boolean };
+
+function compute(node: TextNode, content: string, a: number, b: number, fonts: FontLibrary | null): Computed {
+  const frame: Box = { x: 0, y: 0, width: node.width, height: node.height };
+  try {
+    if (fonts === null) throw new Error("no fonts");
+    const caret = caretRect(node, content, fonts, b);
+    const selection = a === b ? [] : selectionRects(node, content, fonts, a, b);
+    let box = frame;
+    if (node.mode !== "box") {
+      const { bounds } = layoutText(node, content, fonts);
+      const x = Math.min(bounds.x, caret.x);
+      const y = Math.min(bounds.y, caret.top);
+      box = {
+        x: x - INSIDE_PAD_MM,
+        y: y - INSIDE_PAD_MM,
+        width: Math.max(bounds.x + bounds.width, caret.x, x + 2) - x + 2 * INSIDE_PAD_MM,
+        height: Math.max(bounds.y + bounds.height, caret.top + caret.height) - y + 2 * INSIDE_PAD_MM,
+      };
+    }
+    return { caret, selection, box, missingFont: false };
+  } catch {
+    // Without the font the frame is the box and the caret an estimate at the end of the last line.
+    const sizeMm = node.font.size * MM_PER_PT;
+    const lines = content.slice(0, b).split("\n");
+    const last = lines[lines.length - 1]!;
+    return {
+      caret: { x: Math.min(node.width, last.length * sizeMm * 0.5), top: (lines.length - 1) * node.lineHeight * sizeMm, height: sizeMm },
+      selection: [],
+      box: frame,
+      missingFont: true,
+    };
+  }
+}
+
+/**
+ * The text being edited on the canvas, shared by the Text tool, the canvas (overlay) and the
+ * `TextEditor` field. At most one session; it ends with Esc, a click outside the text or leaving
+ * the tool. When the session ends the text is selected and, if it began with a double click, the
+ * tool it began from comes back.
+ */
+export class TextEditing {
+  private current: TextEditSession | null = null;
+  private fonts: FontLibrary | null = null;
+  private readonly listeners = new Set<() => void>();
+  private cache: { key: string; value: Computed } | null = null;
+  /** Bumped when fonts arrive: the cached geometry no longer holds. */
+  private rev = 0;
+
+  get session(): TextEditSession | null {
+    return this.current;
+  }
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  };
+
+  /** Starts editing `session`. `returnTo`: the tool to go back to when it ends. */
+  begin(session: TextEditSession, ctx: ToolContext, returnTo: ToolId | null): void {
+    void this.finish(false);
+    this.current = session;
+    this.fonts = ctx.text?.fonts ?? null;
+    this.cache = null;
+    let leaving = false;
+    this.leaving.set(session, () => (leaving = true));
+    session.onChange(() => this.notify());
+    session.onEnd((outcome) => {
+      this.leaving.delete(session);
+      if (this.current === session) {
+        this.current = null;
+        this.notify();
+      }
+      if (outcome === "committed" || outcome === "unchanged") ctx.selection.set([session.id]);
+      if (!leaving && returnTo !== null) ctx.setTool?.(returnTo);
+    });
+    this.notify();
+  }
+
+  private readonly leaving = new Map<TextEditSession, () => void>();
+
+  /** Ends the current session sending its edit. `leaving`: the tool is being switched, so none to go back to. */
+  finish(leaving = false): Promise<void> {
+    const s = this.current;
+    if (s === null) return Promise.resolve();
+    if (leaving) this.leaving.get(s)?.();
+    this.current = null;
+    this.notify();
+    return s.commit();
+  }
+
+  /** The fonts changed (one arrived): geometry is computed again. */
+  fontsChanged(): void {
+    this.rev++;
+    this.cache = null;
+    this.notify();
+  }
+
+  /** The edited text's caret, selection and box, computed once per change of content, selection or style (not per frame). */
+  geometry(doc: VectorDocument | null): TextGeometry | null {
+    const s = this.current;
+    if (s === null) return null;
+    const node = s.node;
+    const found = doc === null ? null : findNode(doc, s.id);
+    const matrix = doc !== null && found ? nodeWorldMatrix(doc, s.id) : fromTransform(node.transform);
+    const key = JSON.stringify([s.content, s.selStart, s.selEnd, node.mode, node.width, node.height, node.font, node.lineHeight, node.align, node.overflow, this.rev]);
+    if (this.cache === null || this.cache.key !== key) {
+      this.cache = { key, value: compute(node, s.content, s.selStart, s.selEnd, this.fonts) };
+    }
+    return { node, matrix, ...this.cache.value };
+  }
+
+  private notify(): void {
+    for (const fn of [...this.listeners]) fn();
+  }
+}
+
+const PLACEHOLDER_RE = /\{\{([^{}]*)\}\}/g;
+
+/**
+ * `doc` as it is drawn while a text is edited: the variables that the text's content names are
+ * dropped, so the content shows as typed (`{{numero}}`, not its value).
+ */
+export function withRawText(doc: VectorDocument, content: string): VectorDocument {
+  const names = new Set([...content.matchAll(PLACEHOLDER_RE)].map((m) => m[1]!.trim()));
+  if (names.size === 0) return doc;
+  return { ...doc, variables: doc.variables.filter((v) => !names.has(v.name)) };
+}

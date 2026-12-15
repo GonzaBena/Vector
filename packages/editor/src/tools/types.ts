@@ -1,13 +1,14 @@
-import type { Box, Guide, Point, Subpath, TextNode } from "@vector/core";
+import type { Box, FontLibrary, Guide, Matrix, Point, Subpath, TextNode } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
+import type { FontFamily } from "../net/api";
 import type { Selection } from "../edit/selection";
 import type { Snapper } from "../edit/snapper";
 import type { Viewport } from "../view/viewport";
 
-/** The toolbar's tools (A, P and T are 3b). */
+/** The toolbar's tools. */
 export type ToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "hand" | "zoom";
 /** The tools that act on the canvas in 3a. */
-export type CanvasToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "hand" | "zoom";
+export type CanvasToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "hand" | "zoom";
 
 /**
  * What a tool draws over the document: a selection box (page mm) and the measures label shown
@@ -23,6 +24,10 @@ export type Overlay = {
   nodes?: { p: Point; selected: boolean; handles: Point[] }[];
   /** A notice drawn over the canvas (not tied to the selection). */
   hint?: string;
+  /** The text being edited: its caret (null while blinking off, or with a selection) and selection, in its local coordinates. */
+  text?: { matrix: Matrix; caret: { x: number; top: number; height: number } | null; selection: Box[] };
+  /** Texts that do not fit their box (their local frame is marked). Drawn whatever the tool. */
+  overflow?: { matrix: Matrix; box: Box }[];
 };
 
 export type ToolPointer = {
@@ -36,6 +41,13 @@ export type ToolPointer = {
   button: number;
   /** Click count of the press (the DOM event's `detail`): 2 is the second click of a double click. */
   detail?: number;
+};
+
+/** What the text tool needs from the canvas: the fonts (as the scene draws them) and the server's. */
+export type TextSupport = {
+  fonts: FontLibrary;
+  ensureFont(family: string, weight: number, style: "normal" | "italic"): Promise<boolean>;
+  listFonts(): Promise<FontFamily[]>;
 };
 
 /** The laid-out box of a text node in its local space. */
@@ -53,6 +65,8 @@ export type ToolContext = {
   measureText: MeasureText;
   /** Snapping for a gesture: the targets are those of the document now, without `exclude`. */
   snapper(exclude: string[]): Snapper;
+  /** Fonts for editing texts (absent: every font counts as missing). */
+  text?: TextSupport;
   /** Switches the active tool (absent where there is no toolbar to switch). */
   setTool?(id: ToolId): void;
 };
