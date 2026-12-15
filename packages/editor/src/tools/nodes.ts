@@ -1,5 +1,6 @@
 import {
   deleteNodesCommands,
+  editsAsPath,
   findNode,
   insertNodeCommands,
   isEditable,
@@ -46,11 +47,8 @@ const boxOf = (a: Point, b: Point): Box => ({
 const inside = (b: Box, p: Point) => p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height;
 const sameNode = (a: Sel, b: Sel) => a.id === b.id && a.ref.subpath === b.ref.subpath && a.ref.point === b.ref.point;
 
-/** Whether `id` is a path or a line that can be edited node by node. */
-const editsNodes = (doc: VectorDocument, id: string) => {
-  const t = findNode(doc, id)?.node.type;
-  return (t === "path" || t === "line") && isEditable(doc, id);
-};
+/** Whether `id` can be edited node by node: a path, a line, or a rect without size or radius bindings. */
+const editsNodes = (doc: VectorDocument, id: string) => editsAsPath(doc, id) && isEditable(doc, id);
 
 /** The deepest object under `p`, going into groups without entering them (locked ones are never picked). */
 function deepest(doc: VectorDocument, p: Point, tol: number, ctx: ToolContext): string | null {
@@ -199,7 +197,7 @@ export function nodesTool(): Tool {
       const shown = targets(doc, ctx);
       const convert = ctx.selection.ids.some((id) => {
         const t = findNode(doc, id)?.node.type;
-        return t === "rect" || t === "ellipse";
+        return t === "ellipse" || (t === "rect" && !editsAsPath(doc, id));
       });
       const sel = new Set(nodes.map((n) => nodeKey(n.id, n.ref)));
       const o = shown.length > 0 ? nodesOverlay(doc, shown, sel) : {};

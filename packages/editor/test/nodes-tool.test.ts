@@ -3,6 +3,7 @@ import {
   createDocument,
   createLine,
   createPath,
+  createEllipse,
   createRect,
   findNode,
   nodePositions,
@@ -15,7 +16,7 @@ import { ActionRegistry, type ActionContext, type EditorState } from "../src/act
 import type { DocStore } from "../src/doc/doc-store";
 import { Selection } from "../src/edit/selection";
 import { Snapper } from "../src/edit/snapper";
-import { nodesTool } from "../src/tools/nodes";
+import { CONVERT_HINT, nodesTool } from "../src/tools/nodes";
 import { selectTool } from "../src/tools/select";
 import type { Overlay, ToolContext, ToolId, ToolPointer } from "../src/tools/types";
 import { ViewState } from "../src/view/view-state";
@@ -274,10 +275,16 @@ describe("nodes tool: objects", () => {
     expect(o.outline![0]![0]).toEqual({ type: "M", x: 0, y: 0 });
   });
 
-  it("with a rect selected it shows the convert hint", () => {
-    const { selection, rect, tool, ctx } = setup();
-    selection.set([rect.id]);
-    expect(tool.overlay!(ctx)!.hint).toBe("Convertí a trayecto (Ctrl+Shift+O) para editar sus nodos");
+  it("with an ellipse, or a rect with a width binding, selected it shows the convert hint", () => {
+    const { fake, selection, tool, ctx } = setup();
+    const ellipse = createEllipse({ name: "e" });
+    const bound = createRect({ name: "b", bindings: [{ property: "width", variable: "w" }] });
+    fake.doc.layers[0]!.children.push(ellipse, bound);
+    fake.setDocument(fake.doc);
+    selection.set([ellipse.id]);
+    expect(tool.overlay!(ctx)!.hint).toBe(CONVERT_HINT);
+    selection.set([bound.id]);
+    expect(tool.overlay!(ctx)!.hint).toBe(CONVERT_HINT);
   });
 
   it("Esc deselects the nodes; a second Esc returns to Seleccionar", () => {
@@ -364,6 +371,65 @@ describe("Convertir a trayecto", () => {
     const create = fake.execs[0]!.commands[1]!;
     expect(create.type === "createNode" && create.node.id).toBe(rect.id);
     expect(findNode(fake.doc, rect.id)!.node.type).toBe("path");
+  });
+});
+
+describe("nodes tool: rect nodes", () => {
+  const corner = (r: { transform: { x: number; y: number }; width: number; height: number }, i: number): Point => ({
+    x: r.transform.x + (i === 1 || i === 2 ? r.width : 0),
+    y: r.transform.y + (i >= 2 ? r.height : 0),
+  });
+
+  it("with a rect selected it shows its nodes and no hint", () => {
+    const { selection, rect, tool, ctx } = setup();
+    selection.set([rect.id]);
+    const o = tool.overlay!(ctx)!;
+    expect(o.hint).toBeUndefined();
+    expect(o.nodes).toHaveLength(4);
+    expect(o.outline![0]!.at(-1)).toEqual({ type: "Z" });
+  });
+
+  it("selecting rect nodes does not convert it", () => {
+    const { fake, selection, rect, click } = setup();
+    selection.set([rect.id]);
+    click(corner(rect, 0));
+    expect(findNode(fake.doc, rect.id)!.node.type).toBe("rect");
+    expect(fake.execs).toHaveLength(0);
+  });
+
+  it("dragging a rect node converts it in one exec labelled Nodos", async () => {
+    const { fake, selection, rect, drag } = setup();
+    selection.set([rect.id]);
+    const c = corner(rect, 1);
+    drag(c, { x: c.x + 5, y: c.y });
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.execs[0]!.label).toBe("Nodos");
+    expect(fake.execs[0]!.commands.map((c) => c.type)).toEqual(["deleteNode", "createNode"]);
+    expect(findNode(fake.doc, rect.id)!.node.type).toBe("path");
+  });
+
+  it("node selection survives the conversion (same id and ref)", async () => {
+    const { fake, selection, rect, drag, tool, ctx } = setup();
+    selection.set([rect.id]);
+    const c = corner(rect, 1);
+    drag(c, { x: c.x + 5, y: c.y });
+    await tick();
+    expect(findNode(fake.doc, rect.id)!.node.type).toBe("path");
+    expect(tool.overlay!(ctx)!.nodes!.map((n) => n.selected)).toEqual([false, true, false, false]);
+  });
+
+  it("Delete on a selected rect node converts and deletes it in one exec labelled Eliminar nodos", async () => {
+    const { fake, selection, rect, click, key } = setup();
+    selection.set([rect.id]);
+    click(corner(rect, 0));
+    expect(key("Delete")).toBe(true);
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(fake.execs[0]!.label).toBe("Eliminar nodos");
+    const n = findNode(fake.doc, rect.id)!.node as PathNode;
+    expect(n.type).toBe("path");
+    expect(n.subpaths[0]!.points).toHaveLength(3);
   });
 });
 
