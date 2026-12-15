@@ -1,0 +1,103 @@
+import type { Layer, Point, VectorDocument } from "@vector/core";
+import type { DocStore } from "../doc/doc-store";
+import type { Selection } from "../edit/selection";
+import { ApiError } from "../net/api";
+import { HubError } from "../net/hub-client";
+import { formatBytes } from "../ui/Toasts";
+import type { Viewport } from "../view/viewport";
+import type { Action, ActionRegistry, EditorState } from "./registry";
+import type { FileFlows } from "./file";
+
+/** Importar… and Exportar…: the Archivo menu entries and what the dialogs send to the server. */
+
+export type ExportFormat = "pdf" | "svg" | "png";
+
+export const IMPORT_DIR_KEY = "vector.importDir";
+export const exportDirKey = (docPath: string): string => `vector.exportDir:${docPath}`;
+
+/** The resolutions the PNG export offers (dpi), and the range of any other. */
+export const DPI_PRESETS = [72, 150, 300, 600] as const;
+export const MIN_DPI = 36;
+export const MAX_DPI = 2400;
+
+/** `1,2 MB`, `350 KB`. */
+export const formatSize = formatBytes;
+
+/** The size in pixels of a `width` × `height` mm page at `dpi`. */
+export function pngPixels(width: number, height: number, dpi: number): { width: number; height: number } {
+  return { width: Math.round((width / 25.4) * dpi), height: Math.round((height / 25.4) * dpi) };
+}
+
+/** The page point at the middle of the canvas. */
+export function viewCenter(vp: Viewport): Point {
+  return vp.toPage({ x: vp.width / 2, y: vp.height / 2 });
+}
+
+function holds(parent: { children: readonly { id: string; type: string }[] }, id: string): boolean {
+  return parent.children.some((c) => c.id === id || (c.type === "group" && holds(c as unknown as typeof parent, id)));
+}
+
+/** The layer that contains the group being edited (`scope`); none without a scope: the server picks the first layer. */
+export function importLayer(doc: VectorDocument, scope: string | null): string | undefined {
+  if (scope === null) return undefined;
+  return doc.layers.find((l: Layer) => holds(l, scope))?.id;
+}
+
+type EditResult = { ids?: string[] };
+
+/** Imports the image file at `imagePath` at the center of the view, at 300 dpi, and selects it. */
+export async function importImageFile(store: DocStore, selection: Selection, vp: Viewport, imagePath: string): Promise<void> {
+  const doc = store.getSnapshot().document;
+  const parentId = doc === null ? undefined : importLayer(doc, selection.scope);
+  // No `width`: the server sizes the image at 300 dpi (the image's pixel size is not known here).
+  const r = await store.op<EditResult>({
+    op: "importImage",
+    imagePath,
+    center: viewCenter(vp),
+    ...(parentId === undefined ? {} : { parentId }),
+  });
+  if (r.ids !== undefined && r.ids.length > 0) selection.set(r.ids);
+}
+
+/** Imports page `page` (1-based) of the PDF at `pdfPath` as a reference and selects it. */
+export async function importPdfPage(store: DocStore, selection: Selection, pdfPath: string, page: number): Promise<void> {
+  const doc = store.getSnapshot().document;
+  const parentId = doc === null ? undefined : importLayer(doc, selection.scope);
+  const r = await store.op<EditResult>({ op: "importPdf", pdfPath, page, ...(parentId === undefined ? {} : { parentId }) });
+  if (r.ids !== undefined && r.ids.length > 0) selection.set(r.ids);
+}
+
+/** `name` with the extension of `format` (a previous export extension is replaced). */
+export const withExt = (name: string, format: ExportFormat): string => `${name.replace(/\.(pdf|svg|png)$/i, "")}.${format}`;
+
+const ERROR_TEXT: Record<string, string> = {
+  FONT_NOT_FOUND: "Falta una fuente del documento en este equipo",
+  EXPORT_FAILED: "No se pudo exportar",
+  INVALID_IMAGE: "No se pudo leer la imagen",
+  INVALID_PDF: "El archivo no es un PDF válido",
+  PAGE_OUT_OF_RANGE: "Esa página no existe en el PDF",
+  FILE_NOT_FOUND: "No se encontró el archivo",
+  INVALID_PATH: "La ruta no es válida",
+  WRITE_FAILED: "No se pudo escribir el archivo",
+  NOT_OPEN: "El documento ya no está abierto en el servidor",
+  NETWORK: "No hay conexión con el servidor",
+  HUB_UNAVAILABLE: "No hay conexión con el servidor",
+};
+
+/** The message of a failed import or export, for the dialog (the detail carries the font or the max dpi). */
+export function operationError(e: unknown): string {
+  if (!(e instanceof HubError || e instanceof ApiError)) return "No se pudo completar la operación";
+  const text = ERROR_TEXT[e.code] ?? "No se pudo completar la operación";
+  return e.detail === undefined || e.code === "NETWORK" ? text : `${text} · ${e.detail}`;
+}
+
+const hasDoc = (s: EditorState) => s.doc.document !== null;
+
+/** Archivo → Importar… (Ctrl+I) and Exportar… (Ctrl+E). Replace the placeholders. */
+export function registerImportExportActions(r: ActionRegistry, flows: FileFlows): void {
+  const actions: Action[] = [
+    { id: "file.import", label: "Importar…", menu: "archivo", shortcut: "Ctrl+I", enabled: hasDoc, run: () => flows.show({ kind: "import" }) },
+    { id: "file.export", label: "Exportar…", menu: "archivo", shortcut: "Ctrl+E", enabled: hasDoc, run: () => flows.show({ kind: "export" }) },
+  ];
+  for (const a of actions) r.register(a);
+}

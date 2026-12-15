@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, fetchAsset, listDir } from "../src/net/api";
+import { ApiError, fetchAsset, listDir, pdfInfo } from "../src/net/api";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -29,5 +29,20 @@ describe("api", () => {
     expect(Array.from(await fetchAsset("/x.vct", "a"))).toEqual([1, 2, 3]);
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     await expect(fetchAsset("/x.vct", "a")).rejects.toMatchObject({ code: "NETWORK" });
+  });
+});
+
+describe("api import/export helpers", () => {
+  it("listDir sends kinds when given; pdfInfo asks /api/pdf/info", async () => {
+    const fetch = vi.fn(async (url: string) =>
+      json(200, url.startsWith("/api/pdf/info") ? { pageCount: 1, pages: [{ width: 210, height: 297 }] } : { dir: "/h", parent: "/", entries: [] }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    await listDir("/h", ["image", "pdf"]);
+    expect(await pdfInfo("/a b.pdf")).toEqual({ pageCount: 1, pages: [{ width: 210, height: 297 }] });
+    expect(fetch.mock.calls.map((c) => (c as unknown[])[0])).toEqual([
+      "/api/fs/list?dir=%2Fh&kinds=image%2Cpdf",
+      "/api/pdf/info?path=%2Fa+b.pdf",
+    ]);
   });
 });

@@ -7,6 +7,7 @@ import { useDocSnapshot, useDocStore } from "../doc/store-context";
 const LIFETIME_MS: Record<Notice["kind"], number> = {
   "ai-edit": 8000,
   saved: 4000,
+  exported: 4000,
   error: 8000,
   "autosave-failed": 10000,
   closed: 6000,
@@ -55,6 +56,8 @@ function text(n: Notice): string {
       return `Claude editó «${n.label}»`;
     case "saved":
       return `Guardado · ${baseName(n.path)} · ${formatBytes(n.bytes)}`;
+    case "exported":
+      return `Exportado «${baseName(n.path)}» · ${formatBytes(n.bytes)}`;
     case "error": {
       if (n.message !== undefined) return n.message;
       const t = ERROR_TEXT[n.code] ?? FALLBACK;
@@ -70,6 +73,7 @@ function text(n: Notice): string {
 const TONE: Record<Notice["kind"], string> = {
   "ai-edit": "info",
   saved: "ok",
+  exported: "ok",
   error: "bad",
   "autosave-failed": "bad",
   closed: "info",

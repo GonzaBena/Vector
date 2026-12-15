@@ -61,6 +61,20 @@ describe("DocStore", () => {
     expect(children(store.getSnapshot().document).map((n) => n.id)).toEqual(["r1"]);
   });
 
+  it("op sends any operation bound to the open document, refreshes it and rejects with the error", async () => {
+    const server = await serve();
+    const { store, notices, path } = await setup(server);
+    await expect(store.op({ op: "summary" })).rejects.toMatchObject({ code: "NOT_OPEN" });
+    await store.create(createArgs(path));
+    const node = { ...createRect({ transform: at(10) }, "cmyk"), id: "r2" };
+    const r = await store.op<{ ids?: string[] }>({ op: "createNode", node });
+    expect(r.ids).toEqual(["r2"]);
+    expect(children(store.getSnapshot().document).map((n) => n.id)).toEqual(["r2"]);
+    expect(store.getSnapshot()).toMatchObject({ version: 1, dirty: true });
+    await expect(store.op({ op: "getNode", id: "nope" })).rejects.toMatchObject({ code: "NODE_NOT_FOUND" });
+    expect(notices.filter((n) => n.kind === "error")).toEqual([]);
+  });
+
   it("an MCP edit on the same path updates the store by itself and emits ai-edit", async () => {
     const server = await serve();
     const { store, notices, path } = await setup(server);

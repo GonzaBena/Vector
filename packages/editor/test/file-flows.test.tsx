@@ -29,6 +29,7 @@ function fakeApi(tree: Record<string, DirEntry[]>) {
       return { dir: at, parent, entries };
     }),
     health: vi.fn(async () => ({ version: "0.4.2" })),
+    pdfInfo: vi.fn(async () => ({ pageCount: 0, pages: [] })),
   };
 }
 
@@ -320,7 +321,7 @@ describe("menu bar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
     const menu = screen.getByRole("menu", { name: "Archivo" });
     const seq = Array.from(menu.children).map((c) => (c.getAttribute("role") === "separator" ? "|" : c.textContent!.split(/Ctrl|▸/)[0]));
-    expect(seq).toEqual(["Nuevo…", "Abrir…", "Abrir reciente", "|", "Guardar", "Guardar como…", "|", "Importar…3b", "Exportar…3b", "|", "Cerrar documento"]);
+    expect(seq).toEqual(["Nuevo…", "Abrir…", "Abrir reciente", "|", "Guardar", "Guardar como…", "|", "Importar…", "Exportar…", "|", "Cerrar documento"]);
   });
 
   it("shows the document's name, unsaved mark and folder with ~; the tab title follows", async () => {

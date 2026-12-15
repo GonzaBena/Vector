@@ -1,10 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { baseName, dirName, stem, type FileFlows } from "../../actions/file";
 import type { ActionRegistry } from "../../actions/registry";
+import type { Selection } from "../../edit/selection";
+import type { ViewState } from "../../view/view-state";
 import { ColorModeDialog } from "./ColorModeDialog";
 import { FileChangedDialog } from "./FileChangedDialog";
+import { ExportDialog } from "./ExportDialog";
 import { FileExistsDialog } from "./FileExistsDialog";
 import { AboutDialog, ShortcutsDialog } from "./HelpDialogs";
+import { ImportDialog } from "./ImportDialog";
 import { NewDialog } from "./NewDialog";
 import { OpenDialog } from "./OpenDialog";
 import { RecoveryDialog } from "./RecoveryDialog";
@@ -12,7 +16,9 @@ import { SaveAsDialog } from "./SaveAsDialog";
 import { UnsavedCloseDialog } from "./UnsavedCloseDialog";
 
 /** The dialog `flows` has up, if any (one at a time). */
-export function FileDialogs({ flows, registry }: { flows: FileFlows; registry: ActionRegistry }) {
+type Props = { flows: FileFlows; registry: ActionRegistry; view: ViewState; selection: Selection };
+
+export function FileDialogs({ flows, registry, view, selection }: Props) {
   const { dialog: d } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   if (d === null) return null;
   switch (d.kind) {
@@ -20,6 +26,10 @@ export function FileDialogs({ flows, registry }: { flows: FileFlows; registry: A
       return <OpenDialog flows={flows} />;
     case "new":
       return <NewDialog flows={flows} />;
+    case "import":
+      return <ImportDialog flows={flows} view={view} selection={selection} />;
+    case "export":
+      return <ExportDialog flows={flows} />;
     case "saveAs": {
       const path = flows.store.getSnapshot().path;
       const dir = d.dir ?? (path === null ? undefined : dirName(path));

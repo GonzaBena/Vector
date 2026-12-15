@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { registerEditActions } from "./actions/edit";
 import { baseName, FileFlows, registerFileActions } from "./actions/file";
+import { registerImportExportActions } from "./actions/import-export";
 import { registerHelpActions } from "./actions/help";
 import { registerObjectActions } from "./actions/object";
 import { placeholderRegistry } from "./actions/placeholders";
@@ -36,6 +37,7 @@ type Props = { registry?: ActionRegistry; store: DocStore; api?: FileApi };
 export function defaultRegistry(flows: FileFlows): ActionRegistry {
   const r = placeholderRegistry();
   registerFileActions(r, flows);
+  registerImportExportActions(r, flows);
   registerViewActions(r);
   registerEditActions(r);
   registerObjectActions(r);
@@ -145,7 +147,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
         )}
       </div>
       <StatusBar port={location.port} />
-      <FileDialogs flows={flows} registry={actions} />
+      <FileDialogs flows={flows} registry={actions} view={view} selection={selection} />
     </div>
   );
 }

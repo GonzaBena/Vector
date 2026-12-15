@@ -79,9 +79,12 @@ describe("App shell", () => {
     const menu = screen.getByRole("menu", { name: "Archivo" });
     const items = within(menu).getAllByRole("menuitem");
     expect(items[0]!.textContent).toBe("Nuevo…Ctrl+N");
-    const importar = within(menu).getByRole("menuitem", { name: /Importar/ }) as HTMLButtonElement;
-    expect(importar.disabled).toBe(true);
-    expect(importar.textContent).toContain("3b");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Editar" }));
+    const cortar = within(screen.getByRole("menu", { name: "Editar" })).getByRole("menuitem", { name: /Cortar/ }) as HTMLButtonElement;
+    expect(cortar.disabled).toBe(true);
+    expect(cortar.textContent).toContain("3b");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
   });

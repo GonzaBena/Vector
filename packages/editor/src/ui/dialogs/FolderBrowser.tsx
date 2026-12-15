@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { joinPath, type FileFlows } from "../../actions/file";
-import { ApiError, type DirEntry, type DirListing } from "../../net/api";
+import { ApiError, type DirEntry, type DirListing, type FileKind } from "../../net/api";
 import { formatBytes } from "../Toasts";
 
 /** `hoy 12:41`, `ayer 18:03`, `10 dic` (`10 dic 2025` another year). */
@@ -16,6 +16,8 @@ export function formatWhen(ms: number, now = new Date()): string {
 }
 
 export type Folder = {
+  /** The kinds of file listed besides folders. */
+  kinds: readonly FileKind[];
   listing: DirListing | null;
   error: string | null;
   go(dir?: string): void;
@@ -26,18 +28,27 @@ export type Folder = {
  * folder listed, else the home folder (also when the starting folder can't be read). Every folder
  * listed becomes the last one (`vector.lastDir`).
  */
-export function useFolder(flows: FileFlows, start?: string): Folder {
+export function useFolder(
+  flows: FileFlows,
+  start?: string,
+  opts: { kinds?: readonly FileKind[]; remember?: (dir: string) => void } = {},
+): Folder {
+  const kinds = opts.kinds ?? DEFAULT_KINDS;
+  // The latest kinds and `remember` (kinds may change while the dialog is up: Exportar's format).
+  const latest = useRef({ kinds, remember: opts.remember });
+  latest.current = { kinds, remember: opts.remember };
   const [listing, setListing] = useState<DirListing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
   const go = useCallback(
     (dir?: string, fallback = false) => {
-      flows.api.listDir(dir).then(
+      const { kinds: want, remember } = latest.current;
+      (want === DEFAULT_KINDS ? flows.api.listDir(dir) : flows.api.listDir(dir, want)).then(
         (l) => {
           if (!live.current) return;
           setListing(l);
           setError(null);
-          flows.rememberDir(l.dir);
+          (remember ?? ((d: string) => flows.rememberDir(d)))(l.dir);
         },
         (e: unknown) => {
           if (!live.current) return;
@@ -57,8 +68,22 @@ export function useFolder(flows: FileFlows, start?: string): Folder {
     };
     // Only the first folder: later ones come from `go`.
   }, []);
-  return { listing, error, go: (dir?: string) => go(dir) };
+  // Other kinds list the same folder again.
+  const kindsKey = kinds.join(",");
+  const shown = useRef(kindsKey);
+  const here = useRef<string | undefined>(undefined);
+  here.current = listing?.dir;
+  useEffect(() => {
+    if (shown.current === kindsKey) return;
+    shown.current = kindsKey;
+    go(here.current);
+  }, [kindsKey, go]);
+  return { kinds, listing, error, go: (dir?: string) => go(dir) };
 }
+
+const DEFAULT_KINDS: readonly FileKind[] = ["vct"];
+
+const KIND_WORDS: Record<FileKind, string> = { vct: ".vct", image: "imágenes", pdf: "PDF", svg: ".svg" };
 
 type Props = {
   folder: Folder;
@@ -133,7 +158,9 @@ export function FolderBrowser({ folder, selected, onSelect, onActivate, label = 
         </div>
       )}
       <ul className="files" role="listbox" aria-label="Archivos" tabIndex={0} onKeyDown={onListKey}>
-        {listing?.entries.length === 0 && <li className="files-empty">No hay carpetas ni archivos .vct</li>}
+        {listing?.entries.length === 0 && (
+          <li className="files-empty">{`No hay carpetas ni archivos ${folder.kinds.map((k) => KIND_WORDS[k]).join(" ni ")}`}</li>
+        )}
         {listing?.entries.map((e) => (
           <li
             key={e.name}

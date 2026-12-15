@@ -1,0 +1,249 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createDocument, createGroup, createLayer } from "@vector/core";
+import { FileFlows } from "../src/actions/file";
+import { formatSize, pngPixels, importLayer, viewCenter } from "../src/actions/import-export";
+import { App } from "../src/App";
+import { Selection } from "../src/edit/selection";
+import { ApiError, type DirEntry, type DirListing, type FileApi, type FileKind } from "../src/net/api";
+import { HubError } from "../src/net/hub-client";
+import { FileDialogs } from "../src/ui/dialogs/FileDialogs";
+import { ActionRegistry } from "../src/actions/registry";
+import { ViewState } from "../src/view/view-state";
+import { fakeStore } from "./fake-hub";
+
+const HOME = "/home/u";
+const file = (name: string, kind: FileKind): DirEntry => ({ name, kind, mtimeMs: 0, size: 2000 });
+
+function fakeApi(tree: Record<string, DirEntry[]>, pages: { width: number; height: number }[] = []) {
+  return {
+    listDir: vi.fn(async (d?: string, _kinds?: readonly FileKind[]): Promise<DirListing> => {
+      const at = d ?? HOME;
+      const entries = tree[at];
+      if (entries === undefined) throw new ApiError("FILE_NOT_FOUND", at);
+      return { dir: at, parent: "/", entries };
+    }),
+    health: vi.fn(async () => ({ version: "0.4.2" })),
+    pdfInfo: vi.fn(async () => ({ pageCount: pages.length, pages })),
+  } satisfies FileApi;
+}
+
+async function setup(opts: { tree?: Record<string, DirEntry[]>; pages?: { width: number; height: number }[]; width?: number; height?: number } = {}) {
+  const { store, hub } = fakeStore();
+  hub.document = createDocument({ name: "Caja", width: opts.width ?? 297, height: opts.height ?? 210 });
+  await store.open(hub.path);
+  const api = fakeApi(opts.tree ?? { [HOME]: [] }, opts.pages);
+  const flows = new FileFlows(store, api);
+  const requests = () => hub.requests.filter((r) => r.op !== "state" && r.op !== "open");
+  return { store, hub, api, flows, requests };
+}
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("helpers", () => {
+  it("shows the PNG size and the notice size as the design does", () => {
+    expect(pngPixels(297, 210, 300)).toEqual({ width: 3508, height: 2480 });
+    expect(formatSize(1_200_000)).toBe("1,2 MB");
+    expect(formatSize(350_000)).toBe("350 KB");
+  });
+
+  it("imports into the layer that holds the scope group", () => {
+    const g = createGroup([]);
+    const layer = createLayer("Capa 2");
+    layer.children.push(g);
+    const doc = { ...createDocument(), layers: [createLayer("Capa 1"), layer] };
+    expect(importLayer(doc, g.id)).toBe(layer.id);
+    expect(importLayer(doc, null)).toBeUndefined();
+  });
+
+  it("the view center is the middle of the canvas in page mm", () => {
+    const view = new ViewState();
+    Object.assign(view.viewport, { width: 800, height: 600, zoom: 1, panX: 100, panY: 50 });
+    const k = view.viewport.pxPerMm();
+    expect(viewCenter(view.viewport)).toEqual({ x: (400 - 100) / k, y: (300 - 50) / k });
+  });
+});
+
+describe("importar", () => {
+  const tree = { [HOME]: [file("foto.png", "image"), file("plano.pdf", "pdf")] };
+
+  function renderImport(s: Awaited<ReturnType<typeof setup>>) {
+    const view = new ViewState();
+    Object.assign(view.viewport, { width: 800, height: 600, panX: 100, panY: 50 });
+    const selection = new Selection();
+    s.flows.show({ kind: "import" });
+    render(<FileDialogs flows={s.flows} registry={new ActionRegistry()} view={view} selection={selection} />);
+    return { view, selection };
+  }
+
+  it("an image goes in with importImage centered on the view, and gets selected", async () => {
+    const s = await setup({ tree });
+    const { view, selection } = renderImport(s);
+    vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) => {
+      if (op.op === "importImage") return { ids: ["n1"], summary: {} } as never;
+      return { summary: {}, recoveredAvailable: false } as never;
+    });
+    const d = await screen.findByRole("dialog", { name: "Importar" });
+    fireEvent.click(await within(d).findByText("foto.png"));
+    fireEvent.click(within(d).getByRole("button", { name: "Importar" }));
+    await waitFor(() => expect(selection.ids).toEqual(["n1"]));
+    const req = (s.hub.request as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as Record<string, unknown>).find((r) => r.op === "importImage")!;
+    expect(req).toMatchObject({ path: s.hub.path, imagePath: `${HOME}/foto.png`, center: viewCenter(view.viewport) });
+    expect(req).not.toHaveProperty("width");
+    expect(req).not.toHaveProperty("parentId");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(localStorage.getItem("vector.importDir")).toBe(HOME);
+  });
+
+  it("a PDF of 3 pages lists them; picking the 2nd sends importPdf with page 2", async () => {
+    const pages = [
+      { width: 210, height: 297 },
+      { width: 297, height: 210 },
+      { width: 100, height: 100 },
+    ];
+    const s = await setup({ tree, pages });
+    renderImport(s);
+    const spy = vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) => {
+      if (op.op === "importPdf") return { ids: ["r1"], summary: {} } as never;
+      return { summary: {}, recoveredAvailable: false } as never;
+    });
+    const d = await screen.findByRole("dialog", { name: "Importar" });
+    fireEvent.click(await within(d).findByText("plano.pdf"));
+    fireEvent.click(within(d).getByRole("button", { name: "Importar" }));
+    const second = await within(d).findByRole("option", { name: /Página 2/ });
+    expect(within(d).getAllByRole("option", { name: /Página/ })).toHaveLength(3);
+    expect(second.textContent).toContain("297 × 210 mm");
+    fireEvent.click(second);
+    fireEvent.click(within(d).getByRole("button", { name: "Importar" }));
+    await waitFor(() => expect(spy.mock.calls.some((c) => (c[0] as Record<string, unknown>).op === "importPdf")).toBe(true));
+    const req = spy.mock.calls.map((c) => c[0] as Record<string, unknown>).find((r) => r.op === "importPdf")!;
+    expect(req).toMatchObject({ pdfPath: `${HOME}/plano.pdf`, page: 2 });
+  });
+
+  it("an import error stays in the dialog", async () => {
+    const s = await setup({ tree });
+    renderImport(s);
+    vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) => {
+      if (op.op === "importImage") throw new HubError("INVALID_IMAGE", "bad");
+      return { summary: {}, recoveredAvailable: false } as never;
+    });
+    const d = await screen.findByRole("dialog", { name: "Importar" });
+    fireEvent.click(await within(d).findByText("foto.png"));
+    fireEvent.click(within(d).getByRole("button", { name: "Importar" }));
+    expect((await within(d).findByRole("alert")).textContent).toMatch(/imagen/i);
+    expect(screen.getByRole("dialog", { name: "Importar" })).toBeTruthy();
+  });
+});
+
+describe("exportar", () => {
+  const tree = { [HOME]: [file("caja.pdf", "pdf")], "/tmp": [file("caja.pdf", "pdf")] };
+
+  async function renderExport(opts: Parameters<typeof setup>[0] = {}) {
+    const s = await setup({ tree: { "/tmp": [file("caja.pdf", "pdf")], [HOME]: [] }, ...opts });
+    s.flows.show({ kind: "export" });
+    render(<FileDialogs flows={s.flows} registry={new ActionRegistry()} view={new ViewState()} selection={new Selection()} />);
+    const d = await screen.findByRole("dialog", { name: "Exportar" });
+    await waitFor(() => expect(s.api.listDir).toHaveBeenCalled());
+    return { ...s, d };
+  }
+  void tree;
+
+  const exportCalls = (hub: { request: unknown }) =>
+    (hub.request as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => c[0] as Record<string, unknown>).filter((r) => r.op === "export");
+
+  it("PNG at 300 dpi shows the pixel size and exports with format, dpi and outPath", async () => {
+    const s = await renderExport();
+    const spy = vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) =>
+      (op.op === "export" ? { outPath: "/tmp/caja.png", bytes: 1_200_000, dpi: 300 } : { summary: {} }) as never,
+    );
+    fireEvent.click(within(s.d).getByRole("radio", { name: "PNG" }));
+    fireEvent.click(within(s.d).getByRole("radio", { name: "300 dpi" }));
+    expect(within(s.d).getByText("3508 × 2480 px")).toBeTruthy();
+    expect((within(s.d).getByLabelText("Nombre") as HTMLInputElement).value).toBe("caja.png");
+    const notices: unknown[] = [];
+    s.store.onNotice((n) => notices.push(n));
+    fireEvent.click(within(s.d).getByRole("button", { name: "Exportar" }));
+    await waitFor(() => expect(exportCalls({ request: spy })).toHaveLength(1));
+    const req = exportCalls({ request: spy })[0]!;
+    expect(req).toMatchObject({ format: "png", dpi: 300, includeReferences: false });
+    expect(String(req.outPath)).toMatch(/\.png$/);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(notices).toContainEqual({ kind: "exported", path: "/tmp/caja.png", bytes: 1_200_000 });
+  });
+
+  it("an existing name asks first; Cancelar sends nothing", async () => {
+    const s = await renderExport();
+    const spy = vi.spyOn(s.hub, "request");
+    await waitFor(() => expect(within(s.d).getByLabelText("Carpeta")).toBeTruthy());
+    // default folder = the document's: /tmp, which holds caja.pdf
+    await waitFor(() => expect((within(s.d).getByLabelText("Carpeta") as HTMLInputElement).value).toBe("/tmp"));
+    fireEvent.click(within(s.d).getByRole("button", { name: "Exportar" }));
+    const confirm = await screen.findByRole("dialog", { name: "Ya existe «caja.pdf». ¿Reemplazarlo?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancelar" }));
+    expect(exportCalls({ request: spy })).toHaveLength(0);
+    expect(screen.getByRole("dialog", { name: "Exportar" })).toBeTruthy();
+  });
+
+  it("Reemplazar exports", async () => {
+    const s = await renderExport();
+    const spy = vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) =>
+      (op.op === "export" ? { outPath: "/tmp/caja.pdf", bytes: 350_000 } : { summary: {} }) as never,
+    );
+    await waitFor(() => expect((within(s.d).getByLabelText("Carpeta") as HTMLInputElement).value).toBe("/tmp"));
+    fireEvent.click(within(s.d).getByRole("button", { name: "Exportar" }));
+    const confirm = await screen.findByRole("dialog", { name: "Ya existe «caja.pdf». ¿Reemplazarlo?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Reemplazar" }));
+    await waitFor(() => expect(exportCalls({ request: spy })).toHaveLength(1));
+    expect(exportCalls({ request: spy })[0]).toMatchObject({ format: "pdf", outPath: "/tmp/caja.pdf" });
+    expect(exportCalls({ request: spy })[0]).not.toHaveProperty("dpi");
+  });
+
+  it("EXPORT_FAILED keeps the dialog open with the message", async () => {
+    const s = await renderExport();
+    vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) => {
+      if (op.op === "export") throw new HubError("EXPORT_FAILED", "dpi máximo 1200");
+      return { summary: {} } as never;
+    });
+    fireEvent.click(within(s.d).getByRole("radio", { name: "PNG" }));
+    fireEvent.click(within(s.d).getByRole("button", { name: "Exportar" }));
+    const alert = await within(s.d).findByRole("alert");
+    expect(alert.textContent).toContain("dpi máximo 1200");
+    expect(screen.getByRole("dialog", { name: "Exportar" })).toBeTruthy();
+  });
+
+  it("a dpi outside 36–2400 disables Exportar", async () => {
+    const s = await renderExport();
+    fireEvent.click(within(s.d).getByRole("radio", { name: "PNG" }));
+    fireEvent.change(within(s.d).getByLabelText("Otra resolución (dpi)"), { target: { value: "3000" } });
+    expect((within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(s.d).getByLabelText("Otra resolución (dpi)"), { target: { value: "2400" } });
+    const px = pngPixels(297, 210, 2400);
+    expect(within(s.d).getByText(`${px.width} × ${px.height} px`)).toBeTruthy();
+  });
+});
+
+describe("acciones", () => {
+  const key = (init: KeyboardEventInit) => fireEvent.keyDown(document.activeElement ?? document.body, init);
+
+  it("Ctrl+I and Ctrl+E open the dialogs with a document; nothing without one", async () => {
+    const { store, hub } = fakeStore();
+    const api = fakeApi({ [HOME]: [] });
+    render(<App store={store} api={api} />);
+    key({ key: "i", code: "KeyI", ctrlKey: true });
+    key({ key: "e", code: "KeyE", ctrlKey: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => {
+      await store.open(hub.path);
+    });
+    key({ key: "i", code: "KeyI", ctrlKey: true });
+    expect(await screen.findByRole("dialog", { name: "Importar" })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    key({ key: "e", code: "KeyE", ctrlKey: true });
+    expect(await screen.findByRole("dialog", { name: "Exportar" })).toBeTruthy();
+  });
+});

@@ -13,8 +13,8 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["file.recent", "Abrir reciente"],
     ["file.save", "Guardar", "Ctrl+S"],
     ["file.saveAs", "Guardar como…", "Ctrl+Shift+S"],
-    ["file.import", "Importar…", "Ctrl+I", { plan3b: true }],
-    ["file.export", "Exportar…", "Ctrl+E", { plan3b: true }],
+    ["file.import", "Importar…", "Ctrl+I"],
+    ["file.export", "Exportar…", "Ctrl+E"],
     ["file.close", "Cerrar documento", "Ctrl+W"],
   ],
   editar: [

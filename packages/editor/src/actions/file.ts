@@ -13,6 +13,8 @@ import type { Action, ActionRegistry, EditorState } from "./registry";
 export type DialogState =
   | { kind: "open" }
   | { kind: "new" }
+  | { kind: "import" }
+  | { kind: "export" }
   | { kind: "saveAs"; dir?: string; name?: string }
   | { kind: "fileChanged"; path: string }
   | { kind: "fileExists"; target: string }
@@ -168,7 +170,7 @@ export class FileFlows {
   private documentChanged(): void {
     const d = this.snap.dialog;
     if (d === null) return;
-    if (d.kind === "fileChanged" || d.kind === "saveAs" || d.kind === "colorMode") this.dismiss();
+    if (d.kind === "fileChanged" || d.kind === "saveAs" || d.kind === "colorMode" || d.kind === "import" || d.kind === "export") this.dismiss();
     else if (d.kind === "unsaved") {
       this.dismiss();
       if (d.mode === "switch") void d.then();
@@ -190,6 +192,15 @@ export class FileFlows {
 
   rememberDir(dir: string): void {
     writeItem(this.storage, LAST_DIR_KEY, dir);
+  }
+
+  /** A value the dialogs remember between sessions (null when none, or storage is off). */
+  getItem(key: string): string | null {
+    return readItem(this.storage, key);
+  }
+
+  setItem(key: string, value: string): void {
+    writeItem(this.storage, key, value);
   }
 
   // ---------- recent ----------

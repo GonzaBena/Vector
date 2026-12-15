@@ -57,4 +57,4 @@ export function fakeStore(): { hub: FakeHub; store: DocStore } {
 }
 
 /** An `/api` that never answers: App's folder and version requests stay pending (no network, no late renders). */
-export const idleApi: FileApi = { listDir: () => new Promise(() => {}), health: () => new Promise(() => {}) };
+export const idleApi: FileApi = { listDir: () => new Promise(() => {}), health: () => new Promise(() => {}), pdfInfo: () => new Promise(() => {}) };

@@ -30,6 +30,7 @@ export type DocSnapshot = {
 export type Notice =
   | { kind: "ai-edit"; label: string; op: string }
   | { kind: "saved"; path: string; bytes: number }
+  | { kind: "exported"; path: string; bytes: number }
   /** `message`: the editor's own wording (shown instead of the code). */
   | { kind: "error"; code: string; detail?: string; message?: string }
   | { kind: "autosave-failed"; detail: string }
@@ -198,6 +199,19 @@ export class DocStore {
     } finally {
       this.execs--;
     }
+  }
+
+  /**
+   * Sends any operation on the open document (`path` is filled in) and resolves with its result.
+   * The document is refreshed afterwards, as `exec` does; a failure is thrown (code and detail of
+   * the server's error) for the caller to show.
+   */
+  async op<T>(operation: Record<string, unknown> & { op: string }): Promise<T> {
+    const path = this.requirePath();
+    const r = await this.hub.request<T & Warned>({ ...operation, path });
+    if (r !== null && typeof r === "object" && r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
+    if (this.snap.path === path) await this.refreshQuietly();
+    return r;
   }
 
   /** Shows `commands` applied on top of the document without sending them (a drag in progress). */

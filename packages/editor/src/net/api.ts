@@ -1,8 +1,11 @@
 /** The server's HTTP API (`/api/…`, same origin). The editor never touches the disk itself. */
 
+/** The kinds of file a folder listing can include (folders always are). */
+export type FileKind = "vct" | "image" | "pdf" | "svg";
+
 export type DirEntry = {
   name: string;
-  kind: "dir" | "vct";
+  kind: "dir" | FileKind;
   mtimeMs: number;
   size: number;
   openedBy?: "mcp" | "editor";
@@ -45,9 +48,16 @@ async function get(path: string, params: Record<string, string | number | undefi
   throw new ApiError(`HTTP_${res.status}`);
 }
 
-/** Folders and `.vct` files of `dir` (absolute); without it, the home folder. */
-export async function listDir(dir?: string): Promise<DirListing> {
-  return (await (await get("/api/fs/list", { dir })).json()) as DirListing;
+/** Folders and the files of `kinds` (default `.vct`) of `dir` (absolute); without it, the home folder. */
+export async function listDir(dir?: string, kinds?: readonly FileKind[]): Promise<DirListing> {
+  return (await (await get("/api/fs/list", { dir, kinds: kinds?.join(",") })).json()) as DirListing;
+}
+
+/** The pages of a PDF file: their sizes in mm. */
+export type PdfInfo = { pageCount: number; pages: { width: number; height: number }[] };
+
+export async function pdfInfo(path: string): Promise<PdfInfo> {
+  return (await (await get("/api/pdf/info", { path })).json()) as PdfInfo;
 }
 
 /** The bytes of asset `id` of the open document `path`. */
@@ -80,5 +90,5 @@ export async function health(): Promise<{ version: string }> {
 }
 
 /** What the file dialogs ask the server (tests pass a fake). */
-export type FileApi = { listDir: typeof listDir; health: typeof health };
-export const serverApi: FileApi = { listDir, health };
+export type FileApi = { listDir: typeof listDir; health: typeof health; pdfInfo: typeof pdfInfo };
+export const serverApi: FileApi = { listDir, health, pdfInfo };
