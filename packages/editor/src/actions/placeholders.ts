@@ -34,8 +34,8 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["view.fit", "Ajustar página", "Ctrl+0"],
     ["view.actual", "Tamaño real", "Ctrl+1"],
     ["view.rulers", "Reglas", "Ctrl+R", { checked: true }],
-    ["view.grid", "Cuadrícula", "Ctrl+'", { plan3b: true }],
-    ["view.snap", "Ajustar a objetos", undefined, { plan3b: true }],
+    ["view.grid", "Cuadrícula", "Ctrl+'"],
+    ["view.snap", "Ajustar a objetos", "Ctrl+Shift+'"],
     ["view.panel", "Panel lateral", "F7", { checked: true }],
   ],
   objeto: [

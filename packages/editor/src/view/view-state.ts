@@ -8,6 +8,10 @@ export type ViewSnapshot = {
   rulers: boolean;
   panel: boolean;
   tool: ToolId;
+  /** Snap to the page and to objects while dragging. */
+  snap: boolean;
+  /** Snap to the 5 mm grid (and draw it). */
+  grid: boolean;
 };
 
 /**
@@ -41,7 +45,7 @@ export class CursorStore {
 export class ViewState {
   readonly viewport = new Viewport();
   readonly cursor = new CursorStore();
-  private snap: ViewSnapshot = { zoom: 1, rulers: true, panel: true, tool: "select" };
+  private snap: ViewSnapshot = { zoom: 1, rulers: true, panel: true, tool: "select", snap: true, grid: false };
   private readonly listeners = new Set<() => void>();
 
   constructor() {
@@ -67,6 +71,14 @@ export class ViewState {
 
   togglePanel(): void {
     this.update({ panel: !this.snap.panel });
+  }
+
+  toggleSnap(): void {
+    this.update({ snap: !this.snap.snap });
+  }
+
+  toggleGrid(): void {
+    this.update({ grid: !this.snap.grid });
   }
 
   private update(patch: Partial<ViewSnapshot>): void {

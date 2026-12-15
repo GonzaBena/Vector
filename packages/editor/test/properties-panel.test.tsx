@@ -6,6 +6,7 @@ import type { DocStore } from "../src/doc/doc-store";
 import { DocStoreContext } from "../src/doc/store-context";
 import { Selection } from "../src/edit/selection";
 import { measureFrame } from "../src/tools/types";
+import { ViewContext, ViewState } from "../src/view/view-state";
 import { ContextBar } from "../src/ui/ContextBar";
 import { PropertiesPanel } from "../src/ui/PropertiesPanel";
 import { FakeDocStore } from "./fake-doc-store";
@@ -30,14 +31,29 @@ function setup(doc: VectorDocument, ids: string[]) {
   const selection = new Selection();
   selection.set(ids);
   const measure = { current: measureFrame };
+  const view = new ViewState();
   render(
-    <DocStoreContext.Provider value={store as unknown as DocStore}>
-      <ContextBar selection={selection} measure={measure} />
-      <PropertiesPanel selection={selection} />
-    </DocStoreContext.Provider>,
+    <ViewContext.Provider value={view}>
+      <DocStoreContext.Provider value={store as unknown as DocStore}>
+        <ContextBar selection={selection} measure={measure} />
+        <PropertiesPanel selection={selection} />
+      </DocStoreContext.Provider>
+    </ViewContext.Provider>,
   );
-  return { store, selection };
+  return { store, selection, view };
 }
+
+describe("snap toggle in the context bar", () => {
+  it("is a button that flips snap and dims when it is off", () => {
+    const { view } = setup(docWith([]), []);
+    const b = screen.getByRole("button", { name: "Ajustar a: objetos · página" });
+    expect(b.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(b);
+    expect(view.getSnapshot().snap).toBe(false);
+    expect(b.getAttribute("aria-pressed")).toBe("false");
+    expect(b.className).toContain("off");
+  });
+});
 
 /** Lets the edit queue run (execEdit resolves after a few microtasks). */
 const settle = () => act(() => new Promise<void>((r) => setTimeout(r, 0)));

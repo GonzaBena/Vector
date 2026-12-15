@@ -18,6 +18,7 @@ import { registerViewActions } from "../src/actions/view";
 import { ActionRegistry, type ActionContext } from "../src/actions/registry";
 import type { DocStore } from "../src/doc/doc-store";
 import { Selection } from "../src/edit/selection";
+import { Snapper } from "../src/edit/snapper";
 import { shapeTool } from "../src/tools/shape";
 import type { Overlay, ToolContext, ToolPointer } from "../src/tools/types";
 import { ViewState } from "../src/view/view-state";
@@ -32,12 +33,14 @@ function setup(doc: VectorDocument = createDocument()) {
   viewport.setSize(1000, 800);
   const selection = new Selection();
   const overlays: (Overlay | null)[] = [];
+  const measureText = (n: { width: number; height: number }) => ({ x: 0, y: 0, width: n.width, height: n.height });
   const ctx: ToolContext = {
     store,
     viewport,
     selection,
     setOverlay: (o) => overlays.push(o),
-    measureText: (n) => ({ x: 0, y: 0, width: n.width, height: n.height }),
+    measureText,
+    snapper: (exclude) => new Snapper(store.getSnapshot().document!, exclude, viewport, view.getSnapshot(), measureText),
   };
   const at = (page: Point, mods: Partial<ToolPointer> = {}): ToolPointer => ({
     page,
@@ -48,7 +51,7 @@ function setup(doc: VectorDocument = createDocument()) {
     button: 0,
     ...mods,
   });
-  return { fake, ctx, selection, at, view, store };
+  return { fake, ctx, selection, at, view, store, overlays };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -76,6 +79,32 @@ function onlyNode<T extends SceneNode>(s: Setup): T {
   expect(nodes).toHaveLength(1);
   return nodes[0]!.node as T;
 }
+
+describe("shape tool: snapping", () => {
+  it("a rect dragged to 2 px from the page's center reaches it exactly (width 148,5 on a 297 mm page)", async () => {
+    const s = setup(createDocument({ width: 297 }));
+    const mm2 = 2 / s.ctx.viewport.pxPerMm();
+    await drag(s, "rect", { x: 0.1, y: 10 }, { x: 148.5 - mm2, y: 40 });
+    const n = onlyNode<RectNode>(s);
+    expect(n.transform.x).toBe(0);
+    expect(n.width).toBe(148.5);
+  });
+
+  it("Ctrl disables it", async () => {
+    const s = setup(createDocument({ width: 297 }));
+    const mm2 = 2 / s.ctx.viewport.pxPerMm();
+    await drag(s, "rect", { x: 20, y: 10 }, { x: 148.5 - mm2, y: 40 }, { ctrl: true });
+    expect(onlyNode<RectNode>(s).width).toBeCloseTo(128.5 - mm2, 9);
+  });
+
+  it("the overlay shows the guides while dragging", () => {
+    const s = setup(createDocument({ width: 297 }));
+    const tool = shapeTool("rect");
+    tool.onPointerDown(s.at({ x: 20, y: 10 }), s.ctx);
+    tool.onPointerMove(s.at({ x: 148.5, y: 40 }), s.ctx);
+    expect(s.overlays.at(-1)?.guides).toContainEqual({ axis: "x", at: 148.5 });
+  });
+});
 
 describe("shape tool: rectangle", () => {
   it("dragging from (10,10) to (40,30) creates a 30×20 rect at (10,10), labelled Rectángulo", async () => {

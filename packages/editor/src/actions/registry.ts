@@ -88,6 +88,7 @@ function nameFromCode(code: string): string | undefined {
     NumpadAdd: "+",
     NumpadSubtract: "−",
     Backslash: "\\",
+    Quote: "'",
   };
   return map[code];
 }

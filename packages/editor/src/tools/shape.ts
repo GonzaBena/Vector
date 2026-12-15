@@ -10,6 +10,7 @@ import {
   type SceneNode,
   type VectorDocument,
 } from "@vector/core";
+import type { Snapper } from "../edit/snapper";
 import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { Tool, ToolContext, ToolPointer } from "./types";
@@ -119,8 +120,13 @@ export function shapeTool(kind: ShapeKind): Tool {
   let target: Target | null = null;
   let id: string | null = null;
   let dragging = false;
+  /** Where the press was before snapping (a click is judged by it). */
+  let pressed: Point | null = null;
+  let snapper: Snapper | null = null;
 
   const reset = () => {
+    pressed = null;
+    snapper = null;
     from = null;
     target = null;
     id = null;
@@ -132,6 +138,7 @@ export function shapeTool(kind: ShapeKind): Tool {
     const shown = dragging;
     reset();
     if (shown) ctx.store.setPreview(null);
+    ctx.setOverlay(null);
   };
 
   const commands = (t: Target, node: SceneNode): Command[] => {
@@ -153,15 +160,17 @@ export function shapeTool(kind: ShapeKind): Tool {
       reset();
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
-      from = e.page;
+      snapper = ctx.snapper([]);
+      pressed = e.page;
+      from = snapper.point(e.page, e).p;
       target = pickTarget(doc, ctx.selection);
       // Made once: the preview, the commit and the selection share it.
       id = newId();
     },
 
     onPointerMove(e, ctx) {
-      if (from === null || target === null || id === null) return;
-      if (!dragging && isClick(from, e)) return;
+      if (from === null || target === null || id === null || pressed === null || snapper === null) return;
+      if (!dragging && isClick(pressed, e)) return;
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
       if (!targetOk(doc, target)) {
@@ -171,26 +180,32 @@ export function shapeTool(kind: ShapeKind): Tool {
         return;
       }
       dragging = true;
-      ctx.store.setPreview(commands(target, shapeNode(kind, id, from, e, doc)));
+      const end = snapper.point(e.page, e);
+      ctx.store.setPreview(commands(target, shapeNode(kind, id, from, { ...e, page: end.p }, doc)));
+      ctx.setOverlay(end.guides.length > 0 ? { guides: end.guides } : null);
     },
 
     onPointerUp(e, ctx) {
-      if (from === null || target === null || id === null) return;
+      if (from === null || target === null || id === null || pressed === null || snapper === null) return;
       const start = from;
+      const raw = pressed;
+      const snap = snapper;
       const t = target;
       const nodeId = id;
       const wasDragging = dragging;
       reset();
-      if (isClick(start, e)) {
+      ctx.setOverlay(null);
+      if (isClick(raw, e)) {
         if (wasDragging) ctx.store.setPreview(null);
         return;
       }
+      const end: ToolPointer = { ...e, page: snap.point(e.page, e).p };
       // The commit may wait behind another edit; by its turn the layer may be gone, locked or
       // hidden: then nothing is sent.
       void execEdit(
         ctx.store,
         (now) => {
-          if (targetOk(now, t)) return commands(t, shapeNode(kind, nodeId, start, e, now));
+          if (targetOk(now, t)) return commands(t, shapeNode(kind, nodeId, start, end, now));
           ctx.store.setPreview(null);
           lostLayer(ctx);
           return [];

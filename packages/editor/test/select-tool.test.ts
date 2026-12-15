@@ -20,6 +20,7 @@ import { FakeDocStore } from "./fake-doc-store";
 import { Selection } from "../src/edit/selection";
 import { HubError, type HubClient } from "../src/net/hub-client";
 import { DocStore as RealDocStore } from "../src/doc/doc-store";
+import { Snapper } from "../src/edit/snapper";
 import { selectTool } from "../src/tools/select";
 import type { Overlay, ToolContext, ToolPointer } from "../src/tools/types";
 import { drawOverlay } from "../src/view/draw";
@@ -42,12 +43,14 @@ function setup() {
   viewport.setSize(1000, 800);
   const selection = new Selection();
   const overlays: (Overlay | null)[] = [];
+  const measureText = (n: { width: number; height: number }) => ({ x: 0, y: 0, width: n.width, height: n.height });
   const ctx: ToolContext = {
     store,
     viewport,
     selection,
     setOverlay: (o) => overlays.push(o),
-    measureText: (n) => ({ x: 0, y: 0, width: n.width, height: n.height }),
+    measureText,
+    snapper: (exclude) => new Snapper(store.getSnapshot().document!, exclude, viewport, view.getSnapshot(), measureText),
   };
   /** A pointer at page point `page` (mm). */
   const at = (page: Point, mods: Partial<ToolPointer> = {}): ToolPointer => ({
@@ -139,6 +142,49 @@ describe("select tool: move", () => {
     await tick();
     expect(fake.execs).toHaveLength(0);
     expect(fake.previews.at(-1)).toBeNull();
+  });
+});
+
+describe("select tool: snapping", () => {
+  const mm = (s: ReturnType<typeof setup>, px: number) => px / s.viewport.pxPerMm();
+
+  it("a move ending 2 px from another object's edge aligns the edges exactly and shows an x guide", async () => {
+    const s = setup();
+    s.selection.set([s.a.id]);
+    const tool = selectTool();
+    // a's left edge would end at 20 - 2 px, 2 px short of b's left edge.
+    const end = { x: 5 + 20 - mm(s, 2), y: 5 };
+    tool.onPointerDown(s.at({ x: 5, y: 5 }), s.ctx);
+    tool.onPointerMove(s.at(end), s.ctx);
+    expect(s.overlays.some((o) => o?.guides?.some((g) => g.axis === "x" && g.at === 20))).toBe(true);
+    tool.onPointerUp(s.at(end), s.ctx);
+    await tick();
+    expect(s.rect(s.a.id).transform.x).toBeCloseTo(20, 9);
+  });
+
+  it("Ctrl while dragging disables snapping", async () => {
+    const s = setup();
+    s.selection.set([s.a.id]);
+    const tool = selectTool();
+    const end = { x: 5 + 20 - mm(s, 2), y: 5 };
+    tool.onPointerDown(s.at({ x: 5, y: 5 }), s.ctx);
+    tool.onPointerMove(s.at(end, { ctrl: true }), s.ctx);
+    tool.onPointerUp(s.at(end, { ctrl: true }), s.ctx);
+    await tick();
+    expect(s.rect(s.a.id).transform.x).toBeCloseTo(20 - mm(s, 2), 9);
+  });
+
+  it("resizing snaps the dragged handle's point", async () => {
+    const s = setup();
+    s.selection.set([s.a.id]);
+    const tool = selectTool();
+    // se handle of a at (10,10); b's left edge is x = 20: drop 2 px short of it.
+    const end = { x: 20 - mm(s, 2), y: 10 };
+    tool.onPointerDown(s.at({ x: 10, y: 10 }), s.ctx);
+    tool.onPointerMove(s.at(end), s.ctx);
+    tool.onPointerUp(s.at(end), s.ctx);
+    await tick();
+    expect(s.rect(s.a.id).width).toBeCloseTo(20, 9);
   });
 });
 

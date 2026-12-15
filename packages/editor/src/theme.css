@@ -379,6 +379,18 @@ label:has(> input:disabled) {
   align-items: center;
   gap: 6px;
 }
+.contextbar .snap-toggle {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.contextbar .snap-toggle.off {
+  opacity: 0.45;
+}
 .contextbar .what {
   color: var(--text);
   font-weight: 500;

@@ -5,6 +5,7 @@ import { AssetCache } from "../doc/assets";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import type { Selection } from "../edit/selection";
+import { Snapper } from "../edit/snapper";
 import { handTool } from "../tools/hand";
 import { selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
@@ -20,7 +21,7 @@ import {
 } from "../tools/types";
 import { zoomTool } from "../tools/zoom";
 import { modalOpen } from "./dialogs/Dialog";
-import { drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
+import { drawGrid, drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
 import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
 
 /**
@@ -56,7 +57,7 @@ function wheelPx(e: WheelEvent, page: number): [number, number] {
 function Surface({ path, selection, measure }: { path: string; selection: Selection; measure: Props["measure"] }) {
   const store = useDocStore();
   const view = useView();
-  const { rulers, tool } = useViewSnapshot();
+  const { rulers, tool, grid } = useViewSnapshot();
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<HTMLCanvasElement>(null);
   const topRef = useRef<HTMLCanvasElement>(null);
@@ -81,7 +82,7 @@ function Surface({ path, selection, measure }: { path: string; selection: Select
 
   useEffect(() => {
     invalidateRef.current(true);
-  }, [rulers, tool]);
+  }, [rulers, tool, grid]);
 
   return (
     <>
@@ -150,6 +151,7 @@ function mountSurface(m: Mount): () => void {
       const g = scene.getContext("2d");
       if (g) {
         const err = drawScene(g, doc, vp, cache, dpr);
+        if (view.getSnapshot().grid) drawGrid(g, vp, doc.page);
         const ids = m.selection.ids;
         const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
         drawOverlay(g, frame ? { ...overlay, selection: frame } : (overlay ?? {}), vp, dpr);
@@ -252,6 +254,11 @@ function mountSurface(m: Mount): () => void {
       invalidate(true);
     },
     measureText,
+    snapper: (exclude) => {
+      const doc = store.getSnapshot().document;
+      if (doc === null) throw new Error("snapper without a document");
+      return new Snapper(doc, exclude, vp, view.getSnapshot(), measureText);
+    },
   };
 
   const activeTool = (): Tool | null => {

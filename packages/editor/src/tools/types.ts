@@ -1,6 +1,7 @@
-import type { Box, Point, TextNode } from "@vector/core";
+import type { Box, Guide, Point, TextNode } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
 import type { Selection } from "../edit/selection";
+import type { Snapper } from "../edit/snapper";
 import type { Viewport } from "../view/viewport";
 
 /** The toolbar's tools (A, P and T are 3b). */
@@ -10,9 +11,9 @@ export type CanvasToolId = "select" | "rect" | "ellipse" | "line" | "hand" | "zo
 
 /**
  * What a tool draws over the document: a selection box (page mm) and the measures label shown
- * under the selection while dragging. The canvas adds the selection's frame and handles itself.
+ * under the selection while dragging, and the snap guides (page mm). The canvas adds the selection's frame and handles itself.
  */
-export type Overlay = { marquee?: Box; label?: string };
+export type Overlay = { marquee?: Box; label?: string; guides?: Guide[] };
 
 export type ToolPointer = {
   /** Page position, mm. */
@@ -38,6 +39,8 @@ export type ToolContext = {
   setOverlay(o: Overlay | null): void;
   /** The laid-out box of a text node in its local space (its frame when the font is missing). */
   measureText: MeasureText;
+  /** Snapping for a gesture: the targets are those of the document now, without `exclude`. */
+  snapper(exclude: string[]): Snapper;
 };
 
 /** Where the pointer is over the canvas (CSS px; null: not over it) and whether Alt is held. */

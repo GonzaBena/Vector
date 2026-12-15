@@ -16,6 +16,7 @@ import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { MeasureText } from "../tools/types";
 import { frameSize } from "../view/handles";
+import { useView, useViewSnapshot } from "../view/view-state";
 import { Field } from "./Field";
 import { angle, length, size, type NumberKind } from "./fields";
 
@@ -83,6 +84,8 @@ const GEOMETRY: Geometry[] = [
  */
 export function ContextBar({ selection, measure }: Props) {
   const store = useDocStore();
+  const view = useView();
+  const { snap } = useViewSnapshot();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   const sel = doc !== null && ids.length > 0 ? selectionBox(doc, [...ids], measure.current) : null;
@@ -116,7 +119,9 @@ export function ContextBar({ selection, measure }: Props) {
           </label>
         ))}
       <span style={{ flex: 1 }} />
-      <span>Ajustar a: objetos · página</span>
+      <button type="button" className={snap ? "snap-toggle" : "snap-toggle off"} aria-pressed={snap} onClick={() => view.toggleSnap()}>
+        Ajustar a: objetos · página
+      </button>
     </div>
   );
 }

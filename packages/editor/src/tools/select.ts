@@ -10,10 +10,13 @@ import {
   selectionBox,
   type Box,
   type Command,
+  type Guide,
   type Handle,
+  type Matrix,
   type Point,
   type VectorDocument,
 } from "@vector/core";
+import type { Snapper } from "../edit/snapper";
 import { execEdit } from "../edit/run-edit";
 import { handleCursor, ROTATE_CURSOR } from "../view/cursors";
 import { degrees } from "../view/format";
@@ -30,7 +33,7 @@ const ROTATE_STEP = 15;
 /** What the pointer took hold of. */
 type Grab =
   | { kind: "move"; ids: string[] }
-  | { kind: "resize"; ids: string[]; handle: Handle }
+  | { kind: "resize"; ids: string[]; handle: Handle; /** The handle's page point at the press. */ anchor: Point }
   | { kind: "rotate"; ids: string[]; center: Point; rotation: number }
   | { kind: "marquee"; base: readonly string[] };
 
@@ -38,6 +41,21 @@ type Grab =
 type Click = { kind: "toggle" | "only"; id: string } | { kind: "clear" } | null;
 
 const LABELS = { move: "Mover", resize: "Escalar", rotate: "Rotar" } as const;
+
+/** The page-aligned bounds of a selection frame moved by (dx, dy). */
+function movedBounds(sel: { box: Box; matrix: Matrix }, dx: number, dy: number): Box {
+  const { box, matrix } = sel;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) {
+    const p = applyToPoint(matrix, { x: box.x + u * box.width, y: box.y + v * box.height });
+    xs.push(p.x + dx);
+    ys.push(p.y + dy);
+  }
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
 
 /** (-180, 180] */
 const normalize = (deg: number) => {
@@ -72,6 +90,8 @@ export function selectTool(): Tool {
   let unwatch: (() => void) | null = null;
   /** The cursor of the gesture in progress (null: none). */
   let held: string | null = null;
+  /** The snapping of the gesture (null: none: rotating, marquee). */
+  let snapper: Snapper | null = null;
 
   const reset = () => {
     unwatch?.();
@@ -81,6 +101,7 @@ export function selectTool(): Tool {
     click = null;
     dragging = false;
     held = null;
+    snapper = null;
   };
 
   /** Ends the gesture without sending anything. */
@@ -123,28 +144,49 @@ export function selectTool(): Tool {
     e: ToolPointer,
     g: Exclude<Grab, { kind: "marquee" }>,
     ctx: ToolContext,
-  ): { commands: Command[]; label: string | null } => {
+    snapper: Snapper | null,
+  ): { commands: Command[]; label: string | null; guides: Guide[] } => {
     switch (g.kind) {
       case "move": {
         let dx = e.page.x - from.x;
         let dy = e.page.y - from.y;
+        let lockX = false;
+        let lockY = false;
         if (e.shift) {
-          if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
-          else dx = 0;
+          if (Math.abs(dx) >= Math.abs(dy)) (dy = 0), (lockY = true);
+          else (dx = 0), (lockX = true);
+        }
+        let guides: Guide[] = [];
+        const sel = snapper && selectionBox(doc, g.ids, ctx.measureText);
+        if (snapper && sel) {
+          const s = snapper.box(movedBounds(sel, dx, dy), e);
+          // Shift keeps its axis: the other one is not pulled.
+          if (!lockX) dx += s.dx;
+          if (!lockY) dy += s.dy;
+          guides = s.guides.filter((gd) => (gd.axis === "x" ? !lockX : !lockY));
         }
         const commands = dx === 0 && dy === 0 ? [] : moveCommands(doc, g.ids, dx, dy);
-        return { commands, label: null };
+        return { commands, label: null, guides };
       }
       case "resize": {
         const opts = { keepRatio: e.shift, fromCenter: e.alt, measureText: ctx.measureText };
-        return { commands: resizeCommands(doc, g.ids, g.handle, from, e.page, opts), label: null };
+        // The dragged handle's own point snaps; the resize follows from the snapped point.
+        let to = e.page;
+        let guides: Guide[] = [];
+        if (snapper) {
+          const h = { x: g.anchor.x + e.page.x - from.x, y: g.anchor.y + e.page.y - from.y };
+          const s = snapper.point(h, e);
+          to = { x: e.page.x + s.p.x - h.x, y: e.page.y + s.p.y - h.y };
+          guides = s.guides;
+        }
+        return { commands: resizeCommands(doc, g.ids, g.handle, from, to, opts), label: null, guides };
       }
       case "rotate": {
         const angle = (p: Point) => (Math.atan2(p.y - g.center.y, p.x - g.center.x) * 180) / Math.PI;
         let deg = normalize(angle(e.page) - angle(from));
         if (e.shift) deg = Math.round((g.rotation + deg) / ROTATE_STEP) * ROTATE_STEP - g.rotation;
         const commands = deg === 0 ? [] : rotateCommands(doc, g.ids, g.center, deg);
-        return { commands, label: degrees(normalize(g.rotation + deg)) };
+        return { commands, label: degrees(normalize(g.rotation + deg)), guides: [] };
       }
     }
   };
@@ -187,7 +229,9 @@ export function selectTool(): Tool {
           grab = { kind: "rotate", ids, center, rotation: sel.rotation };
           held = ROTATE_CURSOR;
         } else {
-          grab = { kind: "resize", ids, handle };
+          const at = frameGeometry(sel, ctx.viewport).handles.find((h) => h.handle === handle)!.at;
+          grab = { kind: "resize", ids, handle, anchor: ctx.viewport.toPage(at) };
+          snapper = ctx.snapper(ids);
           held = handleCursor(handle, sel.matrix);
         }
         watch(ctx, ids);
@@ -210,6 +254,7 @@ export function selectTool(): Tool {
         grab = { kind: "move", ids: [...ctx.selection.ids] };
       }
       held = "move";
+      snapper = ctx.snapper(grab.ids);
       watch(ctx, grab.ids);
     },
 
@@ -227,12 +272,12 @@ export function selectTool(): Tool {
       }
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
-      const { commands, label } = edit(doc, start.page, e, grab, ctx);
+      const { commands, label, guides } = edit(doc, start.page, e, grab, ctx, snapper);
       ctx.store.setPreview(commands);
       const shown = ctx.store.displayDocument;
       const frame = shown && selectionBox(shown, grab.ids, ctx.measureText);
       const text = label ?? (frame ? sizeLabel(frame) : null);
-      ctx.setOverlay(text === null ? {} : { label: text });
+      ctx.setOverlay({ ...(text === null ? {} : { label: text }), ...(guides.length > 0 ? { guides } : {}) });
     },
 
     onPointerUp(e, ctx) {
@@ -241,6 +286,7 @@ export function selectTool(): Tool {
       const c = click;
       const from = start.page;
       const wasDragging = dragging;
+      const snap = snapper;
       reset();
       const doc = ctx.store.getSnapshot().document;
       if (!wasDragging) {
@@ -262,7 +308,7 @@ export function selectTool(): Tool {
         ctx.store,
         (now) => {
           const lost = g.ids.find((id) => !isEditable(now, id));
-          const { commands } = lost === undefined ? edit(now, from, e, g, ctx) : { commands: [] };
+          const { commands } = lost === undefined ? edit(now, from, e, g, ctx, snap) : { commands: [] };
           if (commands.length === 0) ctx.store.setPreview(null);
           if (lost !== undefined) reportLost(ctx, now, lost);
           return commands;

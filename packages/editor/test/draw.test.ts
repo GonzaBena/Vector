@@ -11,7 +11,7 @@ import {
   type SceneNode,
   type VectorDocument,
 } from "@vector/core";
-import { drawOverlay, drawRulers, drawScene, rulerTicks } from "../src/view/draw";
+import { drawGrid, drawOverlay, drawRulers, drawScene, rulerTicks } from "../src/view/draw";
 import { Viewport } from "../src/view/viewport";
 import { names, recordingContext } from "./recording-ctx";
 
@@ -243,5 +243,36 @@ describe("drawOverlay", () => {
       expect(text.args[1]).toBeCloseTo(v.toScreen({ x: 10, y: 0 }).x, 6);
       expect(text.args[2] as number).toBeGreaterThan(v.toScreen({ x: 0, y: 10 }).y);
     }
+  });
+});
+
+describe("snap guides and grid", () => {
+  it("drawOverlay draws each guide edge to edge of the view in #ff4fa3", () => {
+    const ctx = recordingContext();
+    const v = viewport(1, 100, 50, 1000, 800);
+    drawOverlay(ctx, { guides: [{ axis: "x", at: 20 }, { axis: "y", at: 10 }] }, v);
+    const pink = ctx.calls.findIndex((c) => c.name === "strokeStyle=" && c.args[0] === "#ff4fa3");
+    expect(pink).toBeGreaterThanOrEqual(0);
+    const lines = ctx.calls.slice(pink).filter((c) => c.name === "moveTo" || c.name === "lineTo");
+    const x = 100 + 20 * PX_PER_MM;
+    const y = 50 + 10 * PX_PER_MM;
+    expect(lines[0]!.args[1]).toBe(0);
+    expect(lines[1]!.args[1]).toBe(800);
+    expect(Math.abs((lines[0]!.args[0] as number) - x)).toBeLessThan(1);
+    expect(lines[2]!.args[0]).toBe(0);
+    expect(lines[3]!.args[0]).toBe(1000);
+    expect(Math.abs((lines[2]!.args[1] as number) - y)).toBeLessThan(1);
+  });
+
+  it("drawGrid paints 5 mm and 10 mm lines; the 5 mm ones go when under 4 px apart", () => {
+    const page = { width: 40, height: 20 };
+    const near = recordingContext();
+    drawGrid(near, viewport(1, 0, 0), page);
+    const colors = (c: ReturnType<typeof recordingContext>) =>
+      c.calls.filter((x) => x.name === "strokeStyle=").map((x) => x.args[0]);
+    expect(colors(near)).toEqual(["rgba(0, 0, 0, 0.06)", "rgba(0, 0, 0, 0.12)"]);
+    const far = recordingContext();
+    drawGrid(far, viewport(0.1, 0, 0), page); // 5 mm = 1.9 px
+    expect(colors(far)).toEqual(["rgba(0, 0, 0, 0.12)"]);
   });
 });

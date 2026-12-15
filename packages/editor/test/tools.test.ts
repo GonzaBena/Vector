@@ -20,6 +20,9 @@ function setup(zoom = 1, panX = 0, panY = 0) {
     selection: new Selection(),
     setOverlay: (o) => overlays.push(o),
     measureText: (n) => ({ x: 0, y: 0, width: n.width, height: n.height }),
+    snapper: () => {
+      throw new Error("these tools do not snap");
+    },
   };
   const at = (screen: Point, mods: Partial<ToolPointer> = {}): ToolPointer => ({
     screen,

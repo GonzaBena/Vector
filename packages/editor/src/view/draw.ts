@@ -1,4 +1,4 @@
-import { renderToContext, type FontLibrary, type Point, type RenderLayer, type VectorDocument } from "@vector/core";
+import { renderToContext, type FontLibrary, type Guide, type Point, type RenderLayer, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
 import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
 import type { Viewport } from "./viewport";
@@ -111,6 +111,48 @@ export function drawScene(
   } finally {
     ctx.restore();
   }
+}
+
+/** The grid's lines: every 5 mm light, every 10 mm a little darker. */
+const GRID_COLORS = { fine: "rgba(0, 0, 0, 0.06)", coarse: "rgba(0, 0, 0, 0.12)" };
+/** 5 mm lines closer than this (px) are not drawn. */
+const GRID_MIN_PX = 4;
+/** The snap guides' color. */
+export const GUIDE_COLOR = "#ff4fa3";
+
+/**
+ * Paints the grid over the page (after drawScene's page, in screen space): a line every 5 mm and a
+ * darker one every 10 mm, clipped to the page. The 5 mm lines go when they would be under 4 px
+ * apart (the 10 mm ones stay).
+ */
+export function drawGrid(ctx: CanvasRenderingContext2D, viewport: Viewport, page: { width: number; height: number }): void {
+  const k = viewport.pxPerMm();
+  const fine = 5 * k >= GRID_MIN_PX;
+  const o = viewport.toScreen({ x: 0, y: 0 });
+  const w = page.width * k;
+  const h = page.height * k;
+  const lines = (color: string, keep: (i: number) => boolean) => {
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i * 5 <= page.width; i++) {
+      if (!keep(i)) continue;
+      const x = Math.round(o.x + i * 5 * k) + 0.5;
+      ctx.moveTo(x, o.y);
+      ctx.lineTo(x, o.y + h);
+    }
+    for (let i = 0; i * 5 <= page.height; i++) {
+      if (!keep(i)) continue;
+      const y = Math.round(o.y + i * 5 * k) + 0.5;
+      ctx.moveTo(o.x, y);
+      ctx.lineTo(o.x + w, y);
+    }
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.lineWidth = 1;
+  if (fine) lines(GRID_COLORS.fine, (i) => i % 2 !== 0);
+  lines(GRID_COLORS.coarse, (i) => i % 2 === 0);
+  ctx.restore();
 }
 
 export type Orientation = "horizontal" | "vertical";
@@ -270,7 +312,30 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
     ctx.strokeRect(x, y, m.width * k, m.height * k);
     ctx.restore();
   }
+  if (overlay.guides && overlay.guides.length > 0) drawGuides(ctx, overlay.guides, viewport);
   if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label);
+}
+
+/** The snap guides: lines from edge to edge of the view. */
+function drawGuides(ctx: CanvasRenderingContext2D, guides: Guide[], viewport: Viewport): void {
+  ctx.save();
+  ctx.strokeStyle = GUIDE_COLOR;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const g of guides) {
+    const p = viewport.toScreen({ x: g.at, y: g.at });
+    if (g.axis === "x") {
+      const x = Math.round(p.x) + 0.5;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, viewport.height);
+    } else {
+      const y = Math.round(p.y) + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(viewport.width, y);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawSelection(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: string | undefined): void {
