@@ -275,10 +275,10 @@ export class DocumentSession {
     return out;
   }
 
-  /** Parent for a new node: the given one, else the first layer (created in the batch if none). */
+  /** Parent for a new node: the given one, else the first visible, unlocked layer (a "Capa 1" created in the batch if there is none). */
   private target(parentId: string | undefined): { parentId: string; pre: Command[] } {
     if (parentId !== undefined) return { parentId, pre: [] };
-    const first = this.doc.layers[0];
+    const first = this.doc.layers.find((l) => l.visible && !l.locked);
     if (first) return { parentId: first.id, pre: [] };
     const layer = createLayer("Capa 1");
     return { parentId: layer.id, pre: [{ type: "createLayer", layer }] };
@@ -468,12 +468,12 @@ export class DocumentSession {
       this.doc.colorMode,
     );
     if (op.node === false) {
-      const r = await this.edit(op.op, [{ type: "addAsset", asset }], { bytes: new Map([[id, bytes]]) });
+      const r = await this.edit(op.label ?? op.op, [{ type: "addAsset", asset }], { bytes: new Map([[id, bytes]]) });
       return { ...r, assetId: id };
     }
     const { parentId, pre } = this.target(op.parentId);
     const r = await this.edit(
-      op.op,
+      op.label ?? op.op,
       [...pre, { type: "addAsset", asset }, { type: "createNode", parentId, node }],
       { bytes: new Map([[id, bytes]]), ids: [node.id] },
     );
@@ -518,7 +518,7 @@ export class DocumentSession {
     );
     const { parentId, pre } = this.target(op.parentId);
     return this.edit(
-      op.op,
+      op.label ?? op.op,
       [...pre, { type: "addAsset", asset }, { type: "createNode", parentId, node }],
       { bytes: new Map([[id, bytes]]), ids: [node.id] },
     );

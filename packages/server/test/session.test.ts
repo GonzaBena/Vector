@@ -460,6 +460,33 @@ describe("imports", () => {
     await rejects(s.apply({ op: "importImage", path: P, imagePath: "/x/cut.png" }), "INVALID_IMAGE");
   });
 
+  it("importImage and importPdf take an optional history label (the operation's name by default)", async () => {
+    const s = session(newFile(), { "/x/a4.pdf": await makePdf(1) });
+    const stack = () => (s as unknown as { history: { undoStack: { label?: string }[] } }).history.undoStack;
+    await s.apply(parseOperation({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png"), label: "Importar" }) as never);
+    expect(stack().at(-1)?.label).toBe("Importar");
+    await s.apply(parseOperation({ op: "importPdf", path: P, pdfPath: "/x/a4.pdf", label: "Importar" }) as never);
+    expect(stack().at(-1)?.label).toBe("Importar");
+    await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png") });
+    expect(stack().at(-1)?.label).toBe("importImage");
+  });
+
+  it("without parentId a new node goes to the first visible, unlocked layer; with none, a new Capa 1", async () => {
+    const f = newFile();
+    const [bottom] = f.document.layers;
+    bottom!.locked = true;
+    f.document.layers.push({ id: "top", name: "Arriba", visible: true, locked: false, children: [] });
+    const s = session(f);
+    const r = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png") });
+    expect(s.file.document.layers.find((l) => l.id === "top")!.children.map((n) => n.id)).toEqual(r.ids);
+    expect(bottom!.children).toHaveLength(0);
+    s.file.document.layers.find((l) => l.id === "top")!.visible = false;
+    const r2 = await s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png") });
+    const made = s.file.document.layers.at(-1)!;
+    expect(made.name).toBe("Capa 1");
+    expect(made.children.map((n) => n.id)).toEqual(r2.ids);
+  });
+
   it("importPdf makes a locked half-opaque A4 reference", async () => {
     const s = session(newFile(), { "/x/a4.pdf": await makePdf(2) });
     const r = await s.apply({ op: "importPdf", path: P, pdfPath: "/x/a4.pdf" });

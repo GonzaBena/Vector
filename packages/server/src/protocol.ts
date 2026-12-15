@@ -193,6 +193,8 @@ export const EditOperationSchema = [
     maxWidth: z.number().positive().optional(),
     /** `false` only adds the asset (no node); the result carries `assetId`. */
     node: z.boolean().optional(),
+    /** The history entry's label; the operation's name by default. */
+    label: z.string().min(1).max(80).optional(),
   }),
   /**
    * Pastes nodes (e.g. from another document) as one history entry. Nodes whose ids exist here come
@@ -206,7 +208,7 @@ export const EditOperationSchema = [
     assets: z.array(PastedAssetSchema).default([]),
     label: z.string().min(1).max(80),
   }),
-  op("importPdf", { pdfPath: absolutePath, page: int.optional(), parentId: id.optional() }),
+  op("importPdf", { pdfPath: absolutePath, page: int.optional(), parentId: id.optional(), label: z.string().min(1).max(80).optional() }),
 ] as const;
 
 export const RenderOperationSchema = [
