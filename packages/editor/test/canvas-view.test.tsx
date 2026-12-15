@@ -390,3 +390,21 @@ describe("canvas cursors", () => {
     expect(canvas.style.cursor).toBe("default");
   });
 });
+
+describe("text editing focus", () => {
+  it("a press on the canvas during a text session keeps the focus on the field", async () => {
+    await openApp();
+    key({ key: "t" });
+    const canvas = screen.getByLabelText("Lienzo");
+    fireEvent.pointerDown(canvas, { clientX: 300, clientY: 300, button: 0, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { clientX: 300, clientY: 300, button: 0, pointerId: 1 });
+    const field = screen.getByLabelText("Editor de texto");
+    expect(document.activeElement).toBe(field);
+    // Chromium moves the focus on mousedown unless it is canceled.
+    expect(fireEvent.mouseDown(canvas)).toBe(false);
+    field.blur();
+    fireEvent.pointerDown(canvas, { clientX: 300, clientY: 300, button: 0, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { clientX: 300, clientY: 300, button: 0, pointerId: 1 });
+    expect(document.activeElement).toBe(field);
+  });
+});

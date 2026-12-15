@@ -243,8 +243,10 @@ export function textTool(editing: TextEditing): Tool {
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
       const end = p.snapper.point(e.page, e).p;
-      const box = wasDragging ? boxOf(p.from, end) : { x: p.from.x, y: p.from.y, width: 0, height: 0 };
-      const isBox = wasDragging && (box.width > 0 || box.height > 0);
+      const dragged = wasDragging ? boxOf(p.from, end) : null;
+      const box = dragged ?? { x: p.from.x, y: p.from.y, width: 0, height: 0 };
+      // A drag with a zero-length axis would make an empty box: a point text.
+      const isBox = wasDragging && box.width > 0 && box.height > 0;
       const node = createText(
         {
           id: newId(),

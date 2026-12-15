@@ -139,10 +139,31 @@ function allowedInTextField(c: Combo): boolean {
   return (c.ctrl || c.alt) && !TEXT_EDITING.has(comboText(c));
 }
 
+/**
+ * Work that must finish before any action runs (from a shortcut or a menu): each guard returns
+ * the promise of what it is finishing, or null when it has nothing pending. The text being edited
+ * on the canvas registers one that commits it, so no action sees the document without what was typed.
+ */
+export const actionGuards = new Set<() => Promise<void> | null>();
+
+/** Runs `run` now, or once every pending guard is done. */
+function guarded<A extends unknown[], R>(run: (...args: A) => R): (...args: A) => R | Promise<Awaited<R>> {
+  return (...args) => {
+    const pending = [...actionGuards].map((g) => g()).filter((p): p is Promise<void> => p !== null);
+    if (pending.length === 0) return run(...args);
+    return Promise.all(pending).then(() => run(...args)) as Promise<Awaited<R>>;
+  };
+}
+
 export class ActionRegistry {
   private readonly actions: Action[] = [];
 
-  register(a: Action): void {
+  register(action: Action): void {
+    const a: Action = { ...action, run: guarded(action.run) };
+    if (action.submenu) {
+      const submenu = action.submenu;
+      a.submenu = (s) => submenu(s).map((it) => ({ ...it, run: guarded(it.run) }));
+    }
     const i = this.actions.findIndex((x) => x.id === a.id);
     if (i >= 0) this.actions[i] = a;
     else this.actions.push(a);

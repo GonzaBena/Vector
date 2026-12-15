@@ -51,6 +51,7 @@ function Field({ session, editing, left, top, height }: { session: TextEditSessi
     };
     sync();
     const off = session.onChange(sync);
+    const offFocus = editing.onFocusRequest(() => ta.focus({ preventScroll: true }));
     /** The field's selection (keys, mouse on the field itself, Ctrl+A) to the session. */
     const pull = () => {
       if (document.activeElement !== ta) return;
@@ -60,9 +61,10 @@ function Field({ session, editing, left, top, height }: { session: TextEditSessi
     document.addEventListener("selectionchange", pull);
     return () => {
       off();
+      offFocus();
       document.removeEventListener("selectionchange", pull);
     };
-  }, [session]);
+  }, [session, editing]);
 
   return (
     <textarea

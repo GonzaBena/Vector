@@ -168,6 +168,8 @@ export class TextEditSession {
     const found = doc === null ? null : findNode(doc, this.id);
     if (found && found.node.type === "text") {
       this.base = found.node;
+      // The preview was dropped (an edit landed under it): show what is typed again.
+      if (this.store.getSnapshot().preview === null && this.content !== this.original) this.showPreview();
       return;
     }
     this.ended = true;
@@ -350,6 +352,21 @@ export class TextEditing {
     this.current = null;
     this.notify();
     return s.commit();
+  }
+
+  /** Commits the session, if any (what an action waits for before it runs). */
+  commitPending = (): Promise<void> | null => (this.current === null ? null : this.finish());
+
+  private readonly focusListeners = new Set<() => void>();
+
+  /** Asks the field to take the focus back (a click on the canvas may have moved it). */
+  requestFocus(): void {
+    for (const fn of [...this.focusListeners]) fn();
+  }
+
+  onFocusRequest(fn: () => void): () => void {
+    this.focusListeners.add(fn);
+    return () => void this.focusListeners.delete(fn);
   }
 
   /** The fonts changed (one arrived): geometry is computed again. */

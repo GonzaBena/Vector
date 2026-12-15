@@ -127,7 +127,8 @@ export class AssetCache {
     const id = `system:${family}:${weight}:${style}`;
     let job = this.system.get(id);
     if (job === undefined) {
-      job = this.loadSystemFont(id, family, weight, style);
+      this.pending.add(id);
+      job = this.loadSystemFont(id, family, weight, style).finally(() => this.pending.delete(id));
       this.system.set(id, job);
     }
     return job;

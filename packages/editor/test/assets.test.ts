@@ -150,6 +150,17 @@ describe("AssetCache.ensureSystemFont", () => {
     expect(cache.fonts.match("Noto Sans", 400, "normal").assetId).toBe("system:Noto Sans:400:normal");
   });
 
+  it("is loading while a system font arrives", async () => {
+    let release!: (b: Uint8Array) => void;
+    const fetchFont = vi.fn(() => new Promise<Uint8Array>((r) => (release = r)));
+    const cache = new AssetCache("/tmp/caja.vct", { ...deps(), fetchFont });
+    const job = cache.ensureSystemFont("Noto Sans", 400, "normal");
+    expect(cache.loading).toBe(true);
+    release(FONT);
+    await job;
+    expect(cache.loading).toBe(false);
+  });
+
   it("returns false when the server fails, without asking again", async () => {
     const fetchFont = vi.fn(async () => {
       throw new Error("FONT_NOT_FOUND");

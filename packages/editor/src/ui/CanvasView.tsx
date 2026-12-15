@@ -10,7 +10,7 @@ import {
   type TextNode,
   type VectorDocument,
 } from "@vector/core";
-import { inTextField } from "../actions/registry";
+import { actionGuards, inTextField } from "../actions/registry";
 import { AssetCache } from "../doc/assets";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
@@ -412,7 +412,19 @@ function mountSurface(m: Mount): () => void {
     gesture = null;
     tool.onPointerUp(pointer(e), ctx);
     updateCursor();
+    // The press may have moved the focus off the field: it types the text.
+    if (m.editing.session !== null) m.editing.requestFocus();
   };
+  // A press on the canvas must not take the focus from the text field: its default action is
+  // the focus move (canceling pointerdown alone does not stop it in every browser).
+  const onMouseDown = (e: MouseEvent) => {
+    if (m.editing.session !== null) e.preventDefault();
+  };
+  scene.addEventListener("mousedown", onMouseDown);
+  offs.push(() => scene.removeEventListener("mousedown", onMouseDown));
+  // Actions (shortcuts, menus) run after the text being typed is committed.
+  actionGuards.add(m.editing.commitPending);
+  offs.push(() => actionGuards.delete(m.editing.commitPending));
   const onCancel = (e: PointerEvent) => {
     const tool = gesture;
     if (tool === null) return;

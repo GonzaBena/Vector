@@ -83,6 +83,14 @@ describe("text tool", () => {
     expect(s.fake.execs[0]!.label).toBe("Texto");
   });
 
+  it("a drag with a zero-length axis makes a point text", async () => {
+    const s = setup();
+    drag(s, { x: 10, y: 10 }, { x: 60, y: 10 });
+    s.editing.session!.input("Hola", 4, 4);
+    await s.editing.finish();
+    expect(created(s).mode).toBe("point");
+  });
+
   it("a click makes a point text with its top-left corner at the click", async () => {
     const s = setup();
     s.tool.onPointerDown(s.at({ x: 20, y: 25 }), s.ctx);

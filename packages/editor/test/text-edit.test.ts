@@ -115,6 +115,17 @@ describe("TextEditSession (existing text)", () => {
     expect(fake.notices.some((n) => n.kind === "error" && n.message === "El objeto ya no existe")).toBe(true);
   });
 
+  it("shows the typed content again when an edit elsewhere dropped the preview", () => {
+    const text = createText({ content: "Hola" });
+    const { fake, store, layerId } = setup(text);
+    const s = new TextEditSession({ id: text.id }, store);
+    s.input("Hola!", 5, 5);
+    fake.preview = null;
+    fake.setDocument(fake.doc.layers[0] ? { ...fake.doc } : fake.doc);
+    expect(fake.preview).toEqual([{ type: "updateNode", id: text.id, patch: { content: "Hola!" } }]);
+    expect(layerId).toBeTruthy();
+  });
+
   it("keeps the selection within the content", () => {
     const text = createText({ content: "Hola" });
     const { store } = setup(text);
