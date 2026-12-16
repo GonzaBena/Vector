@@ -7,6 +7,8 @@ export type { ServerInfo } from "./api";
 export { CloudError, CloudStorage } from "./cloud/storage";
 export type { CloudFontMeta, CloudItemKind, CloudItemMeta } from "./cloud/storage";
 export { handleCloudApi, isAuthorizedBearer } from "./cloud/api";
+export { CloudPairingManager, detectTailscaleUser, discoverCloudServers, formatPairCode, isTrustedTailscaleUser, startLanBeacon } from "./cloud/pairing";
+export type { ActivePairing, DiscoveredCloudServer, LanBeacon } from "./cloud/pairing";
 export { CloudSyncManager, defaultCloudCacheDir, defaultCloudConfigPath } from "./cloud/sync";
 export type { CloudConfig, CloudIndexEntry, CloudSyncOptions, CloudSyncState, CloudSyncStatus, ConflictStrategy } from "./cloud/sync";
 export { canonicalPath } from "./paths";

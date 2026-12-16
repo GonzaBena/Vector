@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, stat, unlink } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { readVct, type ColorMode } from "@vector/core";
 import type { SystemFonts } from "../fonts/system";
@@ -303,6 +303,58 @@ export class CloudSyncManager {
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+  }
+
+  /**
+   * Pairs with a Vector Cloud server (1-click local / Tailscale Serve, or 6-digit code over LAN),
+   * saves the returned URL+token into `cloud.json`, and runs an immediate sync.
+   */
+  async pairWithServer(
+    urlRaw: string,
+    opts: { code?: string; localCloudUrl?: string; localCloudToken?: string } = {},
+  ): Promise<CloudSyncStatus> {
+    await this.init();
+    const url = normalizeUrl(urlRaw);
+    if (url === "") throw new CloudError(400, "INVALID_OPERATION", "falta la URL del servidor de nube");
+
+    // 1-click pairing against this machine's own local cloud server.
+    if (opts.localCloudUrl !== undefined && normalizeUrl(opts.localCloudUrl) === url) {
+      return this.updateConfig({
+        enabled: true,
+        url,
+        token: opts.localCloudToken ?? "",
+        autoSync: true,
+      });
+    }
+
+    let res: Response;
+    try {
+      res = await this.cloudFetch(url, "", "/api/cloud/pair/claim", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...(opts.code !== undefined && opts.code.trim() !== "" ? { code: opts.code.trim() } : {}),
+          deviceName: hostname(),
+        }),
+      });
+    } catch (e) {
+      throw new CloudError(400, "CLOUD_OFFLINE", e instanceof Error ? e.message : "no se pudo conectar con el servidor");
+    }
+
+    const body = (await res.json().catch(() => ({}))) as { ok?: boolean; token?: string; code?: string; detail?: string };
+    if (!res.ok || body.ok !== true) {
+      throw new CloudError(
+        res.status === 401 ? 401 : 400,
+        body.code ?? "INVALID_PAIR_CODE",
+        body.detail ?? `no se pudo vincular (HTTP ${res.status})`,
+      );
+    }
+    return this.updateConfig({
+      enabled: true,
+      url,
+      token: typeof body.token === "string" ? body.token : "",
+      autoSync: true,
+    });
   }
 
   // ---------- HTTP helper ----------

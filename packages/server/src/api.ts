@@ -3,6 +3,7 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { canonicalPath } from "./paths";
+import { discoverCloudServers, type CloudPairingManager } from "./cloud/pairing";
 import { CloudError, type CloudItemKind } from "./cloud/storage";
 import type { CloudSyncManager, ConflictStrategy } from "./cloud/sync";
 import type { SystemFonts } from "./fonts/system";
@@ -227,13 +228,19 @@ function fontFamilies(fonts: SystemFonts) {
   return fonts.families().map((family) => ({ family, faces: fonts.faces(family) }));
 }
 
+export type LocalCloudBridge = {
+  url: string;
+  token?: string;
+  pairing: CloudPairingManager;
+};
+
 /** Answers a `GET` or `POST /api/…` request. Never throws. */
 export async function handleApi(
   res: ServerResponse,
   url: URL,
   workspace: Workspace,
   systemFonts: SystemFonts,
-  opts: { req?: IncomingMessage; serverInfo?: () => ServerInfo; cloudSync?: CloudSyncManager } = {},
+  opts: { req?: IncomingMessage; serverInfo?: () => ServerInfo; cloudSync?: CloudSyncManager; localCloud?: LocalCloudBridge } = {},
 ): Promise<void> {
   const params = url.searchParams;
   const method = opts.req?.method ?? "GET";
@@ -285,6 +292,28 @@ export async function handleApi(
           const cs = requireCloudSync();
           return sendJson(res, 200, await cs.syncNow());
         }
+        case "/api/cloud-sync/pair/start": {
+          if (!opts.localCloud) {
+            throw new ApiError(404, "NOT_FOUND", "este equipo no tiene el servidor de nube activo (--cloud-dir)");
+          }
+          return sendJson(res, 200, opts.localCloud.pairing.start());
+        }
+        case "/api/cloud-sync/pair/connect": {
+          const cs = requireCloudSync();
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          const targetUrl = typeof body.url === "string" ? body.url : "";
+          const code = typeof body.code === "string" ? body.code : undefined;
+          return sendJson(
+            res,
+            200,
+            await cs.pairWithServer(targetUrl, {
+              ...(code !== undefined ? { code } : {}),
+              ...(opts.localCloud !== undefined
+                ? { localCloudUrl: opts.localCloud.url, ...(opts.localCloud.token !== undefined ? { localCloudToken: opts.localCloud.token } : {}) }
+                : {}),
+            }),
+          );
+        }
         case "/api/cloud-sync/prepare-open": {
           const cs = requireCloudSync();
           const body = await readJsonBody(opts.req!, 64 * 1024);
@@ -325,6 +354,13 @@ export async function handleApi(
       }
       case "/api/cloud-sync/status": {
         return sendJson(res, 200, await requireCloudSync().getStatus());
+      }
+      case "/api/cloud-sync/discover": {
+        requireCloudSync();
+        const servers = await discoverCloudServers({
+          ...(opts.localCloud !== undefined ? { localCloudUrl: opts.localCloud.url } : {}),
+        });
+        return sendJson(res, 200, { servers });
       }
       case "/api/cloud-sync/items": {
         const kind = parseCloudKind(params.get("kind"));

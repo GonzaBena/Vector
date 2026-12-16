@@ -1,7 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { detectTailscaleUser } from "./cloud/pairing";
 import { CloudStorage } from "./cloud/storage";
 import { CloudSyncManager } from "./cloud/sync";
 import { hubDiscoveryPath, removeHubDiscovery, writeHubDiscovery } from "./discovery";
@@ -13,7 +16,7 @@ export const DEFAULT_PORT = 7431;
 export const DEFAULT_HOST = "127.0.0.1";
 
 const USAGE =
-  "uso: vector serve [--port N] [--host IP] [--allowed-host HOST] [--editor-dir DIR] [--cloud-dir DIR] [--cloud-token TOKEN | --cloud-token-file FILE]";
+  "uso: vector serve [--port N] [--host IP] [--allowed-host HOST] [--editor-dir DIR] [--cloud-dir DIR] [--cloud-token TOKEN | --cloud-token-file FILE] [--cloud-tailscale-user EMAIL]";
 // Without --editor-dir, packages/editor/dist is served when it exists (see defaultEditorDir).
 
 export type ServeArgs = {
@@ -24,6 +27,7 @@ export type ServeArgs = {
   cloudDir?: string;
   cloudToken?: string;
   cloudTokenFile?: string;
+  cloudTailscaleUser?: string;
 };
 
 function parsePort(value: string | undefined): number {
@@ -55,6 +59,9 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     ...(env.VECTOR_CLOUD_TOKEN_FILE && env.VECTOR_CLOUD_TOKEN_FILE.trim() !== ""
       ? { cloudTokenFile: resolve(env.VECTOR_CLOUD_TOKEN_FILE.trim()) }
       : {}),
+    ...(env.VECTOR_CLOUD_TAILSCALE_USER && env.VECTOR_CLOUD_TAILSCALE_USER.trim() !== ""
+      ? { cloudTailscaleUser: env.VECTOR_CLOUD_TAILSCALE_USER.trim() }
+      : {}),
   };
 
   let cliToken = false;
@@ -75,6 +82,8 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
       args.cloudTokenFile = resolve(value);
       delete args.cloudToken;
       cliTokenFile = true;
+    } else if (flag === "--cloud-tailscale-user" && value !== undefined && value.trim() !== "") {
+      args.cloudTailscaleUser = value.trim();
     } else throw new Error(USAGE);
     i++;
   }
@@ -106,17 +115,37 @@ function fail(detail: string): never {
   process.exit(1);
 }
 
+function defaultCloudTokenFile(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME.trim() !== "" ? env.XDG_CONFIG_HOME : join(homedir(), ".config");
+  return join(base, "vector", "cloud.token");
+}
+
 async function resolveCloudToken(args: ServeArgs): Promise<string | undefined> {
   if (args.cloudToken !== undefined) return args.cloudToken;
-  if (args.cloudTokenFile === undefined) return undefined;
-  let raw: string;
-  try {
-    raw = (await readFile(args.cloudTokenFile, "utf8")).trim();
-  } catch (e) {
-    fail(`no se pudo leer --cloud-token-file (${args.cloudTokenFile}): ${message(e)}`);
+  if (args.cloudTokenFile !== undefined) {
+    let raw: string;
+    try {
+      raw = (await readFile(args.cloudTokenFile, "utf8")).trim();
+    } catch (e) {
+      fail(`no se pudo leer --cloud-token-file (${args.cloudTokenFile}): ${message(e)}`);
+    }
+    if (raw === "") fail(`--cloud-token-file (${args.cloudTokenFile}) está vacío`);
+    return raw;
   }
-  if (raw === "") fail(`--cloud-token-file (${args.cloudTokenFile}) está vacío`);
-  return raw;
+  if (args.cloudDir === undefined) return undefined;
+  // Auto-load or auto-generate `~/.config/vector/cloud.token` (chmod 600) so the user never has to create one manually.
+  const tokenFile = defaultCloudTokenFile();
+  try {
+    const existing = (await readFile(tokenFile, "utf8")).trim();
+    if (existing !== "") return existing;
+  } catch {
+    // create fresh token below
+  }
+  const generated = randomBytes(32).toString("hex");
+  await mkdir(dirname(tokenFile), { recursive: true });
+  await writeFile(tokenFile, `${generated}\n`, { mode: 0o600 });
+  await chmod(tokenFile, 0o600).catch(() => undefined);
+  return generated;
 }
 
 export async function main(argv: string[]): Promise<void> {
@@ -129,7 +158,16 @@ export async function main(argv: string[]): Promise<void> {
   }
 
   const cloudToken = await resolveCloudToken(args);
-  const cloud = args.cloudDir !== undefined ? { storage: new CloudStorage(args.cloudDir), ...(cloudToken !== undefined ? { token: cloudToken } : {}) } : undefined;
+  const tailscaleUser =
+    args.cloudDir !== undefined ? (args.cloudTailscaleUser ?? (await detectTailscaleUser().catch(() => undefined))) : undefined;
+  const cloud =
+    args.cloudDir !== undefined
+      ? {
+          storage: new CloudStorage(args.cloudDir),
+          ...(cloudToken !== undefined ? { token: cloudToken } : {}),
+          ...(tailscaleUser !== undefined ? { tailscaleUser } : {}),
+        }
+      : undefined;
 
   let systemFonts: SystemFonts;
   try {

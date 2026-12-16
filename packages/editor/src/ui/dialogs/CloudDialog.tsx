@@ -1,6 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { FileFlows } from "../../actions/file";
-import type { CloudIndexEntry, CloudItemKind, CloudSyncState, CloudSyncStatus, ServerInfo } from "../../net/api";
+import type {
+  ActivePairing,
+  CloudIndexEntry,
+  CloudItemKind,
+  CloudSyncState,
+  CloudSyncStatus,
+  DiscoveredCloudServer,
+  ServerInfo,
+} from "../../net/api";
 import { Dialog } from "./Dialog";
 
 const STATUS_LABELS: Record<CloudSyncState, string> = {
@@ -9,6 +17,13 @@ const STATUS_LABELS: Record<CloudSyncState, string> = {
   pendingDelete: "Pendiente de borrar",
   conflict: "Conflicto",
   remoteOnly: "Solo en la nube",
+};
+
+const VIA_LABELS: Record<DiscoveredCloudServer["via"], string> = {
+  local: "Este equipo",
+  "tailscale-serve": "Tailscale · 1 clic",
+  tailscale: "Tailscale",
+  lan: "Red local",
 };
 
 const fmtDims = (e: CloudIndexEntry) => `${Math.round(e.widthMm)}×${Math.round(e.heightMm)} mm · ${e.colorMode.toUpperCase()}`;
@@ -102,7 +117,13 @@ export function CloudGallery({
   );
 }
 
-/** Configuración › Nube…: configure the Linux Vector Cloud server URL, token, and inspect sync status. */
+/**
+ * Configuración › Nube…:
+ * - Auto-discovers Vector Cloud servers on Tailscale and LAN (1-click connect with Tailscale Serve
+ *   or local cloud; 6-digit pairing code over LAN).
+ * - On the Linux cloud host, generates a temporary 6-digit code to pair other devices.
+ * - Keeps manual URL + token tucked away under "Configuración avanzada".
+ */
 export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
   const initial = flows.getSnapshot().cloud;
   const [enabled, setEnabled] = useState(initial?.enabled ?? false);
@@ -111,8 +132,26 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
   const [autoSync, setAutoSync] = useState(initial?.autoSync ?? true);
   const [status, setStatus] = useState<CloudSyncStatus | null>(initial);
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
-  const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [servers, setServers] = useState<DiscoveredCloudServer[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [pairingTarget, setPairingTarget] = useState<DiscoveredCloudServer | null>(null);
+  const [pairCodeInput, setPairCodeInput] = useState("");
+  const [hostedCode, setHostedCode] = useState<ActivePairing | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const scan = useCallback(async () => {
+    if (!flows.api.cloud?.discover) return;
+    setScanning(true);
+    try {
+      const list = await flows.api.cloud.discover();
+      setServers(list);
+    } catch {
+      // ignore discovery errors
+    } finally {
+      setScanning(false);
+    }
+  }, [flows]);
 
   useEffect(() => {
     let live = true;
@@ -127,18 +166,53 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
       (info) => live && setServerInfo(info),
       () => {},
     );
+    void scan();
     return () => {
       live = false;
     };
-  }, [flows]);
+  }, [flows, scan]);
+
+  const connectPeer = async (peer: DiscoveredCloudServer, code?: string) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const st = await flows.pairCloud(peer.url, code);
+      if (st !== null) {
+        setStatus(st);
+        setEnabled(st.enabled);
+        setUrl(st.url);
+        setPairingTarget(null);
+        setPairCodeInput("");
+        setFeedback({ ok: true, text: `Conectado a ${peer.name}` });
+      }
+    } catch (e) {
+      setFeedback({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const generateHostCode = async () => {
+    if (!flows.api.cloud?.startPairing) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const active = await flows.api.cloud.startPairing();
+      setHostedCode(active);
+    } catch (e) {
+      setFeedback({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const test = async () => {
     if (!flows.api.cloud) return;
     setBusy(true);
-    setTestMsg(null);
+    setFeedback(null);
     try {
       const r = await flows.api.cloud.testConnection(url, token !== "" ? token : undefined);
-      setTestMsg(
+      setFeedback(
         r.ok
           ? { ok: true, text: `Conexión exitosa${r.version ? ` (Vector Cloud v${r.version})` : ""}` }
           : { ok: false, text: r.error ?? "No se pudo conectar" },
@@ -148,8 +222,9 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
     }
   };
 
-  const save = async () => {
+  const saveManual = async () => {
     setBusy(true);
+    setFeedback(null);
     try {
       const st = await flows.updateCloudConfig({
         enabled,
@@ -160,7 +235,7 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
       if (st !== null) setStatus(st);
       flows.dismiss();
     } catch (e) {
-      setTestMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
+      setFeedback({ ok: false, text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
@@ -176,77 +251,42 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
     }
   };
 
+  const disconnect = async () => {
+    setBusy(true);
+    try {
+      const st = await flows.updateCloudConfig({ enabled: false });
+      if (st !== null) {
+        setStatus(st);
+        setEnabled(false);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Dialog
       title="Vector Cloud (Nube personal)"
       className="wide"
       onCancel={() => flows.dismiss()}
-      onDefault={() => void save()}
-      canDefault={!busy}
       footer={
         <>
-          <button type="button" className="btn" disabled={busy || url.trim() === ""} onClick={() => void test()}>
-            Probar conexión
-          </button>
           {status?.enabled && (
-            <button type="button" className="btn" disabled={busy} onClick={() => void sync()}>
-              Sincronizar ahora
-            </button>
+            <>
+              <button type="button" className="btn" disabled={busy} onClick={() => void sync()}>
+                Sincronizar ahora
+              </button>
+              <button type="button" className="btn" disabled={busy} onClick={() => void disconnect()}>
+                Desconectar
+              </button>
+            </>
           )}
-          <button type="button" className="btn" onClick={() => flows.dismiss()}>
-            Cancelar
-          </button>
-          <button type="button" className="btn pri" disabled={busy} onClick={() => void save()}>
-            Guardar
+          <button type="button" className="btn pri" onClick={() => flows.dismiss()}>
+            Cerrar
           </button>
         </>
       }
     >
-      <label className="chk">
-        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-        Activar sincronización con mi nube (PC Linux)
-      </label>
-
-      <label className="lbl">
-        URL del servidor de nube
-        <input
-          className="vin"
-          data-autofocus
-          placeholder="https://pc-linux.tailnet.ts.net"
-          value={url}
-          spellCheck={false}
-          onChange={(e) => setUrl(e.target.value)}
-        />
-      </label>
-      {serverInfo?.cloudEnabled && (
-        <div className="hint">
-          Este servidor local tiene la nube activa en <code>http://127.0.0.1:{serverInfo.port}</code>.
-        </div>
-      )}
-
-      <label className="lbl">
-        Token de acceso
-        <input
-          className="vin"
-          type="password"
-          placeholder={status?.hasToken ? "Token guardado (dejá vacío para mantenerlo)" : "Pegá el contenido de cloud.token"}
-          value={token}
-          spellCheck={false}
-          onChange={(e) => setToken(e.target.value)}
-        />
-      </label>
-
-      <label className="chk">
-        <input type="checkbox" checked={autoSync} onChange={(e) => setAutoSync(e.target.checked)} />
-        Sincronizar automáticamente proyectos pendientes, plantillas globales y fuentes
-      </label>
-
-      {testMsg !== null && (
-        <div role={testMsg.ok ? "status" : "alert"} className={testMsg.ok ? "cloud-msg ok" : "browser-error"}>
-          {testMsg.text}
-        </div>
-      )}
-
       {status !== null && status.enabled && (
         <dl className="info-dl">
           <dt>Estado</dt>
@@ -256,6 +296,109 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
           <dt>Conflictos</dt>
           <dd>{status.conflictCount}</dd>
         </dl>
+      )}
+
+      {serverInfo?.cloudEnabled && (
+        <div className="cloud-host-box">
+          <div className="cloud-host-head">
+            <div>
+              <div className="prefs-section">Este equipo es tu servidor de nube</div>
+              <div className="hint">Generá un código temporal de 6 dígitos para vincular tu MacBook por Wi-Fi o Tailscale.</div>
+            </div>
+            <button type="button" className="btn" disabled={busy} onClick={() => void generateHostCode()}>
+              {hostedCode ? "Nuevo código" : "Vincular otro equipo"}
+            </button>
+          </div>
+          {hostedCode !== null && (
+            <div className="cloud-code-box" role="status">
+              <span className="cloud-code">{hostedCode.code}</span>
+              <span className="hint">Ingresá este código en tu otro equipo (válido por 5 min, un solo uso)</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="cloud-discover-section">
+        <div className="cloud-discover-head">
+          <span className="prefs-section">Equipos encontrados</span>
+          <button type="button" className="btn" disabled={scanning || busy} onClick={() => void scan()}>
+            {scanning ? "Buscando…" : "Buscar de nuevo"}
+          </button>
+        </div>
+        {servers.length === 0 ? (
+          <div className="hint">
+            {scanning
+              ? "Buscando servidores de Vector Cloud en Tailscale y red local…"
+              : "No se detectaron equipos automáticamente. Asegurate de tener Vector Cloud activo en tu PC Linux o usá Configuración avanzada."}
+          </div>
+        ) : (
+          <div className="cloud-discover-list">
+            {servers.map((peer) => {
+              const connected = status?.enabled && status.url === peer.url;
+              const askingCode = pairingTarget?.url === peer.url;
+              return (
+                <div key={peer.url} className="cloud-peer">
+                  <div className="cloud-peer-main">
+                    <div>
+                      <b>{peer.name}</b> <span className="badge">{VIA_LABELS[peer.via]}</span>
+                    </div>
+                    {connected ? (
+                      <span className="badge">Conectado</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn pri"
+                        disabled={busy}
+                        onClick={() => {
+                          if (peer.oneClick) void connectPeer(peer);
+                          else {
+                            setPairingTarget(peer);
+                            setPairCodeInput("");
+                            setFeedback(null);
+                          }
+                        }}
+                      >
+                        Conectar
+                      </button>
+                    )}
+                  </div>
+                  {askingCode && (
+                    <div className="cloud-peer-code">
+                      <input
+                        className="vin"
+                        aria-label="Código de 6 dígitos"
+                        placeholder="Código de 6 dígitos (ej. 482-915)"
+                        value={pairCodeInput}
+                        autoFocus
+                        spellCheck={false}
+                        onChange={(e) => setPairCodeInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && pairCodeInput.replace(/\D/g, "").length === 6) {
+                            void connectPeer(peer, pairCodeInput);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn pri"
+                        disabled={busy || pairCodeInput.replace(/\D/g, "").length !== 6}
+                        onClick={() => void connectPeer(peer, pairCodeInput)}
+                      >
+                        Vincular
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {feedback !== null && (
+        <div role={feedback.ok ? "status" : "alert"} className={feedback.ok ? "cloud-msg ok" : "browser-error"}>
+          {feedback.text}
+        </div>
       )}
 
       {status !== null && status.conflicts.length > 0 && (
@@ -277,6 +420,49 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
           ))}
         </div>
       )}
+
+      <details className="cloud-advanced">
+        <summary>Configuración avanzada (URL y token manual)</summary>
+        <div className="cloud-advanced-body">
+          <label className="chk">
+            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+            Activar sincronización con mi nube
+          </label>
+          <label className="lbl">
+            URL del servidor de nube
+            <input
+              className="vin"
+              placeholder="https://pc-linux.tailnet.ts.net"
+              value={url}
+              spellCheck={false}
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          </label>
+          <label className="lbl">
+            Token de acceso
+            <input
+              className="vin"
+              type="password"
+              placeholder={status?.hasToken ? "Token guardado (dejá vacío para mantenerlo)" : "Pegá el contenido de cloud.token"}
+              value={token}
+              spellCheck={false}
+              onChange={(e) => setToken(e.target.value)}
+            />
+          </label>
+          <label className="chk">
+            <input type="checkbox" checked={autoSync} onChange={(e) => setAutoSync(e.target.checked)} />
+            Sincronizar automáticamente proyectos pendientes, plantillas globales y fuentes
+          </label>
+          <div className="cloud-advanced-actions">
+            <button type="button" className="btn" disabled={busy || url.trim() === ""} onClick={() => void test()}>
+              Probar conexión
+            </button>
+            <button type="button" className="btn pri" disabled={busy} onClick={() => void saveManual()}>
+              Guardar configuración
+            </button>
+          </div>
+        </div>
+      </details>
     </Dialog>
   );
 }

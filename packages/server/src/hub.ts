@@ -3,8 +3,9 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import type { Duplex } from "node:stream";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
-import { handleApi, type ServerInfo } from "./api";
+import { handleApi, type LocalCloudBridge, type ServerInfo } from "./api";
 import { handleCloudApi } from "./cloud/api";
+import { CloudPairingManager, isTrustedTailscaleUser, startLanBeacon, type LanBeacon } from "./cloud/pairing";
 import type { CloudStorage } from "./cloud/storage";
 import type { CloudSyncManager } from "./cloud/sync";
 import { canonicalPath } from "./paths";
@@ -46,8 +47,16 @@ export type StartServerOptions = {
   editorDir?: string;
   /** Path to the hub discovery file if written by the caller (reported in `/api/server/info`). */
   hubFile?: string | null;
-  /** Enables `/api/cloud/*` backed by `storage`, protected by `token`. */
-  cloud?: { storage: CloudStorage; token?: string };
+  /** Enables `/api/cloud/*` backed by `storage`, protected by `token` / pairing / Tailscale identity. */
+  cloud?: {
+    storage: CloudStorage;
+    token?: string;
+    pairing?: CloudPairingManager;
+    tailscaleUser?: string;
+    serverName?: string;
+    /** Enables UDP LAN discovery beacon (default true when binding non-loopback). */
+    lanDiscovery?: boolean;
+  };
   /** Local cloud sync client + offline cache (exposed on loopback `/api/cloud-sync/*`). */
   cloudSync?: CloudSyncManager;
   workspace: Workspace;
@@ -323,6 +332,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   }
 
   const bindHost = opts.host ?? DEFAULT_HOST;
+  const pairing = opts.cloud !== undefined ? (opts.cloud.pairing ?? new CloudPairingManager()) : undefined;
   const extraHosts = new Set<string>(
     (opts.allowedHosts ?? []).map((h) => h.trim().toLowerCase()).filter((h) => h !== ""),
   );
@@ -340,7 +350,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     return actualPort === 80 && (host === "127.0.0.1" || host === "localhost" || host === "[::1]");
   };
 
-  /** Loopback or explicitly allowed Tailscale/LAN host headers (for `/health` and `/api/cloud/*`). */
+  /** Loopback, explicitly allowed hosts, or trusted `tailscale serve` loopback proxy (`*.ts.net`). */
   const cloudHostAllowed = (req: IncomingMessage) => {
     if (localHostAllowed(req)) return true;
     const host = req.headers.host?.toLowerCase();
@@ -348,6 +358,26 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     if (extraHosts.has(host)) return true;
     for (const h of extraHosts) {
       if (host === `${h}:${actualPort}`) return true;
+    }
+    const isLoopbackRemote = isLoopbackHost(req.socket.remoteAddress ?? "");
+    if (
+      isLoopbackRemote &&
+      /^[a-z0-9.-]+\.ts\.net(?::\d+)?$/.test(host) &&
+      (isTrustedTailscaleUser(req, opts.cloud?.tailscaleUser, true) || req.url?.startsWith("/api/cloud/info"))
+    ) {
+      return true;
+    }
+    // When binding 0.0.0.0 / :: with cloud enabled, accept private LAN IP Host headers (for LAN discovery + 6-digit pairing).
+    if (
+      opts.cloud !== undefined &&
+      (bindHost === "0.0.0.0" || bindHost === "::") &&
+      /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)\d+\.\d+(?::\d+)?$/.test(host)
+    ) {
+      const bare = host.includes(":") ? host.slice(0, host.lastIndexOf(":")) : host;
+      const portPart = host.includes(":") ? host.slice(host.lastIndexOf(":") + 1) : undefined;
+      if (portPart === undefined ? actualPort === 80 : Number(portPart) === actualPort) {
+        return bare.length > 0;
+      }
     }
     return false;
   };
@@ -414,7 +444,11 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       }
       void handleCloudApi(req, res, new URL(req.url ?? "/", "http://127.0.0.1"), opts.cloud.storage, {
         version: VERSION,
+        isLoopbackRemote: isLoopbackHost(req.socket.remoteAddress ?? ""),
         ...(opts.cloud.token !== undefined ? { token: opts.cloud.token } : {}),
+        ...(pairing !== undefined ? { pairing } : {}),
+        ...(opts.cloud.tailscaleUser !== undefined ? { tailscaleUser: opts.cloud.tailscaleUser } : {}),
+        ...(opts.cloud.serverName !== undefined ? { serverName: opts.cloud.serverName } : {}),
       });
       return;
     }
@@ -457,10 +491,19 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
           editorClients,
         };
       };
+      const localCloud: LocalCloudBridge | undefined =
+        opts.cloud !== undefined && pairing !== undefined
+          ? {
+              url: `http://127.0.0.1:${actualPort}`,
+              ...(opts.cloud.token !== undefined ? { token: opts.cloud.token } : {}),
+              pairing,
+            }
+          : undefined;
       void handleApi(res, new URL(req.url ?? "/", "http://127.0.0.1"), workspace, workspace.systemFonts, {
         req,
         serverInfo,
         ...(opts.cloudSync !== undefined ? { cloudSync: opts.cloudSync } : {}),
+        ...(localCloud !== undefined ? { localCloud } : {}),
       });
       return;
     }
@@ -498,10 +541,20 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   const displayHost = bindHost === "0.0.0.0" || bindHost === "::" ? DEFAULT_HOST : bindHost;
   const url = `http://${displayHost}:${actualPort}`;
 
+  let beacon: LanBeacon | null = null;
+  if (opts.cloud !== undefined && (opts.cloud.lanDiscovery ?? !isLoopbackHost(bindHost))) {
+    beacon = await startLanBeacon({
+      httpPort: actualPort,
+      version: VERSION,
+      ...(opts.cloud.serverName !== undefined ? { serverName: opts.cloud.serverName } : {}),
+    });
+  }
+
   let closing: Promise<void> | undefined;
   const close = () =>
     (closing ??= (async () => {
       stopEvents();
+      if (beacon !== null) await beacon.close();
       for (const ws of clients.keys()) ws.terminate();
       await new Promise<void>((r) => wss.close(() => r()));
       await new Promise<void>((r) => {

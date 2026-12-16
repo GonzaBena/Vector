@@ -2202,3 +2202,84 @@ button:focus-visible {
   background: rgba(240, 173, 78, 0.18);
   color: var(--unsaved);
 }
+
+.cloud-host-box,
+.cloud-discover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--field-bg);
+}
+.cloud-host-head,
+.cloud-discover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cloud-code-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 6px;
+  background: rgba(76, 141, 255, 0.1);
+  border: 1px solid rgba(76, 141, 255, 0.35);
+}
+.cloud-code {
+  font: 700 26px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.12em;
+  color: var(--text);
+}
+.cloud-discover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cloud-peer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+}
+.cloud-peer-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cloud-peer-code {
+  display: flex;
+  gap: 8px;
+}
+.cloud-peer-code .vin {
+  flex: 1;
+}
+.cloud-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.cloud-advanced > summary {
+  cursor: pointer;
+  color: var(--text-soft);
+  font-size: 12px;
+  user-select: none;
+}
+.cloud-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.cloud-advanced-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../src/App";
-import type { CloudApi, CloudIndexEntry, CloudSyncStatus, DirListing, FileApi } from "../src/net/api";
+import type { CloudApi, CloudIndexEntry, CloudSyncStatus, DirListing, DiscoveredCloudServer, FileApi } from "../src/net/api";
 import { fakeStore } from "./fake-hub";
 
 const HOME = "/home/u";
@@ -49,6 +49,7 @@ function makeFakeCloud(opts: {
   status?: CloudSyncStatus;
   projects?: CloudIndexEntry[];
   templates?: CloudIndexEntry[];
+  discovered?: DiscoveredCloudServer[];
 } = {}) {
   const status = opts.status ?? makeCloudStatus();
   const projects = opts.projects ?? [makeItem({ id: "tete.vct", name: "tete.vct", localPath: "/cache/projects/tete.vct" })];
@@ -60,11 +61,15 @@ function makeFakeCloud(opts: {
       localPath: "/cache/templates/funko-base.vctt",
     }),
   ];
+  const discovered = opts.discovered ?? [];
   const cloud: CloudApi = {
     status: vi.fn(async () => status),
     updateConfig: vi.fn(async (patch) => ({ ...status, ...patch })),
     testConnection: vi.fn(async () => ({ ok: true, version: "0.1.0" })),
     syncNow: vi.fn(async () => status),
+    discover: vi.fn(async () => discovered),
+    startPairing: vi.fn(async () => ({ code: "482-915", expiresAt: Date.now() + 300_000 })),
+    pairConnect: vi.fn(async (url) => ({ ...status, enabled: true, url, online: true })),
     listItems: vi.fn(async (kind) => (kind === "project" ? projects : templates)),
     prepareOpen: vi.fn(async (kind, id) => ({
       path: `/cache/${kind === "project" ? "projects" : "templates"}/${id}`,
@@ -90,6 +95,8 @@ async function setupCloud(opts: {
   status?: CloudSyncStatus;
   projects?: CloudIndexEntry[];
   templates?: CloudIndexEntry[];
+  discovered?: DiscoveredCloudServer[];
+  cloudEnabledHost?: boolean;
 } = {}) {
   const { store, hub } = fakeStore();
   const cloud = makeFakeCloud(opts);
@@ -97,6 +104,20 @@ async function setupCloud(opts: {
     listDir: vi.fn(async (d?: string): Promise<DirListing> => ({ dir: d ?? HOME, parent: "/", entries: [] })),
     health: vi.fn(async () => ({ version: "0.1.0" })),
     pdfInfo: vi.fn(async () => ({ pageCount: 0, pages: [] })),
+    ...(opts.cloudEnabledHost
+      ? {
+          serverInfo: vi.fn(async () => ({
+            version: "0.1.0",
+            port: 7431,
+            pid: 1,
+            hubFile: null,
+            cloudEnabled: true,
+            openDocuments: [],
+            mcpClients: 0,
+            editorClients: 0,
+          })),
+        }
+      : {}),
     cloud,
   };
   render(<App store={store} api={api} />);
@@ -115,14 +136,50 @@ afterEach(() => {
 });
 
 describe("Vector Cloud UI", () => {
-  it("shows the cloud status pill in the top bar and opens CloudConfigDialog on click", async () => {
-    const { cloud } = await setupCloud();
-    const pill = await screen.findByRole("button", { name: /Nube conectada/ });
-    fireEvent.click(pill);
+  it("discovers peers for 1-click Tailscale connect, 6-digit LAN pairing, and host pairing code generation", async () => {
+    const { cloud } = await setupCloud({
+      status: makeCloudStatus({ enabled: false, url: "" }),
+      cloudEnabledHost: true,
+      discovered: [
+        {
+          url: "https://atlas-linux.ts.net",
+          name: "atlas-linux",
+          version: "0.1.0",
+          via: "tailscale-serve",
+          oneClick: true,
+          pairingActive: false,
+        },
+        {
+          url: "http://192.168.1.20:7431",
+          name: "atlas-lan",
+          version: "0.1.0",
+          via: "lan",
+          oneClick: false,
+          pairingActive: true,
+        },
+      ],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Configuración" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Nube/ }));
     const d = await screen.findByRole("dialog", { name: "Vector Cloud (Nube personal)" });
-    fireEvent.click(within(d).getByRole("button", { name: "Probar conexión" }));
-    await waitFor(() => expect(cloud.testConnection).toHaveBeenCalled());
-    expect(await within(d).findByText(/Conexión exitosa/)).toBeTruthy();
+
+    // Host machine can generate a 6-digit code
+    const genBtn = await within(d).findByRole("button", { name: "Vincular otro equipo" });
+    fireEvent.click(genBtn);
+    expect(await within(d).findByText("482-915")).toBeTruthy();
+
+    // 1-click Tailscale peer connects directly with zero typing
+    const tsPeer = (await within(d).findByText("atlas-linux")).closest(".cloud-peer")! as HTMLElement;
+    fireEvent.click(within(tsPeer).getByRole("button", { name: "Conectar" }));
+    await waitFor(() => expect(cloud.pairConnect).toHaveBeenCalledWith("https://atlas-linux.ts.net", undefined));
+
+    // LAN peer prompts for 6-digit code
+    const lanPeer = within(d).getByText("atlas-lan").closest(".cloud-peer")! as HTMLElement;
+    fireEvent.click(within(lanPeer).getByRole("button", { name: "Conectar" }));
+    fireEvent.change(within(lanPeer).getByLabelText("Código de 6 dígitos"), { target: { value: "482-915" } });
+    fireEvent.click(within(lanPeer).getByRole("button", { name: "Vincular" }));
+    await waitFor(() => expect(cloud.pairConnect).toHaveBeenCalledWith("http://192.168.1.20:7431", "482-915"));
   });
 
   it("Abrir shows Local, Mi Nube, and Plantillas globales tabs and lets you open or use a global template", async () => {

@@ -185,11 +185,28 @@ export type CloudConfigPatch = {
   autoSync?: boolean;
 };
 
+export type DiscoveredCloudServer = {
+  url: string;
+  name: string;
+  version: string;
+  via: "local" | "tailscale-serve" | "tailscale" | "lan";
+  oneClick: boolean;
+  pairingActive: boolean;
+};
+
+export type ActivePairing = {
+  code: string;
+  expiresAt: number;
+};
+
 export type CloudApi = {
   status(): Promise<CloudSyncStatus>;
   updateConfig(patch: CloudConfigPatch): Promise<CloudSyncStatus>;
   testConnection(url: string, token?: string): Promise<{ ok: boolean; version?: string; error?: string }>;
   syncNow(): Promise<CloudSyncStatus>;
+  discover?(): Promise<DiscoveredCloudServer[]>;
+  startPairing?(): Promise<ActivePairing>;
+  pairConnect?(url: string, code?: string): Promise<CloudSyncStatus>;
   listItems(kind: CloudItemKind): Promise<CloudIndexEntry[]>;
   prepareOpen(kind: CloudItemKind, id: string): Promise<{ path: string; entry: CloudIndexEntry }>;
   prepareTarget(kind: CloudItemKind, id: string): Promise<{ path: string; id: string; exists: boolean }>;
@@ -212,6 +229,11 @@ export const cloudApi: CloudApi = {
       error?: string;
     },
   syncNow: async () => (await (await post("/api/cloud-sync/sync", {})).json()) as CloudSyncStatus,
+  discover: async () =>
+    ((await (await get("/api/cloud-sync/discover", {})).json()) as { servers: DiscoveredCloudServer[] }).servers,
+  startPairing: async () => (await (await post("/api/cloud-sync/pair/start", {})).json()) as ActivePairing,
+  pairConnect: async (url, code) =>
+    (await (await post("/api/cloud-sync/pair/connect", { url, ...(code !== undefined ? { code } : {}) })).json()) as CloudSyncStatus,
   listItems: async (kind) =>
     ((await (await get("/api/cloud-sync/items", { kind })).json()) as { items: CloudIndexEntry[] }).items,
   prepareOpen: async (kind, id) =>

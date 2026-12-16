@@ -353,6 +353,13 @@ export class FileFlows {
     return cloud;
   }
 
+  async pairCloud(url: string, code?: string): Promise<CloudSyncStatus | null> {
+    if (!this.api.cloud?.pairConnect) return null;
+    const cloud = await this.api.cloud.pairConnect(url, code);
+    this.update({ cloud });
+    return cloud;
+  }
+
   async syncCloud(): Promise<CloudSyncStatus | null> {
     if (!this.api.cloud) return null;
     try {

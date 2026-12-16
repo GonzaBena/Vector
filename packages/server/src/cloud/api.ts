@@ -1,5 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { hostname } from "node:os";
+import { isTrustedTailscaleUser, type CloudPairingManager } from "./pairing";
 import {
   CloudError,
   MAX_CLOUD_FILE_BYTES,
@@ -11,8 +13,15 @@ import {
 
 export type CloudApiOptions = {
   version: string;
-  /** When set, every `/api/cloud/*` request must present `Authorization: Bearer <token>`. */
+  serverName?: string;
+  /** When set, `/api/cloud/*` requires `Authorization: Bearer <token>` (or trusted Tailscale identity). */
   token?: string;
+  /** Manages short-lived 6-digit pairing codes for `/api/cloud/pair/claim`. */
+  pairing?: CloudPairingManager;
+  /** Tailscale login allowed for 1-click pairing & auth when proxied via loopback `tailscale serve`. */
+  tailscaleUser?: string;
+  /** Whether the underlying TCP socket is loopback (required before trusting `Tailscale-User-Login`). */
+  isLoopbackRemote?: boolean;
 };
 
 const MAX_JSON_BYTES = 64 * 1024;
@@ -131,7 +140,62 @@ export async function handleCloudApi(
   storage: CloudStorage,
   opts: CloudApiOptions,
 ): Promise<void> {
-  if (!isAuthorizedBearer(req, opts.token)) {
+  const method = req.method ?? "GET";
+  const pathname = url.pathname;
+  const serverName = opts.serverName ?? hostname();
+  const trustedTailscale = isTrustedTailscaleUser(req, opts.tailscaleUser, Boolean(opts.isLoopbackRemote));
+
+  // Unauthenticated discovery & pairing endpoints (only reachable on allowed hosts; leak no files or tokens).
+  if (pathname === "/api/cloud/info") {
+    if (method !== "GET") {
+      res.writeHead(405, { allow: "GET" });
+      res.end();
+      return;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      name: serverName,
+      version: opts.version,
+      tailscaleAuth: Boolean(opts.tailscaleUser),
+      pairingActive: opts.pairing?.isActive() ?? false,
+    });
+    return;
+  }
+
+  if (pathname === "/api/cloud/pair/claim") {
+    if (method !== "POST") {
+      res.writeHead(405, { allow: "POST" });
+      res.end();
+      return;
+    }
+    try {
+      const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
+      const code = typeof body.code === "string" ? body.code : undefined;
+      const authorized = trustedTailscale || (opts.pairing?.claim(code) ?? false);
+      if (!authorized) {
+        sendJson(res, 401, {
+          code: "INVALID_PAIR_CODE",
+          detail: "código inválido o vencido; generá uno nuevo en tu PC Linux",
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        name: serverName,
+        version: opts.version,
+        token: opts.token ?? "",
+      });
+    } catch (e) {
+      if (e instanceof CloudError) {
+        sendJson(res, e.status, { code: e.code, ...(e.detail !== undefined ? { detail: e.detail } : {}) });
+        return;
+      }
+      sendJson(res, 500, { code: "INTERNAL_ERROR", detail: e instanceof Error ? e.message : String(e) });
+    }
+    return;
+  }
+
+  if (!trustedTailscale && !isAuthorizedBearer(req, opts.token)) {
     sendJson(
       res,
       401,
@@ -140,9 +204,6 @@ export async function handleCloudApi(
     );
     return;
   }
-
-  const method = req.method ?? "GET";
-  const pathname = url.pathname;
 
   try {
     if (pathname === "/api/cloud/health") {
