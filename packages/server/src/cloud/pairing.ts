@@ -136,9 +136,16 @@ type TailscaleStatusJson = {
   >;
 };
 
-export function readTailscaleStatus(timeoutMs = 2000): Promise<TailscaleStatusJson | null> {
+const TAILSCALE_BINARIES = [
+  "tailscale",
+  "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+  "/opt/homebrew/bin/tailscale",
+  "/usr/local/bin/tailscale",
+] as const;
+
+function execTailscaleStatus(bin: string, timeoutMs: number): Promise<TailscaleStatusJson | null> {
   return new Promise((resolve) => {
-    execFile("tailscale", ["status", "--json"], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+    execFile(bin, ["status", "--json"], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       if (err) return resolve(null);
       try {
         resolve(JSON.parse(stdout) as TailscaleStatusJson);
@@ -147,6 +154,15 @@ export function readTailscaleStatus(timeoutMs = 2000): Promise<TailscaleStatusJs
       }
     });
   });
+}
+
+/** Runs `tailscale status --json`, checking standard macOS App Store & Homebrew paths when not in PATH. */
+export async function readTailscaleStatus(timeoutMs = 2500): Promise<TailscaleStatusJson | null> {
+  for (const bin of TAILSCALE_BINARIES) {
+    const res = await execTailscaleStatus(bin, timeoutMs);
+    if (res !== null) return res;
+  }
+  return null;
 }
 
 /** Detects the local Tailscale account login name (for 1-click `tailscale serve` auth), or `undefined`. */
@@ -353,7 +369,7 @@ export async function discoverCloudServers(
 ): Promise<DiscoveredCloudServer[]> {
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
   const defaultPort = opts.defaultPort ?? 7431;
-  const probeTimeoutMs = opts.probeTimeoutMs ?? 1500;
+  const probeTimeoutMs = opts.probeTimeoutMs ?? 4000;
   const results: DiscoveredCloudServer[] = [];
   const seenUrls = new Set<string>();
 
