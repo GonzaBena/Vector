@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRect } from "@vector/core";
 import { App } from "../src/App";
+import type { FileApi } from "../src/net/api";
 import { ROTATE_CURSOR } from "../src/view/cursors";
 import { fakeStore, idleApi } from "./fake-hub";
 
@@ -438,15 +439,91 @@ describe("dropping files", () => {
     expect((pastes[0]!.assets as { mime: string }[]).map((a) => a.mime)).toEqual(["image/png", "image/jpeg"]);
   });
 
-  it("tells to use Archivo › Importar for a PDF", async () => {
-    const { store, hub } = await openApp();
-    const notices: unknown[] = [];
-    store.onNotice((n) => notices.push(n));
+  it("dropping a 1-page PDF queries pdfInfoBytes and imports directly with page 1", async () => {
+    const { store, hub } = fakeStore();
+    const api: FileApi = {
+      ...idleApi,
+      pdfInfoBytes: vi.fn(async () => ({ pageCount: 1, pages: [{ width: 210, height: 297 }] })),
+    };
+    const origRequest = hub.request.bind(hub);
+    const spy = vi.spyOn(hub, "request").mockImplementation(async (op: Record<string, unknown>) => {
+      if (op.op === "importPdf") return { ids: ["ref-1"], summary: {} } as never;
+      return origRequest(op as never);
+    });
+    render(<App store={store} api={api} />);
+    await act(async () => {
+      await store.open(hub.path);
+    });
+    const host = screen.getByRole("img", { name: "Lienzo" }).parentElement!;
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46]); // %PDF
+    await act(async () => {
+      drop(host, [new File([pdfBytes], "troquel.pdf", { type: "application/pdf" })]);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(api.pdfInfoBytes).toHaveBeenCalledTimes(1);
+    const req = spy.mock.calls.map((c) => c[0] as Record<string, unknown>).find((r) => r.op === "importPdf");
+    expect(req).toMatchObject({ op: "importPdf", fileName: "troquel.pdf", page: 1, label: "Importar" });
+    expect(typeof req?.pdfData).toBe("string");
+    expect(req?.center).toEqual({ x: expect.any(Number), y: expect.any(Number) });
+  });
+
+  it("dropping a 3-page PDF opens DropPdfDialog and imports the chosen page", async () => {
+    const { store, hub } = fakeStore();
+    const api: FileApi = {
+      ...idleApi,
+      pdfInfoBytes: vi.fn(async () => ({
+        pageCount: 3,
+        pages: [
+          { width: 210, height: 297 },
+          { width: 297, height: 210 },
+          { width: 100, height: 100 },
+        ],
+      })),
+    };
+    const origRequest = hub.request.bind(hub);
+    const spy = vi.spyOn(hub, "request").mockImplementation(async (op: Record<string, unknown>) => {
+      if (op.op === "importPdf") return { ids: ["ref-2"], summary: {} } as never;
+      return origRequest(op as never);
+    });
+    render(<App store={store} api={api} />);
+    await act(async () => {
+      await store.open(hub.path);
+    });
     const host = screen.getByRole("img", { name: "Lienzo" }).parentElement!;
     await act(async () => {
-      drop(host, [new File([new Uint8Array(4)], "x.pdf", { type: "application/pdf" })]);
+      drop(host, [new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "catalogo.pdf", { type: "application/pdf" })]);
+      await new Promise((r) => setTimeout(r, 20));
     });
-    expect(hub.requests.some((r) => r.op === "pasteNodes")).toBe(false);
-    expect(notices).toEqual([expect.objectContaining({ message: "Para importar un PDF usá Archivo › Importar" })]);
+    const dlg = await screen.findByRole("dialog", { name: "Importar PDF" });
+    fireEvent.click(within(dlg).getByRole("option", { name: /Página 2/ }));
+    fireEvent.click(within(dlg).getByRole("button", { name: "Importar" }));
+    await waitFor(() => expect(spy.mock.calls.some((c) => (c[0] as Record<string, unknown>).op === "importPdf")).toBe(true));
+    const req = spy.mock.calls.map((c) => c[0] as Record<string, unknown>).find((r) => r.op === "importPdf");
+    expect(req).toMatchObject({ op: "importPdf", fileName: "catalogo.pdf", page: 2, label: "Importar" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("rejects a dropped PDF larger than 45 MB with a notice and sends nothing", async () => {
+    const { store, hub } = fakeStore();
+    const api: FileApi = {
+      ...idleApi,
+      pdfInfoBytes: vi.fn(async () => ({ pageCount: 1, pages: [{ width: 210, height: 297 }] })),
+    };
+    const notices: unknown[] = [];
+    store.onNotice((n) => notices.push(n));
+    render(<App store={store} api={api} />);
+    await act(async () => {
+      await store.open(hub.path);
+    });
+    const host = screen.getByRole("img", { name: "Lienzo" }).parentElement!;
+    const huge = new File([new Uint8Array(4)], "enorme.pdf", { type: "application/pdf" });
+    Object.defineProperty(huge, "size", { value: 46 * 1024 * 1024 });
+    await act(async () => {
+      drop(host, [huge]);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(api.pdfInfoBytes).not.toHaveBeenCalled();
+    expect(hub.requests.some((r) => r.op === "importPdf")).toBe(false);
+    expect(notices).toEqual([expect.objectContaining({ kind: "error", message: expect.stringMatching(/45 MB/) })]);
   });
 });

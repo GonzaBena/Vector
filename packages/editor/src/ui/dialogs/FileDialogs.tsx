@@ -4,6 +4,7 @@ import type { ActionRegistry } from "../../actions/registry";
 import type { Selection } from "../../edit/selection";
 import type { ViewState } from "../../view/view-state";
 import { ColorModeDialog } from "./ColorModeDialog";
+import { DropPdfDialog } from "./DropPdfDialog";
 import { FileChangedDialog } from "./FileChangedDialog";
 import { ExportDialog } from "./ExportDialog";
 import { FileExistsDialog } from "./FileExistsDialog";
@@ -31,6 +32,17 @@ export function FileDialogs({ flows, registry, view, selection }: Props) {
       return <NewDialog flows={flows} />;
     case "import":
       return <ImportDialog flows={flows} view={view} selection={selection} {...(d.pickImage ? { pickImage: d.pickImage } : {})} />;
+    case "dropPdf":
+      return (
+        <DropPdfDialog
+          flows={flows}
+          selection={selection}
+          fileName={d.fileName}
+          pdfData={d.pdfData}
+          info={d.info}
+          {...(d.center === undefined ? {} : { center: d.center })}
+        />
+      );
     case "export":
       return <ExportDialog flows={flows} />;
     case "saveAs": {

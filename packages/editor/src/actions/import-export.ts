@@ -1,7 +1,8 @@
 import type { Layer, Point, VectorDocument } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
+import { toBase64 } from "../edit/clipboard";
 import type { Selection } from "../edit/selection";
-import { ApiError } from "../net/api";
+import { ApiError, pdfInfoBytes } from "../net/api";
 import { HubError } from "../net/hub-client";
 import { formatBytes } from "../ui/Toasts";
 import { pickTarget } from "../tools/shape";
@@ -87,6 +88,9 @@ export async function importImageAsset(store: DocStore, imagePath: string): Prom
   return r.assetId ?? null;
 }
 
+/** Maximum size of a PDF dropped onto the canvas (matches server's 45 MB cap). */
+export const MAX_DROP_PDF_BYTES = 45 * 1024 * 1024;
+
 /** Imports page `page` (1-based) of the PDF at `pdfPath` as a reference and selects it (false: the document changed meanwhile). */
 export async function importPdfPage(store: DocStore, selection: Selection, pdfPath: string, page: number): Promise<boolean> {
   const { document: doc, path } = store.getSnapshot();
@@ -95,6 +99,67 @@ export async function importPdfPage(store: DocStore, selection: Selection, pdfPa
   if (store.getSnapshot().path !== path) return false;
   if (r.ids !== undefined && r.ids.length > 0) selection.set(r.ids);
   return true;
+}
+
+/** Imports page `page` (1-based) of a PDF sent as base64 bytes as a reference and selects it. */
+export async function importPdfBytes(
+  store: DocStore,
+  selection: Selection,
+  pdfData: string,
+  fileName: string,
+  page: number,
+  center?: Point,
+): Promise<boolean> {
+  const { document: doc, path } = store.getSnapshot();
+  const parentId = doc === null ? undefined : importLayer(doc, selection);
+  const r = await store.op<EditResult>({
+    op: "importPdf",
+    label: "Importar",
+    pdfData,
+    fileName,
+    page,
+    ...(center === undefined ? {} : { center }),
+    ...(parentId === undefined ? {} : { parentId }),
+  });
+  if (store.getSnapshot().path !== path) return false;
+  if (r.ids !== undefined && r.ids.length > 0) selection.set(r.ids);
+  return true;
+}
+
+async function readFileBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === "function") return new Uint8Array(await file.arrayBuffer());
+  return new Uint8Array(await new Response(file).arrayBuffer());
+}
+
+/** Handles a `.pdf` file dropped on the canvas: 1 page imports directly, multi-page opens DropPdfDialog. */
+export async function dropPdfFile(
+  store: DocStore,
+  selection: Selection,
+  file: File,
+  center?: Point,
+  flows?: FileFlows,
+): Promise<void> {
+  if (file.size > MAX_DROP_PDF_BYTES) {
+    store.report({ kind: "error", code: "INVALID_PDF", message: `«${file.name}» supera el límite de 45 MB` });
+    return;
+  }
+  const docPath = store.getSnapshot().path;
+  if (docPath === null) return;
+  try {
+    const bytes = await readFileBytes(file);
+    const pdfData = toBase64(bytes);
+    const infoFn = flows?.api.pdfInfoBytes ?? pdfInfoBytes;
+    const info = await infoFn(pdfData);
+    if (store.getSnapshot().path !== docPath) return;
+    if (info.pageCount <= 1 || flows === undefined) {
+      await importPdfBytes(store, selection, pdfData, file.name, 1, center);
+    } else {
+      flows.show({ kind: "dropPdf", fileName: file.name, pdfData, info, ...(center === undefined ? {} : { center }) });
+    }
+  } catch (e) {
+    const code = e instanceof ApiError || e instanceof HubError ? e.code : "INVALID_PDF";
+    store.report({ kind: "error", code, message: operationError(e) });
+  }
 }
 
 /** `name` with the extension of `format` (a previous export extension is replaced). */

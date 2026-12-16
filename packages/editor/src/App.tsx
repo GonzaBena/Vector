@@ -139,7 +139,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
       <div className="app-body">
         <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} />
         <main className="canvas-area">
-          <CanvasView selection={selection} registry={actions} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
+          <CanvasView selection={selection} registry={actions} flows={flows} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
           <Toasts />
         </main>
         {viewSnap.panel && (

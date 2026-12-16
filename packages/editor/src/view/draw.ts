@@ -326,6 +326,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
   if (overlay.text) drawTextEditing(ctx, overlay.text, viewport);
   if (overlay.outline) drawOutline(ctx, overlay.outline, viewport);
   if (overlay.nodes) drawNodes(ctx, overlay.nodes, viewport);
+  if (overlay.closeTarget) drawCloseTarget(ctx, overlay.closeTarget, viewport);
   if (overlay.corners) drawCorners(ctx, overlay.corners, viewport);
   if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label);
   if (overlay.hint) drawHint(ctx, overlay.hint, viewport);
@@ -454,6 +455,20 @@ function drawNodes(ctx: CanvasRenderingContext2D, nodes: NonNullable<Overlay["no
     ctx.fillRect(p.x - half, p.y - half, NODE_PX, NODE_PX);
     ctx.strokeRect(p.x - half, p.y - half, NODE_PX, NODE_PX);
   }
+  ctx.restore();
+}
+
+/** Circular highlight ring around the pen tool's closing target node. */
+function drawCloseTarget(ctx: CanvasRenderingContext2D, target: Point, viewport: Viewport): void {
+  const p = viewport.toScreen(target);
+  ctx.save();
+  ctx.strokeStyle = ACCENT;
+  ctx.fillStyle = "rgba(76, 141, 255, 0.2)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
   ctx.restore();
 }
 

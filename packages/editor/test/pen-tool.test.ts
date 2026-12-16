@@ -5,6 +5,7 @@ import { Selection } from "../src/edit/selection";
 import { Snapper } from "../src/edit/snapper";
 import { penTool } from "../src/tools/pen";
 import type { Overlay, ToolContext, ToolPointer } from "../src/tools/types";
+import { PEN_CLOSE_CURSOR, PEN_CONTINUE_CURSOR } from "../src/view/cursors";
 import { ViewState } from "../src/view/view-state";
 import { FakeDocStore } from "./fake-doc-store";
 
@@ -255,5 +256,90 @@ describe("pen tool", () => {
     const cmds = s.fake.execs[0]!.commands;
     expect(cmds.map((c) => c.type)).toEqual(["createLayer", "createNode"]);
     expect((cmds[0] as Extract<Command, { type: "createLayer" }>).layer.name).toBe("Capa 1");
+  });
+
+  it("continues an open path from its last point, adds a 3rd point and closes it via updateNode", async () => {
+    const s = setup();
+    const t = penTool();
+    // Draw an open 2-point path from (10, 10) to (30, 10) and finish with Enter.
+    click(s, t, { x: 10, y: 10 });
+    click(s, t, { x: 30, y: 10 });
+    t.onKey!(key("Enter"), s.ctx);
+    await tick();
+    const created = made(s);
+    expect(created.subpaths[0]!.closed).toBe(false);
+
+    // Idle hover over its endpoint shows the continue cursor.
+    expect(t.cursorAt!({ screen: s.ctx.viewport.toScreen({ x: 30, y: 10 }), alt: false }, s.ctx)).toBe(PEN_CONTINUE_CURSOR);
+
+    // Click last point, add (30, 30), then close on (10, 10).
+    click(s, t, { x: 30, y: 10 });
+    click(s, t, { x: 30, y: 30 });
+    click(s, t, { x: 10, y: 10 });
+    await tick();
+
+    expect(s.fake.execs).toHaveLength(2);
+    expect(s.fake.execs[1]!.label).toBe("Trazado");
+    expect(s.fake.execs[1]!.commands).toHaveLength(1);
+    const upd = s.fake.execs[1]!.commands[0] as Extract<Command, { type: "updateNode" }>;
+    expect(upd.type).toBe("updateNode");
+    expect(upd.id).toBe(created.id);
+    const updated = s.fake.doc.layers[0]!.children.find((n) => n.id === created.id) as PathNode;
+    expect(updated.subpaths[0]!.closed).toBe(true);
+    expect(updated.subpaths[0]!.points.map((p) => [p.x, p.y])).toEqual([
+      [0, 0],
+      [20, 0],
+      [20, 20],
+    ]);
+  });
+
+  it("continues an open path from its first point (reversing handles), adds a 3rd point and closes it", async () => {
+    const s = setup();
+    const t = penTool();
+    // Draw an open 2-point path from (10, 10) to (30, 10).
+    click(s, t, { x: 10, y: 10 });
+    click(s, t, { x: 30, y: 10 });
+    t.onKey!(key("Enter"), s.ctx);
+    await tick();
+    const created = made(s);
+
+    // Hovering the first point also shows continue cursor.
+    expect(t.cursorAt!({ screen: s.ctx.viewport.toScreen({ x: 10, y: 10 }), alt: false }, s.ctx)).toBe(PEN_CONTINUE_CURSOR);
+
+    // Click first point (10, 10), add (10, 30), and close on the opposite endpoint (30, 10).
+    click(s, t, { x: 10, y: 10 });
+    click(s, t, { x: 10, y: 30 });
+    click(s, t, { x: 30, y: 10 });
+    await tick();
+
+    expect(s.fake.execs).toHaveLength(2);
+    const upd = s.fake.execs[1]!.commands[0] as Extract<Command, { type: "updateNode" }>;
+    expect(upd.type).toBe("updateNode");
+    expect(upd.id).toBe(created.id);
+    const updated = s.fake.doc.layers[0]!.children.find((n) => n.id === created.id) as PathNode;
+    expect(updated.subpaths[0]!.closed).toBe(true);
+    expect(updated.subpaths[0]!.points).toHaveLength(3);
+  });
+
+  it("hovering near the first node with >= 2 nodes snaps magnetically, sets closeTarget and returns PEN_CLOSE_CURSOR", () => {
+    const s = setup();
+    const t = penTool();
+    click(s, t, { x: 10, y: 10 });
+    click(s, t, { x: 30, y: 10 });
+    const firstScreen = s.ctx.viewport.toScreen({ x: 10, y: 10 });
+    const nearScreen = { x: firstScreen.x + 2, y: firstScreen.y - 2 };
+    const nearPage = s.ctx.viewport.toPage(nearScreen);
+
+    expect(t.cursorAt!({ screen: nearScreen, alt: false }, s.ctx)).toBe(PEN_CLOSE_CURSOR);
+    t.onHover!({ ...s.at(nearPage), screen: nearScreen }, s.ctx);
+    const o = t.overlay!(s.ctx)!;
+    expect(o.closeTarget).toEqual({ x: 10, y: 10 });
+    expect(o.outline![0]!.at(-1)).toMatchObject({ type: "L", x: 10, y: 10 });
+
+    // Moving away clears closeTarget and returns crosshair.
+    const far = s.at({ x: 50, y: 50 });
+    expect(t.cursorAt!({ screen: far.screen, alt: false }, s.ctx)).toBe("crosshair");
+    t.onHover!(far, s.ctx);
+    expect(t.overlay!(s.ctx)!.closeTarget).toBeUndefined();
   });
 });

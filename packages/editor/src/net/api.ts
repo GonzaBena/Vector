@@ -24,6 +24,20 @@ export class ApiError extends Error {
   }
 }
 
+async function parseError(res: Response): Promise<ApiError> {
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    // not JSON
+  }
+  if (typeof body === "object" && body !== null && typeof (body as { code?: unknown }).code === "string") {
+    const { code, detail } = body as { code: string; detail?: unknown };
+    return new ApiError(code, typeof detail === "string" ? detail : undefined);
+  }
+  return new ApiError(`HTTP_${res.status}`);
+}
+
 async function get(path: string, params: Record<string, string | number | undefined>): Promise<Response> {
   const query = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined) query.set(k, String(v));
@@ -35,17 +49,22 @@ async function get(path: string, params: Record<string, string | number | undefi
     throw new ApiError("NETWORK", e instanceof Error ? e.message : String(e));
   }
   if (res.ok) return res;
-  let body: unknown;
+  throw await parseError(res);
+}
+
+async function post(path: string, body: unknown): Promise<Response> {
+  let res: Response;
   try {
-    body = await res.json();
-  } catch {
-    // not JSON
+    res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new ApiError("NETWORK", e instanceof Error ? e.message : String(e));
   }
-  if (typeof body === "object" && body !== null && typeof (body as { code?: unknown }).code === "string") {
-    const { code, detail } = body as { code: string; detail?: unknown };
-    throw new ApiError(code, typeof detail === "string" ? detail : undefined);
-  }
-  throw new ApiError(`HTTP_${res.status}`);
+  if (res.ok) return res;
+  throw await parseError(res);
 }
 
 /** Folders and the files of `kinds` (default `.vct`) of `dir` (absolute); without it, the home folder. */
@@ -58,6 +77,11 @@ export type PdfInfo = { pageCount: number; pages: { width: number; height: numbe
 
 export async function pdfInfo(path: string): Promise<PdfInfo> {
   return (await (await get("/api/pdf/info", { path })).json()) as PdfInfo;
+}
+
+/** Page sizes in mm of a PDF sent as base64 bytes (`POST /api/pdf/info`). */
+export async function pdfInfoBytes(data: string): Promise<PdfInfo> {
+  return (await (await post("/api/pdf/info", { data })).json()) as PdfInfo;
 }
 
 /** The bytes of asset `id` of the open document `path`. */
@@ -110,6 +134,7 @@ export type FileApi = {
   listDir: typeof listDir;
   health: typeof health;
   pdfInfo: typeof pdfInfo;
+  pdfInfoBytes?: typeof pdfInfoBytes;
   serverInfo?: typeof serverInfo;
 };
-export const serverApi: FileApi = { listDir, health, pdfInfo, serverInfo };
+export const serverApi: FileApi = { listDir, health, pdfInfo, pdfInfoBytes, serverInfo };

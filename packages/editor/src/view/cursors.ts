@@ -54,3 +54,29 @@ const ROTATE_SVG =
 
 /** The rotation circle's cursor; `crosshair` where SVG cursors aren't supported. */
 export const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(ROTATE_SVG)}") 12 12, crosshair`;
+
+/** Pen nib + hollow circle (close path), hotspot at nib tip (4, 4). */
+const PEN_CLOSE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
+  '<g fill="none" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M4 4l4.5 11.5 3-3 3.5-1.5L4 4z" stroke="#1a1a1a" stroke-width="3.5" fill="#fff"/>' +
+  '<path d="M4 4l4.5 11.5 3-3 3.5-1.5L4 4z" stroke="#1a1a1a" stroke-width="1.25" fill="#fff"/>' +
+  '<circle cx="18" cy="18" r="3.5" stroke="#1a1a1a" stroke-width="3.2"/>' +
+  '<circle cx="18" cy="18" r="3.5" stroke="#fff" stroke-width="1.6"/>' +
+  "</g></svg>";
+
+/** Pen nib + diagonal slash (continue open path), hotspot at nib tip (4, 4). */
+const PEN_CONTINUE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
+  '<g fill="none" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M4 4l4.5 11.5 3-3 3.5-1.5L4 4z" stroke="#1a1a1a" stroke-width="3.5" fill="#fff"/>' +
+  '<path d="M4 4l4.5 11.5 3-3 3.5-1.5L4 4z" stroke="#1a1a1a" stroke-width="1.25" fill="#fff"/>' +
+  '<path d="M15 20l5-5" stroke="#1a1a1a" stroke-width="3.2"/>' +
+  '<path d="M15 20l5-5" stroke="#fff" stroke-width="1.6"/>' +
+  "</g></svg>";
+
+/** Cursor when hovering the initial node to close the pen path. */
+export const PEN_CLOSE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(PEN_CLOSE_SVG)}") 4 4, crosshair`;
+
+/** Cursor when hovering an open path endpoint to continue drawing it. */
+export const PEN_CONTINUE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(PEN_CONTINUE_SVG)}") 4 4, crosshair`;

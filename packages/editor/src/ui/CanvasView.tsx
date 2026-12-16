@@ -13,6 +13,8 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { placeImages } from "../actions/clipboard";
+import type { FileFlows } from "../actions/file";
+import { dropPdfFile } from "../actions/import-export";
 import { actionGuards, inTextField, pendingGuards, type ActionRegistry } from "../actions/registry";
 import { imageMime } from "../edit/clipboard";
 import { AssetCache } from "../doc/assets";
@@ -58,19 +60,20 @@ import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
 type Props = {
   selection: Selection;
   registry?: ActionRegistry;
+  flows?: FileFlows;
   measure?: { current: MeasureText };
   fonts?: { current: FontSupport | undefined };
   empty?: ReactNode;
 };
 
 /** The canvas area's content: the document with its rulers, or the empty state. */
-export function CanvasView({ selection, registry, measure, fonts, empty }: Props) {
+export function CanvasView({ selection, registry, flows, measure, fonts, empty }: Props) {
   const { path, document } = useDocSnapshot();
   if (path === null || document === null) {
     return <div className="canvas-empty">{empty ?? "Abrí o creá un documento desde Archivo"}</div>;
   }
   // A new document gets a new surface: fresh assets, fitted page.
-  return <Surface key={path} path={path} selection={selection} registry={registry} measure={measure} fonts={fonts} />;
+  return <Surface key={path} path={path} selection={selection} registry={registry} flows={flows} measure={measure} fonts={fonts} />;
 }
 
 /** Sets a canvas' backing store to `w`×`h` CSS px at `dpr` (only when it changed: it clears it). */
@@ -91,12 +94,14 @@ function Surface({
   path,
   selection,
   registry,
+  flows,
   measure,
   fonts,
 }: {
   path: string;
   selection: Selection;
   registry: Props["registry"];
+  flows: Props["flows"];
   measure: Props["measure"];
   fonts: Props["fonts"];
 }) {
@@ -122,6 +127,7 @@ function Surface({
       view,
       selection,
       registry,
+      flows,
       measure,
       fonts,
       editing,
@@ -133,7 +139,7 @@ function Surface({
       setProblem,
       setContextMenu,
     });
-  }, [path, store, view, selection, registry, measure, fonts, editing]);
+  }, [path, store, view, selection, registry, flows, measure, fonts, editing]);
 
   // Hiding or showing the rulers moves the canvas by their size: keep the page where it was.
   const shownRulers = useRef(rulers);
@@ -183,6 +189,7 @@ type Mount = {
   view: ViewState;
   selection: Selection;
   registry: Props["registry"];
+  flows: Props["flows"];
   measure: Props["measure"];
   fonts: Props["fonts"];
   editing: TextEditing;
@@ -566,7 +573,8 @@ function mountSurface(m: Mount): () => void {
   host.addEventListener("wheel", onWheel, { passive: false });
   offs.push(() => host.removeEventListener("wheel", onWheel));
 
-  // Dropping PNG/JPG files adds an image each, centered where they were dropped (one `Importar`).
+  // Dropping PNG/JPG files adds an image each, centered where they were dropped (one `Importar`);
+  // dropping a PDF imports directly if single-page or opens DropPdfDialog to pick a page.
   const onDragOver = (e: DragEvent) => {
     if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
   };
@@ -577,13 +585,15 @@ function mountSurface(m: Mount): () => void {
     const r = scene.getBoundingClientRect();
     const at = vp.toPage({ x: e.clientX - r.left, y: e.clientY - r.top });
     const images = files.filter((f) => imageMime(f) !== null);
-    if (files.some((f) => imageMime(f) === null && (f.type === "application/pdf" || /\.pdf$/i.test(f.name)))) {
-      store.report({ kind: "error", code: "DROP_PDF", message: "Para importar un PDF usá Archivo › Importar" });
-    }
-    if (images.length === 0) return;
-    const ctx = { store, view, selection: m.selection };
+    const pdfs = files.filter((f) => imageMime(f) === null && (f.type === "application/pdf" || /\.pdf$/i.test(f.name)));
+    if (images.length === 0 && pdfs.length === 0) return;
+    const actx = { store, view, selection: m.selection };
+    const run = async () => {
+      if (images.length > 0) await placeImages(actx, images, "Importar", at);
+      for (const pdf of pdfs) await dropPdfFile(store, m.selection, pdf, at, m.flows);
+    };
     const pending = pendingGuards();
-    void (pending === null ? placeImages(ctx, images, "Importar", at) : pending.then(() => placeImages(ctx, images, "Importar", at)));
+    void (pending === null ? run() : pending.then(run));
   };
   host.addEventListener("dragover", onDragOver);
   host.addEventListener("drop", onDrop);

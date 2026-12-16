@@ -24,6 +24,8 @@ export type Overlay = {
   outline?: Subpath[];
   /** Their nodes (6 px squares: filled when selected) and, for the selected ones, the handles' points. */
   nodes?: { p: Point; selected: boolean; handles: Point[] }[];
+  /** Node targeted for closing an active pen path (page mm; circular highlight ring). */
+  closeTarget?: Point;
   /** The corner-rounding widgets of the selected rects (page mm; 7 px hollow circles). */
   corners?: Point[];
   /** A notice drawn over the canvas (not tied to the selection). */

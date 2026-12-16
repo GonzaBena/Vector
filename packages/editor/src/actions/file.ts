@@ -1,6 +1,6 @@
-import type { ColorMode } from "@vector/core";
+import type { ColorMode, Point } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
-import { ApiError, type FileApi } from "../net/api";
+import { ApiError, type FileApi, type PdfInfo } from "../net/api";
 import { HubError } from "../net/hub-client";
 import type { Action, ActionRegistry, EditorState } from "./registry";
 
@@ -15,6 +15,7 @@ export type DialogState =
   | { kind: "new" }
   /** `pickImage`: only add the image to the document (no node) and hand its asset id over (an image variable's value). */
   | { kind: "import"; pickImage?: (assetId: string) => void }
+  | { kind: "dropPdf"; fileName: string; pdfData: string; info: PdfInfo; center?: Point }
   | { kind: "export" }
   | { kind: "saveAs"; dir?: string; name?: string }
   | { kind: "fileChanged"; path: string }
@@ -174,7 +175,15 @@ export class FileFlows {
   private documentChanged(): void {
     const d = this.snap.dialog;
     if (d === null) return;
-    if (d.kind === "fileChanged" || d.kind === "saveAs" || d.kind === "colorMode" || d.kind === "import" || d.kind === "export") this.dismiss();
+    if (
+      d.kind === "fileChanged" ||
+      d.kind === "saveAs" ||
+      d.kind === "colorMode" ||
+      d.kind === "import" ||
+      d.kind === "dropPdf" ||
+      d.kind === "export"
+    )
+      this.dismiss();
     else if (d.kind === "unsaved") {
       this.dismiss();
       if (d.mode === "switch") void d.then();
