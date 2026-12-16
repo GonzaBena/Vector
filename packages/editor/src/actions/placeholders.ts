@@ -54,14 +54,11 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["object.show", "Mostrar"],
   ],
   configuracion: [
-    ["settings.preferences", "Preferencias…", "Ctrl+,", { later: true }],
-    ["settings.shortcuts", "Atajos de teclado…", undefined, { later: true }],
-    ["settings.units", "Unidades", undefined, { later: true }],
+    ["settings.preferences", "Preferencias…", "Ctrl+,"],
+    ["settings.shortcuts", "Atajos de teclado…"],
     ["settings.colorMode", "Modo de color"],
-    ["settings.theme", "Tema", undefined, { later: true }],
-    ["settings.autosave", "Autoguardado…", undefined, { later: true }],
-    ["settings.server", "Servidor…", undefined, { later: true }],
-    ["settings.claude", "Claude…", undefined, { later: true }],
+    ["settings.server", "Servidor…"],
+    ["settings.claude", "Claude…"],
   ],
   ayuda: [
     ["help.shortcuts", "Atajos de teclado"],
@@ -78,8 +75,7 @@ export const MENU_SEPARATORS: ReadonlySet<string> = new Set([
   "edit.selectAll",
   "view.rulers",
   "view.panel",
-  "settings.units",
-  "settings.autosave",
+  "settings.server",
 ]);
 
 export function placeholderRegistry(): ActionRegistry {

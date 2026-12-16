@@ -8,11 +8,14 @@ import { FileChangedDialog } from "./FileChangedDialog";
 import { ExportDialog } from "./ExportDialog";
 import { FileExistsDialog } from "./FileExistsDialog";
 import { AboutDialog, ShortcutsDialog } from "./HelpDialogs";
+import { ClaudeDialog } from "./ClaudeDialog";
 import { ImportDialog } from "./ImportDialog";
 import { NewDialog } from "./NewDialog";
 import { OpenDialog } from "./OpenDialog";
+import { PreferencesDialog } from "./PreferencesDialog";
 import { RecoveryDialog } from "./RecoveryDialog";
 import { SaveAsDialog } from "./SaveAsDialog";
+import { ServerDialog } from "./ServerDialog";
 import { UnsavedCloseDialog } from "./UnsavedCloseDialog";
 
 /** The dialog `flows` has up, if any (one at a time). */
@@ -47,6 +50,12 @@ export function FileDialogs({ flows, registry, view, selection }: Props) {
       return <UnsavedCloseDialog flows={flows} path={d.path} />;
     case "colorMode":
       return <ColorModeDialog flows={flows} mode={d.mode} />;
+    case "preferences":
+      return <PreferencesDialog flows={flows} view={view} />;
+    case "server":
+      return <ServerDialog flows={flows} />;
+    case "claude":
+      return <ClaudeDialog flows={flows} />;
     case "shortcuts":
       return <ShortcutsDialog flows={flows} registry={registry} />;
     case "about":

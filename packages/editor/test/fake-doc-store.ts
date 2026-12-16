@@ -48,6 +48,7 @@ export class FakeDocStore {
   }
   undo = () => Promise.resolve();
   redo = () => Promise.resolve();
+  onNotice = (_fn: (n: Notice) => void) => () => {};
   report(n: Notice) {
     this.notices.push(n);
   }

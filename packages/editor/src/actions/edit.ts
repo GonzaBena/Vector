@@ -3,9 +3,7 @@ import { execEdit, queueEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { Action, ActionRegistry, EditorState } from "./registry";
 
-/** Arrow keys move the selection this far (mm); with Shift, `FAR`. */
-const NUDGE = 0.5;
-const FAR = 5;
+/** Arrow keys move the selection by `view.prefs.nudgeMm` (or `nudgeShiftMm` with Shift). */
 
 const hasDoc = (s: EditorState) => s.doc.document !== null;
 const hasSelection = (s: EditorState) => s.doc.document !== null && s.selection.length > 0;
@@ -94,19 +92,22 @@ export function registerEditActions(r: ActionRegistry): void {
     },
   ];
   for (const [key, x, y] of ARROWS) {
-    for (const [step, prefix] of [
-      [NUDGE, ""],
-      [FAR, "Shift+"],
+    for (const [far, prefix] of [
+      [false, ""],
+      [true, "Shift+"],
     ] as const) {
       actions.push({
         id: `edit.nudge.${key}${prefix === "" ? "" : ".far"}`,
         label: "Mover",
         shortcut: `${prefix}${key}`,
         enabled: hasSelection,
-        run: ({ store, selection }) =>
-          execEdit(store, (doc) => moveCommands(doc, live(doc, selection), x * step, y * step), "Mover").then(
+        run: ({ store, selection, view }) => {
+          const prefs = view.getSnapshot().prefs;
+          const step = far ? prefs.nudgeShiftMm : prefs.nudgeMm;
+          return execEdit(store, (doc) => moveCommands(doc, live(doc, selection), x * step, y * step), "Mover").then(
             () => undefined,
-          ),
+          );
+        },
       });
     }
   }

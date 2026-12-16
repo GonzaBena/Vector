@@ -1570,3 +1570,82 @@ textarea.vin {
   flex-direction: column;
   gap: 8px;
 }
+
+/* ---------- Plan 3c: Preferences, Server and Claude dialogs ---------- */
+
+.prefs-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prefs-section {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  margin-top: 6px;
+}
+.prefs-section:first-child {
+  margin-top: 0;
+}
+
+.prefs-row {
+  display: grid;
+  grid-template-columns: 1fr 120px;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-soft);
+}
+
+.info-dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0 0 10px;
+}
+.info-dl dt {
+  color: var(--text-dim);
+}
+.info-dl dd {
+  margin: 0;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.info-docs {
+  margin-top: 8px;
+}
+
+.info-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--field-bg);
+  max-height: 140px;
+  overflow: auto;
+}
+.info-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.info-list li:last-child {
+  border-bottom: none;
+}
+
+.code-block {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--field-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-soft);
+  overflow: auto;
+}

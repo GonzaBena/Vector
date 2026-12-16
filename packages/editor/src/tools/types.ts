@@ -3,6 +3,7 @@ import type { DocStore } from "../doc/doc-store";
 import type { FontFamily } from "../net/api";
 import type { Selection } from "../edit/selection";
 import type { Snapper } from "../edit/snapper";
+import type { PreferencesData } from "../view/preferences";
 import type { Viewport } from "../view/viewport";
 
 /** The toolbar's tools. */
@@ -74,6 +75,8 @@ export type ToolContext = {
   text?: TextSupport;
   /** Switches the active tool (absent where there is no toolbar to switch). */
   setTool?(id: ToolId): void;
+  /** User preferences (nudge steps, grid). */
+  prefs?(): PreferencesData;
 };
 
 /** Where the pointer is over the canvas (CSS px; null: not over it) and whether Alt is held. */

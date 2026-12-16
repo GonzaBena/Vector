@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type { FileFlows } from "../../actions/file";
 import { MENUS, type ActionRegistry } from "../../actions/registry";
+import { useViewSnapshot } from "../../view/view-state";
+import { formatLength } from "../fields";
 import { Dialog } from "./Dialog";
 
 const closeButton = (flows: FileFlows) => (
@@ -9,14 +11,13 @@ const closeButton = (flows: FileFlows) => (
   </button>
 );
 
-/** Shortcuts that are not actions of the registry. */
-const EXTRA: [string, string][] = [
-  ["Mano temporal", "espacio sostenido"],
-  ["Mover 0,5 mm / 5 mm", "flechas / Shift+flechas"],
-];
-
 /** Ayuda › Atajos de teclado: every action with a shortcut, by menu, then the tools' letters. */
 export function ShortcutsDialog({ flows, registry }: { flows: FileFlows; registry: ActionRegistry }) {
+  const { prefs } = useViewSnapshot();
+  const extra: [string, string][] = [
+    ["Mano temporal", "espacio sostenido"],
+    [`Mover ${formatLength(prefs.nudgeMm)} mm / ${formatLength(prefs.nudgeShiftMm)} mm`, "flechas / Shift+flechas"],
+  ];
   const groups = MENUS.map((m) => ({
     label: m.label,
     actions: registry.list(m.id).filter((a) => a.shortcut !== undefined),
@@ -46,7 +47,7 @@ export function ShortcutsDialog({ flows, registry }: { flows: FileFlows; registr
           <caption>Herramientas</caption>
           <tbody>
             {tools.map((a) => row(a.id, a.label, a.shortcut!, a.later))}
-            {EXTRA.map(([label, keys]) => row(label, label, keys))}
+            {extra.map(([label, keys]) => row(label, label, keys))}
           </tbody>
         </table>
       </div>

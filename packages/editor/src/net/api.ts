@@ -84,11 +84,32 @@ export async function fetchFont(family: string, weight: number, style: "normal" 
   return new Uint8Array(await (await get("/api/fonts/file", { family, weight, style })).arrayBuffer());
 }
 
+/** Live status of the local Vector server (`/api/server/info`). */
+export type ServerInfo = {
+  version: string;
+  port: number;
+  pid: number;
+  hubFile: string | null;
+  openDocuments: { path: string; dirty: boolean; openedBy?: "mcp" | "editor" }[];
+  mcpClients: number;
+  editorClients: number;
+};
+
 /** The server's `/health`: its name and version. */
 export async function health(): Promise<{ version: string }> {
   return (await (await get("/health", {})).json()) as { version: string };
 }
 
+/** Live server info: port, open documents, connected MCP/editor clients. */
+export async function serverInfo(): Promise<ServerInfo> {
+  return (await (await get("/api/server/info", {})).json()) as ServerInfo;
+}
+
 /** What the file dialogs ask the server (tests pass a fake). */
-export type FileApi = { listDir: typeof listDir; health: typeof health; pdfInfo: typeof pdfInfo };
-export const serverApi: FileApi = { listDir, health, pdfInfo };
+export type FileApi = {
+  listDir: typeof listDir;
+  health: typeof health;
+  pdfInfo: typeof pdfInfo;
+  serverInfo?: typeof serverInfo;
+};
+export const serverApi: FileApi = { listDir, health, pdfInfo, serverInfo };

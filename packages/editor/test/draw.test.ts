@@ -335,4 +335,12 @@ describe("snap guides and grid", () => {
     drawGrid(far, viewport(0.1, 0, 0), page); // 5 mm = 1.9 px
     expect(colors(far)).toEqual(["rgba(0, 0, 0, 0.12)"]);
   });
+
+  it("drawGrid honours custom gridMm and majorEvery", () => {
+    const page = { width: 40, height: 20 };
+    const ctx = recordingContext();
+    drawGrid(ctx, viewport(1, 0, 0), page, 10, 4);
+    // Vertical lines at 0, 10, 20, 30, 40 -> 5 vertical + 3 horizontal (0, 10, 20) = 8 moveTo calls total
+    expect(ctx.calls.filter((x) => x.name === "moveTo")).toHaveLength(8);
+  });
 });

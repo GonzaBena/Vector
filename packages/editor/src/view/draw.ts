@@ -121,28 +121,36 @@ const GRID_MIN_PX = 4;
 export const GUIDE_COLOR = "#ff4fa3";
 
 /**
- * Paints the grid over the page (after drawScene's page, in screen space): a line every 5 mm and a
- * darker one every 10 mm, clipped to the page. The 5 mm lines go when they would be under 4 px
- * apart (the 10 mm ones stay).
+ * Paints the grid over the page (after drawScene's page, in screen space): a line every `gridMm`
+ * (default 5 mm) and a darker one every `majorEvery` cells (default 2 -> every 10 mm), clipped to
+ * the page. The fine lines go when they would be under 4 px apart (the major ones stay).
  */
-export function drawGrid(ctx: CanvasRenderingContext2D, viewport: Viewport, page: { width: number; height: number }): void {
+export function drawGrid(
+  ctx: CanvasRenderingContext2D,
+  viewport: Viewport,
+  page: { width: number; height: number },
+  gridMm = 5,
+  majorEvery = 2,
+): void {
+  const step = gridMm > 0 ? gridMm : 5;
+  const major = Math.max(2, Math.round(majorEvery));
   const k = viewport.pxPerMm();
-  const fine = 5 * k >= GRID_MIN_PX;
+  const fine = step * k >= GRID_MIN_PX;
   const o = viewport.toScreen({ x: 0, y: 0 });
   const w = page.width * k;
   const h = page.height * k;
   const lines = (color: string, keep: (i: number) => boolean) => {
     ctx.strokeStyle = color;
     ctx.beginPath();
-    for (let i = 0; i * 5 <= page.width; i++) {
+    for (let i = 0; i * step <= page.width; i++) {
       if (!keep(i)) continue;
-      const x = Math.round(o.x + i * 5 * k) + 0.5;
+      const x = Math.round(o.x + i * step * k) + 0.5;
       ctx.moveTo(x, o.y);
       ctx.lineTo(x, o.y + h);
     }
-    for (let i = 0; i * 5 <= page.height; i++) {
+    for (let i = 0; i * step <= page.height; i++) {
       if (!keep(i)) continue;
-      const y = Math.round(o.y + i * 5 * k) + 0.5;
+      const y = Math.round(o.y + i * step * k) + 0.5;
       ctx.moveTo(o.x, y);
       ctx.lineTo(o.x + w, y);
     }
@@ -150,8 +158,8 @@ export function drawGrid(ctx: CanvasRenderingContext2D, viewport: Viewport, page
   };
   ctx.save();
   ctx.lineWidth = 1;
-  if (fine) lines(GRID_COLORS.fine, (i) => i % 2 !== 0);
-  lines(GRID_COLORS.coarse, (i) => i % 2 === 0);
+  if (fine) lines(GRID_COLORS.fine, (i) => i % major !== 0);
+  lines(GRID_COLORS.coarse, (i) => i % major === 0);
   ctx.restore();
 }
 

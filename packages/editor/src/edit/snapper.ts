@@ -33,7 +33,7 @@ export class Snapper {
     this.on = view.snap;
     this.targets = view.snap ? snapTargets(doc, exclude, measureText, scope) : { x: [], y: [] };
     this.tol = SNAP_PX / viewport.pxPerMm();
-    this.grid = view.grid ? GRID_MM : undefined;
+    this.grid = view.grid ? (view.prefs?.gridMm ?? GRID_MM) : undefined;
   }
 
   point(p: Point, e: { ctrl: boolean }): { p: Point; guides: Guide[] } {

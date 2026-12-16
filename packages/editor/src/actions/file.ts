@@ -27,6 +27,9 @@ export type DialogState =
    */
   | { kind: "unsaved"; path: string; mode: "close" | "switch"; then: () => Promise<void> }
   | { kind: "colorMode"; mode: ColorMode }
+  | { kind: "preferences" }
+  | { kind: "server" }
+  | { kind: "claude" }
   | { kind: "shortcuts" }
   | { kind: "about" };
 

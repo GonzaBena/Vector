@@ -1,6 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { Point } from "@vector/core";
 import type { ToolId } from "../tools/types";
+import { Preferences, type PreferencesData } from "./preferences";
 import { Viewport } from "./viewport";
 
 export type ViewSnapshot = {
@@ -10,8 +11,10 @@ export type ViewSnapshot = {
   tool: ToolId;
   /** Snap to the page and to objects while dragging. */
   snap: boolean;
-  /** Snap to the 5 mm grid (and draw it). */
+  /** Snap to the grid (and draw it). */
   grid: boolean;
+  /** User preferences (nudge steps, grid spacing). */
+  prefs: PreferencesData;
 };
 
 /**
@@ -45,12 +48,26 @@ export class CursorStore {
 export class ViewState {
   readonly viewport = new Viewport();
   readonly cursor = new CursorStore();
-  private snap: ViewSnapshot = { zoom: 1, rulers: true, panel: true, tool: "select", snap: true, grid: false };
+  readonly prefs: Preferences;
+  private snap: ViewSnapshot;
   private readonly listeners = new Set<() => void>();
 
-  constructor() {
+  constructor(prefs: Preferences = new Preferences()) {
+    this.prefs = prefs;
+    this.snap = {
+      zoom: 1,
+      rulers: true,
+      panel: true,
+      tool: "select",
+      snap: true,
+      grid: false,
+      prefs: prefs.getSnapshot(),
+    };
     this.viewport.onChange(() => {
       if (this.viewport.zoom !== this.snap.zoom) this.update({ zoom: this.viewport.zoom });
+    });
+    this.prefs.subscribe(() => {
+      this.update({ prefs: this.prefs.getSnapshot() });
     });
   }
 

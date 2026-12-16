@@ -15,8 +15,23 @@ export function convertColorMode(store: DocStore, mode: ColorMode): Promise<bool
   return execEdit(store, (d) => (d.colorMode === mode ? [] : [colorModeCommands(d, mode)]), "Modo de color");
 }
 
-/** Configuración › Modo de color: a submenu; picking the other mode asks as the panel does. */
+/** Configuración menu: Preferencias, Atajos, Modo de color, Servidor y Claude. */
 export function registerSettingsActions(r: ActionRegistry, flows: FileFlows): void {
+  r.register({
+    id: "settings.preferences",
+    label: "Preferencias…",
+    menu: "configuracion",
+    shortcut: "Ctrl+,",
+    enabled: () => true,
+    run: () => flows.show({ kind: "preferences" }),
+  });
+  r.register({
+    id: "settings.shortcuts",
+    label: "Atajos de teclado…",
+    menu: "configuracion",
+    enabled: () => true,
+    run: () => flows.show({ kind: "shortcuts" }),
+  });
   r.register({
     id: "settings.colorMode",
     label: "Modo de color",
@@ -33,5 +48,19 @@ export function registerSettingsActions(r: ActionRegistry, flows: FileFlows): vo
         },
       })),
     run: () => {},
+  });
+  r.register({
+    id: "settings.server",
+    label: "Servidor…",
+    menu: "configuracion",
+    enabled: () => true,
+    run: () => flows.show({ kind: "server" }),
+  });
+  r.register({
+    id: "settings.claude",
+    label: "Claude…",
+    menu: "configuracion",
+    enabled: () => true,
+    run: () => flows.show({ kind: "claude" }),
   });
 }

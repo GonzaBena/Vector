@@ -549,7 +549,8 @@ export function nodesTool(): Tool {
         prune(doc, ctx);
         if (nodes.length === 0) return false;
         // Same steps as the global nudge: the selected nodes move, not their objects.
-        const step = e.shiftKey ? NUDGE_FAR : NUDGE;
+        const prefs = ctx.prefs?.();
+        const step = e.shiftKey ? (prefs?.nudgeShiftMm ?? NUDGE_FAR) : (prefs?.nudgeMm ?? NUDGE);
         const build = (d: VectorDocument) => [...byObject()].flatMap(([id, refs]) => moveNodesCommands(d, id, refs, arrow.x * step, arrow.y * step));
         void execEdit(ctx.store, build, "Nodos");
         return true;

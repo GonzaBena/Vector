@@ -76,7 +76,7 @@ function wheelPx(e: WheelEvent, page: number): [number, number] {
 function Surface({ path, selection, measure, fonts }: { path: string; selection: Selection; measure: Props["measure"]; fonts: Props["fonts"] }) {
   const store = useDocStore();
   const view = useView();
-  const { rulers, tool, grid } = useViewSnapshot();
+  const { rulers, tool, grid, prefs } = useViewSnapshot();
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<HTMLCanvasElement>(null);
   const topRef = useRef<HTMLCanvasElement>(null);
@@ -103,7 +103,7 @@ function Surface({ path, selection, measure, fonts }: { path: string; selection:
 
   useEffect(() => {
     invalidateRef.current(true);
-  }, [rulers, tool, grid]);
+  }, [rulers, tool, grid, prefs]);
 
   return (
     <>
@@ -195,7 +195,8 @@ function mountSurface(m: Mount): () => void {
       if (g) {
         const editedText = m.editing.session;
         const err = drawScene(g, editedText ? withRawText(doc, editedText.content) : doc, vp, cache, dpr);
-        if (view.getSnapshot().grid) drawGrid(g, vp, doc.page);
+        const viewNow = view.getSnapshot();
+        if (viewNow.grid) drawGrid(g, vp, doc.page, viewNow.prefs.gridMm, viewNow.prefs.gridMajorEvery);
         const ids = m.selection.ids;
         const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
         const scoped = m.selection.scope !== null ? selectionBox(doc, [m.selection.scope], measureText) : null;
@@ -323,6 +324,7 @@ function mountSurface(m: Mount): () => void {
       ...fontSupport,
     },
     setTool: (id) => view.setTool(id),
+    prefs: () => view.getSnapshot().prefs,
     snapper: (exclude) => {
       const doc = store.getSnapshot().document;
       if (doc === null) throw new Error("snapper without a document");
