@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { PAGE_ANCHORS, resizePageAnchorCommands, type PageAnchor } from "@vector/core";
 import type { FileFlows } from "../../actions/file";
 import { useDocSnapshot, useDocStore } from "../../doc/store-context";
@@ -32,14 +32,23 @@ export function CanvasSizeDialog({ flows, view }: { flows: FileFlows; view: View
   const [height, setHeight] = useState(() => formatLength(doc?.page.height ?? 0));
   const [anchor, setAnchor] = useState<PageAnchor>(() => view.getSnapshot().pageAnchor);
 
+  // Enter commits the field and applies in the same event, before React shows the new state: apply reads this.
+  const typed = useRef({ width, height });
+  const put = (side: "width" | "height", text: string) => {
+    typed.current = { ...typed.current, [side]: text };
+    (side === "width" ? setWidth : setHeight)(text);
+  };
+
   const w = size.parse(width);
   const h = size.parse(height);
   const ok = w !== null && w > 0 && h !== null && h > 0;
   const preset = ok ? matchingPresetId({ width: w, height: h }) : "custom";
 
   const apply = () => {
-    if (!ok) return;
-    void execGuardedEdit(store, (d) => resizePageAnchorCommands(d, w, h, anchor), "Tamaño del lienzo");
+    const nw = size.parse(typed.current.width);
+    const nh = size.parse(typed.current.height);
+    if (nw === null || nw <= 0 || nh === null || nh <= 0) return;
+    void execGuardedEdit(store, (d) => resizePageAnchorCommands(d, nw, nh, anchor), "Tamaño del lienzo");
     flows.dismiss();
   };
 
@@ -48,7 +57,7 @@ export function CanvasSizeDialog({ flows, view }: { flows: FileFlows; view: View
       title="Tamaño del lienzo"
       onCancel={() => flows.dismiss()}
       onDefault={apply}
-      canDefault={ok}
+      canDefault
       footer={
         <>
           <button type="button" className="btn" onClick={() => flows.dismiss()}>
@@ -69,8 +78,8 @@ export function CanvasSizeDialog({ flows, view }: { flows: FileFlows; view: View
             onChange={(e) => {
               const p = PAGE_PRESETS.find((x) => x.id === e.currentTarget.value);
               if (!p) return;
-              setWidth(formatLength(p.width));
-              setHeight(formatLength(p.height));
+              put("width", formatLength(p.width));
+              put("height", formatLength(p.height));
             }}
           >
             <option value="custom">Personalizado</option>
@@ -83,11 +92,11 @@ export function CanvasSizeDialog({ flows, view }: { flows: FileFlows; view: View
         </label>
         <label className="prefs-row">
           <span>Ancho</span>
-          <Field label="Ancho" number={size} value={width} onCommit={(t) => (setWidth(t), size.parse(t) !== null)} />
+          <Field label="Ancho" number={size} value={width} onCommit={(t) => (put("width", t), size.parse(t) !== null)} />
         </label>
         <label className="prefs-row">
           <span>Alto</span>
-          <Field label="Alto" number={size} value={height} onCommit={(t) => (setHeight(t), size.parse(t) !== null)} />
+          <Field label="Alto" number={size} value={height} onCommit={(t) => (put("height", t), size.parse(t) !== null)} />
         </label>
         <div className="prefs-row">
           <span id="anchor-label">Anclaje</span>

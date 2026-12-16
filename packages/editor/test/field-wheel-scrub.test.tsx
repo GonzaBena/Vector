@@ -94,6 +94,17 @@ describe("scrubbing a numeric field by its unit", () => {
     expect(onCommit).not.toHaveBeenCalled();
   });
 
+  it("a scrub after typing an uncommitted value leaves no stale draft to commit on blur", () => {
+    const { onCommit, input } = setup();
+    input.focus();
+    fireEvent.change(input, { target: { value: "50" } });
+    drag(unit(), 100, 130);
+    fireEvent.pointerUp(unit(), { pointerId: 1, clientX: 130 });
+    expect(onCommit).toHaveBeenLastCalledWith("80");
+    fireEvent.blur(input);
+    expect((onCommit.mock.calls as unknown as string[][]).map((c) => c[0])).toEqual(["80"]);
+  });
+
   it("a click without movement commits nothing", () => {
     const { onCommit } = setup();
     fireEvent.pointerDown(unit(), { button: 0, pointerId: 1, clientX: 100 });

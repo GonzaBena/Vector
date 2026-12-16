@@ -114,7 +114,11 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
     max: number?.max ?? 0,
     format: number?.format ?? String,
     preview: setShown,
-    commit: sendStepped,
+    // The release replaces whatever was typed and not yet committed: blur must not send it again.
+    commit: (text) => {
+      setDraft(null);
+      sendStepped(text);
+    },
   });
 
   return (

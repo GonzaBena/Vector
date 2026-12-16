@@ -54,6 +54,19 @@ describe("Imagen menu", () => {
   });
 });
 
+describe("Tamaño del lienzo with the keyboard", () => {
+  it("Enter in a size field applies the value just typed", async () => {
+    const { store } = mount([]);
+    pick(/Tamaño del lienzo/);
+    const dialog = screen.getByRole("dialog", { name: "Tamaño del lienzo" });
+    const w = within(dialog).getByLabelText("Ancho") as HTMLInputElement;
+    fireEvent.change(w, { target: { value: "150" } });
+    fireEvent.keyDown(w, { key: "Enter" });
+    await waitFor(() => expect(store.execs).toHaveLength(1));
+    expect(store.doc.page.width).toBe(150);
+  });
+});
+
 describe("Tamaño del lienzo", () => {
   it("resizes the page from an anchor in one edit, moving the artwork with it", async () => {
     const r = createRect({ width: 10, height: 10 });
@@ -128,6 +141,30 @@ describe("Tamaño de imagen", () => {
     const b = nodeBounds(store.doc, img.id)!;
     expect([b.width, b.height]).toEqual([80, 60]);
     expect([b.x, b.y]).toEqual([0, 0]);
+  });
+
+  it("Enter in a size field applies the value just typed", async () => {
+    const { store, img } = withImage();
+    pick(/Tamaño de imagen/);
+    const dialog = screen.getByRole("dialog", { name: "Tamaño de imagen" });
+    const w = within(dialog).getByLabelText("Ancho") as HTMLInputElement;
+    fireEvent.change(w, { target: { value: "80" } });
+    fireEvent.keyDown(w, { key: "Enter" });
+    await waitFor(() => expect(store.execs).toHaveLength(1));
+    const b = nodeBounds(store.doc, img.id)!;
+    expect([b.width, b.height]).toEqual([80, 60]);
+  });
+
+  it("Enter after typing 0 keeps the dialog open and changes nothing", async () => {
+    const { store } = withImage();
+    pick(/Tamaño de imagen/);
+    const dialog = screen.getByRole("dialog", { name: "Tamaño de imagen" });
+    const w = within(dialog).getByLabelText("Ancho") as HTMLInputElement;
+    fireEvent.change(w, { target: { value: "0" } });
+    fireEvent.keyDown(w, { key: "Enter" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.execs).toHaveLength(0);
+    expect(screen.queryByRole("dialog", { name: "Tamaño de imagen" })).not.toBeNull();
   });
 
   it("with the ratio unlocked each side is free", async () => {

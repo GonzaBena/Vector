@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { FileFlows } from "../../actions/file";
 import { useDocSnapshot, useDocStore } from "../../doc/store-context";
 import { imageSizeCommands, visibleSize } from "../../edit/image-size";
@@ -19,12 +19,23 @@ export function ImageSizeDialog({ flows, selection }: { flows: FileFlows; select
   const [keepRatio, setKeepRatio] = useState(true);
 
   const ratio = current !== null && current.height > 0 ? current.width / current.height : null;
-  const w = size.parse(width);
-  const h = size.parse(height);
-  const ok = id !== null && w !== null && w > 0 && h !== null && h > 0;
+  // Enter commits the field and applies in the same event, before React shows the new state: apply reads this.
+  const typed = useRef({ width, height });
+  const put = (side: "width" | "height", text: string) => {
+    typed.current = { ...typed.current, [side]: text };
+    (side === "width" ? setWidth : setHeight)(text);
+  };
+
+  const ok = id !== null && (() => {
+    const w = size.parse(width);
+    const h = size.parse(height);
+    return w !== null && w > 0 && h !== null && h > 0;
+  })();
 
   const apply = () => {
-    if (!ok) return;
+    const w = size.parse(typed.current.width);
+    const h = size.parse(typed.current.height);
+    if (id === null || w === null || w <= 0 || h === null || h <= 0) return;
     void execGuardedEdit(store, (d) => imageSizeCommands(d, id, w, h), "Tamaño de imagen");
     flows.dismiss();
   };
@@ -32,10 +43,10 @@ export function ImageSizeDialog({ flows, selection }: { flows: FileFlows; select
   /** Typing one side with the ratio locked sets the other from the image's own ratio. */
   const commit = (side: "width" | "height") => (text: string): boolean => {
     const n = size.parse(text);
-    (side === "width" ? setWidth : setHeight)(text);
+    put(side, text);
     if (n !== null && n > 0 && keepRatio && ratio !== null) {
-      if (side === "width") setHeight(formatLength(n / ratio));
-      else setWidth(formatLength(n * ratio));
+      if (side === "width") put("height", formatLength(n / ratio));
+      else put("width", formatLength(n * ratio));
     }
     return n !== null;
   };
@@ -45,7 +56,7 @@ export function ImageSizeDialog({ flows, selection }: { flows: FileFlows; select
       title="Tamaño de imagen"
       onCancel={() => flows.dismiss()}
       onDefault={apply}
-      canDefault={ok}
+      canDefault
       footer={
         <>
           <button type="button" className="btn" onClick={() => flows.dismiss()}>
