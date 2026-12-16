@@ -23,11 +23,13 @@ import { FileDialogs } from "./ui/dialogs/FileDialogs";
 import { EmptyState } from "./ui/EmptyState";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
+import { PanelResizer } from "./ui/PanelResizer";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
 import { Toasts, useLastAiEdit } from "./ui/Toasts";
 import { selectionSwatches, Toolbar } from "./ui/Toolbar";
+import { clampWidth } from "./view/layout-state";
 import { ViewContext, ViewState } from "./view/view-state";
 
 /**
@@ -79,6 +81,15 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   const [fonts] = useState<{ current: FontSupport | undefined }>(() => ({ current: undefined }));
   const doc = useDocSnapshot();
   const viewSnap = useSyncExternalStore(view.subscribe, view.getSnapshot);
+  const layoutSnap = useSyncExternalStore(view.layout.subscribe, view.layout.getSnapshot);
+  // A smaller window than the one the width was saved in: the panel shrinks with it.
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const panelWidth = clampWidth(layoutSnap.width, windowWidth);
   const selected = useSyncExternalStore(selection.onChange, () => selection.ids);
   const aiEdit = useLastAiEdit();
   const state: EditorState = useMemo(() => ({ doc, view: viewSnap, selection: selected }), [doc, viewSnap, selected]);
@@ -145,14 +156,25 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           <CanvasView selection={selection} registry={actions} flows={flows} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
           <Toasts />
         </main>
+        {!viewSnap.panel && (
+          <button type="button" className="panel-tab" aria-label="Mostrar panel" title="Mostrar panel (F7)" onClick={() => view.togglePanel()}>
+            ‹
+          </button>
+        )}
         {viewSnap.panel && (
-          <aside className="side-panel">
-            <div role="tablist" className="tabs">
-              <button type="button" role="tab" className="tab" aria-selected={tab === "props"} onClick={() => setTab("props")}>
-                Propiedades
-              </button>
-              <button type="button" role="tab" className="tab" aria-selected={tab === "vars"} onClick={() => setTab("vars")}>
-                Variables
+          <aside className="side-panel" style={{ width: panelWidth }}>
+            <PanelResizer layout={view.layout} width={panelWidth} />
+            <div className="tabs-row">
+              <div role="tablist" className="tabs">
+                <button type="button" role="tab" className="tab" aria-selected={tab === "props"} onClick={() => setTab("props")}>
+                  Propiedades
+                </button>
+                <button type="button" role="tab" className="tab" aria-selected={tab === "vars"} onClick={() => setTab("vars")}>
+                  Variables
+                </button>
+              </div>
+              <button type="button" className="panel-hide" aria-label="Ocultar panel" title="Ocultar panel (F7)" onClick={() => view.togglePanel()}>
+                ›
               </button>
             </div>
             {tab === "props" ? (

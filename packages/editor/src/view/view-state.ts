@@ -1,6 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { PageAnchor, Point } from "@vector/core";
 import type { ToolId } from "../tools/types";
+import { LayoutState } from "./layout-state";
 import { Preferences, type PreferencesData } from "./preferences";
 import { Viewport } from "./viewport";
 
@@ -55,11 +56,14 @@ export class ViewState {
   readonly viewport = new Viewport();
   readonly cursor = new CursorStore();
   readonly prefs: Preferences;
+  /** How the side panel is laid out (its width; later, which sections it shows). */
+  readonly layout: LayoutState;
   private snap: ViewSnapshot;
   private readonly listeners = new Set<() => void>();
 
-  constructor(prefs: Preferences = new Preferences()) {
+  constructor(prefs: Preferences = new Preferences(), layout: LayoutState = new LayoutState()) {
     this.prefs = prefs;
+    this.layout = layout;
     this.snap = {
       zoom: 1,
       rulers: true,

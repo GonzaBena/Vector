@@ -717,6 +717,7 @@ label:has(> input:disabled) {
 /* ---------- right panel ---------- */
 
 .side-panel {
+  position: relative;
   width: var(--panel-w);
   flex: none;
   display: flex;
@@ -727,9 +728,60 @@ label:has(> input:disabled) {
   box-sizing: border-box;
 }
 
-.tabs {
+.tabs-row {
   display: flex;
+  align-items: stretch;
   border-bottom: 1px solid var(--border-2);
+}
+.tabs {
+  flex: 1;
+  display: flex;
+}
+.panel-hide,
+.panel-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: 600 16px Inter, sans-serif;
+  cursor: pointer;
+}
+.panel-hide {
+  width: 28px;
+}
+.panel-hide:hover,
+.panel-tab:hover {
+  color: var(--text);
+  background: var(--btn-hover, rgba(255, 255, 255, 0.06));
+}
+/* The edge of the window where the hidden panel comes back from. */
+.panel-tab {
+  flex: none;
+  width: 16px;
+  align-self: flex-start;
+  margin-top: 8px;
+  height: 56px;
+  border: 1px solid var(--border);
+  border-right: 0;
+  border-radius: 6px 0 0 6px;
+  background: var(--panel-bg);
+}
+/* The strip along the panel's left edge that resizes it. */
+.panel-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+.panel-grip:hover,
+.panel-grip:focus-visible,
+.panel-grip:active {
+  background: var(--accent);
+  opacity: 0.55;
+  outline: none;
 }
 .tab {
   flex: 1;
