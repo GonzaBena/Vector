@@ -13,7 +13,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 | **Plan 3a — Editor visual, base** (`@vector/editor`) | Editor en el navegador servido por `vector serve`: abrir/crear/guardar, rectángulo, elipse, línea, seleccionar/mover/escalar/rotar, propiedades, capas, atajos, ediciones de Claude en vivo y deshacibles | ✅ Terminado (2026-12-14) |
 | **Plan 3b — Editor visual, resto** | Cuadrícula y snapping, entrar a grupos y máscaras de recorte, Nodos y Pluma, Texto, importar/exportar desde la UI, panel de Variables, cortar/copiar/pegar y soltar imágenes | ✅ Terminado (2026-12-15) |
 | **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando, pluma continua, soltar PDF, fuentes de usuario, lock entre procesos y pulido | ✅ Terminado (2026-12-15) |
-| **Plan 4 — Pulido de UI 2** | Paneles colapsables y redimensionables, menú Ventana, Alinear, color y miniatura de capas, menú Imagen, guías, texto escalable al escribir, inputs con rueda y arrastre | 🚧 En curso (`docs/superpowers/plans/2026-12-16-editor-ui-polish-2.md`) |
+| **Plan 4 — Pulido de UI 2** | Paneles colapsables y redimensionables, menú Ventana, Alinear, color y miniatura de capas, menú Imagen, guías, texto escalable al escribir, inputs con rueda y arrastre | ✅ Hecho (`docs/superpowers/plans/2026-12-16-editor-ui-polish-2.md`); queda Pathfinder (necesita booleanas de trazados) |
 | **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI | Sin plan |
 
 ## Plan 2 — qué entregó
@@ -105,6 +105,17 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 
 - **Mesa de trabajo y tamaño de página:** herramienta `artboard` y tamaños predefinidos (`ui/page-presets.ts`), comandos de core `edit/page.ts` (`resizePageRectCommands`, `resizePageAnchorCommands`, `fitPageToContentCommands`), operación `resizePage` del servidor y herramienta MCP `resize_page` (23 herramientas MCP en total).
 - **Texto:** mejoras de la herramienta Texto (`tools/text.ts`, `edit/text-edit.ts`) y del panel de propiedades.
+
+## Plan 4 — qué entregó
+
+- **Paneles:** ancho redimensionable y colapsable (`view/layout-state.ts`, `ui/PanelResizer.tsx`), secciones plegables y reordenables (Propiedades, Variables, Capas, Alinear) y menú Ventana para mostrarlas u ocultarlas; el diseño se guarda en localStorage.
+- **Inputs numéricos:** rueda con el campo enfocado y arrastre sobre la unidad (`ui/use-scrub.ts`).
+- **Alinear y distribuir:** `edit/align.ts` en core y `ui/AlignSection.tsx`.
+- **Capas:** color de etiqueta (`labelColor`, opcional en capa y grupo) y miniaturas esquemáticas.
+- **Menú Imagen:** Tamaño del lienzo (con ancla) y Tamaño de imagen.
+- **Guías:** `guides` opcional en el documento (`edit/guides.ts`), se arrastran desde las reglas, imantan, se muestran y bloquean desde Ver; no se exportan.
+- **Texto:** escalar la caja mientras se escribe ya existía.
+- Pendiente: Pathfinder.
 
 ## Para retomar
 

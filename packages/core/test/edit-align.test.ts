@@ -1,13 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { createDocument, createGroup, createRect } from "../src/model/factory";
-import type { SceneNode, VectorDocument } from "../src/model/types";
+import type { RectNode, SceneNode, VectorDocument } from "../src/model/types";
 import { applyCommand } from "../src/commands/apply";
 import type { Command } from "../src/commands/types";
 import { nodeBounds } from "../src/geometry/bounds";
 import { alignCommands, distributeCommands } from "../src/edit/align";
 
 const tr = (o: Partial<{ x: number; y: number; rotation: number }>) => ({ x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, ...o });
-const rect = (x: number, y: number, width: number, height: number, extra: Partial<SceneNode> = {}) =>
+const rect = (x: number, y: number, width: number, height: number, extra: Partial<RectNode> = {}) =>
   createRect({ width, height, transform: tr({ x, y }), ...extra });
 
 function docWith(...nodes: SceneNode[]): VectorDocument {

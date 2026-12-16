@@ -445,3 +445,48 @@ test("3c polish: preferences, context menu, layer drag reorder, continue open pe
     .poll(async () => layerNodes((await serverState(mcp, path)).document).some((n) => n.type === "reference" && n.name === "molde.pdf"))
     .toBe(true);
 });
+
+test("plan 4: hide a panel section, drag a guide from the ruler and change the canvas size", async ({ page }) => {
+  const dir = await tmp();
+  const path = join(dir, "plan4.vct");
+  await page.goto(server.url);
+  await page.getByRole("button", { name: "Nuevo…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Nuevo documento" });
+  await dialog.getByRole("textbox", { name: "Nombre", exact: true }).fill("plan4");
+  await dialog.getByRole("textbox", { name: "Ancho", exact: true }).fill("297");
+  await dialog.getByRole("textbox", { name: "Alto", exact: true }).fill("210");
+  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).fill(dir);
+  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).press("Enter");
+  await expect(dialog.getByText(/Se crea .*plan4\.vct/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Crear" }).click();
+  await expect(dialog).toBeHidden();
+  const mcp = await McpClient.connect(server);
+  const menus = page.getByRole("navigation", { name: "Menú principal" });
+
+  // Ventana: hide Capas; its section header leaves the panel.
+  const capas = page.getByRole("button", { name: "Capas", exact: true });
+  await expect(capas).toBeVisible();
+  await menus.getByRole("button", { name: "Ventana" }).click();
+  await page.getByRole("menuitem", { name: /Capas/ }).click();
+  await expect(capas).toHaveCount(0);
+
+  // Drag a vertical guide out of the left ruler: it is saved with the document.
+  const box = (await page.getByLabel("Lienzo").boundingBox())!;
+  const ruler = (await page.locator(".ruler-left").boundingBox())!;
+  await page.mouse.move(ruler.x + ruler.width / 2, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 300, box.y + 200, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await serverState(mcp, path)).document.guides?.length ?? 0).toBe(1);
+  expect((await serverState(mcp, path)).document.guides![0]).toMatchObject({ axis: "x" });
+
+  // Imagen › Tamaño del lienzo: 200 x 100.
+  await menus.getByRole("button", { name: "Imagen" }).click();
+  await page.getByRole("menuitem", { name: /Tamaño del lienzo/ }).click();
+  const size = page.getByRole("dialog", { name: "Tamaño del lienzo" });
+  await size.getByRole("textbox", { name: "Ancho", exact: true }).fill("200");
+  await size.getByRole("textbox", { name: "Alto", exact: true }).fill("100");
+  await size.getByRole("textbox", { name: "Alto", exact: true }).blur();
+  await size.getByRole("button", { name: "Aceptar" }).click();
+  await expect.poll(async () => (await serverState(mcp, path)).document.page).toMatchObject({ width: 200, height: 100 });
+});
