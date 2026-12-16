@@ -1,45 +1,69 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ColorMode } from "@vector/core";
 import { baseName, joinPath, stem, tildePath, vctName, type FileFlows } from "../../actions/file";
-import type { DirEntry } from "../../net/api";
+import type { CloudIndexEntry, DirEntry } from "../../net/api";
 import { Affix, filtered, useRefuse } from "../Field";
 import { size } from "../fields";
 import { Dialog } from "./Dialog";
 import { FolderBrowser, useFolder } from "./FolderBrowser";
 
 const BAD_NAME = /[/\0]/;
+const BAD_FOLDER = /(^\/|\/$|\.\.|\\|\0)/;
 
 /**
- * *Nuevo documento*: name, size in mm (297 × 210), color mode (CMYK), the folder to save it in and,
- * optionally, a template (a `.vct` picked with the same browser; it sets size and mode).
+ * *Nuevo documento*: name, size in mm (297 × 210), color mode (CMYK), destination (Local or Mi Nube)
+ * and, optionally, a global cloud template or local `.vctt`/`.vct` template.
  */
-export function NewDialog({ flows }: { flows: FileFlows }) {
+export function NewDialog({ flows, initialTemplate }: { flows: FileFlows; initialTemplate?: string }) {
+  const snap = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  const cloudEnabled = flows.api.cloud !== undefined && snap.cloud?.enabled === true;
+
   const folder = useFolder(flows);
+  const [dest, setDest] = useState<"local" | "cloud">("local");
+  const [cloudFolder, setCloudFolder] = useState("");
   const [name, setName] = useState("sin-titulo");
   const [width, setWidth] = useState("297");
   const [height, setHeight] = useState("210");
   const [mode, setMode] = useState<ColorMode>("cmyk");
-  const [useTemplate, setUseTemplate] = useState(false);
-  const [template, setTemplate] = useState<string | null>(null);
-  /** Picking the template: the browser lists `.vct` files to choose from instead of the folder. */
+  const [useTemplate, setUseTemplate] = useState(initialTemplate !== undefined);
+  const [template, setTemplate] = useState<string | null>(initialTemplate ?? null);
+  /** Picking a local template file. */
   const [picking, setPicking] = useState(false);
   const [pick, setPick] = useState<DirEntry | null>(null);
+  const [globalTemplates, setGlobalTemplates] = useState<CloudIndexEntry[]>([]);
+
+  useEffect(() => {
+    if (!flows.api.cloud) return;
+    let live = true;
+    flows.api.cloud.listItems("template").then(
+      (list) => live && setGlobalTemplates(list.filter((t) => t.localPath !== undefined)),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [flows]);
 
   const dir = folder.listing?.dir;
-  const fileName = vctName(stem(name.trim()));
   const nameText = stem(name.trim());
-  const exists = folder.listing?.entries.some((e) => e.name === fileName) ?? false;
-  const nameOk = nameText !== "" && !BAD_NAME.test(nameText) && nameText !== "." && nameText !== ".." && !exists;
+  const fileName = vctName(nameText);
+  const cleanCloudFolder = cloudFolder.trim().replace(/^\/+|\/+$/g, "");
+  const cloudFolderOk = cleanCloudFolder === "" || !BAD_FOLDER.test(cleanCloudFolder);
+  const cloudId = cleanCloudFolder === "" ? fileName : `${cleanCloudFolder}/${fileName}`;
+
+  const existsLocal = dest === "local" && (folder.listing?.entries.some((e) => e.name === fileName) ?? false);
+  const nameOk = nameText !== "" && !BAD_NAME.test(nameText) && nameText !== "." && nameText !== ".." && !existsLocal;
   const w = size.parse(width);
   const h = size.parse(height);
   const sizeOk = (n: number | null) => n !== null && n > 0;
   const templateOk = !useTemplate || template !== null;
-  const ok = dir !== undefined && nameOk && templateOk && (useTemplate || (sizeOk(w) && sizeOk(h)));
+  const destOk = dest === "cloud" ? cloudEnabled && cloudFolderOk : dir !== undefined;
+  const ok = destOk && nameOk && templateOk && (useTemplate || (sizeOk(w) && sizeOk(h)));
 
   const create = () => {
-    if (!ok || dir === undefined) return;
+    if (!ok) return;
     void flows.create({
-      dir,
+      ...(dest === "cloud" ? { cloudId } : { dir: dir! }),
       name: nameText,
       width: w ?? 0,
       height: h ?? 0,
@@ -48,14 +72,23 @@ export function NewDialog({ flows }: { flows: FileFlows }) {
     });
   };
 
-  if (picking) return <TemplatePicker flows={flows} pick={pick} setPick={setPick} done={(t) => {
-    if (t !== null) {
-      setTemplate(t);
-      setUseTemplate(true);
-    }
-    setPick(null);
-    setPicking(false);
-  }} />;
+  if (picking) {
+    return (
+      <TemplatePicker
+        flows={flows}
+        pick={pick}
+        setPick={setPick}
+        done={(t) => {
+          if (t !== null) {
+            setTemplate(t);
+            setUseTemplate(true);
+          }
+          setPick(null);
+          setPicking(false);
+        }}
+      />
+    );
+  }
 
   return (
     <Dialog
@@ -85,7 +118,7 @@ export function NewDialog({ flows }: { flows: FileFlows }) {
           onChange={(e) => setName(e.target.value)}
         />
       </label>
-      {exists && <div className="field-error">Ya existe un archivo con ese nombre en esta carpeta</div>}
+      {existsLocal && <div className="field-error">Ya existe un archivo con ese nombre en esta carpeta</div>}
       <div className="row2">
         <SizeInput label="Ancho" text={width} setText={setWidth} disabled={useTemplate} ok={useTemplate || sizeOk(w)} />
         <SizeInput label="Alto" text={height} setText={setHeight} disabled={useTemplate} ok={useTemplate || sizeOk(h)} />
@@ -107,11 +140,92 @@ export function NewDialog({ flows }: { flows: FileFlows }) {
           ))}
         </div>
       </div>
+
+      {globalTemplates.length > 0 && (
+        <div className="lbl">
+          Plantillas globales
+          <div className="cloud-tpl-strip" role="listbox" aria-label="Plantillas globales">
+            {globalTemplates.map((t) => {
+              const active = useTemplate && template === t.localPath;
+              const preview = t.hasPreview && flows.api.cloud ? flows.api.cloud.previewUrl("template", t.id, t.localHash) : null;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={`cloud-tpl-chip${active ? " selected" : ""}`}
+                  onClick={() => {
+                    if (active) {
+                      setUseTemplate(false);
+                      setTemplate(null);
+                    } else if (t.localPath) {
+                      setTemplate(t.localPath);
+                      setUseTemplate(true);
+                    }
+                  }}
+                >
+                  {preview && <img src={preview} alt="" />}
+                  <span>
+                    <b>{stem(t.name)}</b>
+                    <small>
+                      {Math.round(t.widthMm)}×{Math.round(t.heightMm)} mm · {t.colorMode.toUpperCase()}
+                    </small>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="lbl">
         Guardar en
-        <FolderBrowser folder={folder} selected={null} onSelect={() => {}} label="Carpeta" />
-        {dir !== undefined && nameOk && <span className="hint">Se crea {tildePath(joinPath(dir, fileName), flows.getSnapshot().home)}</span>}
+        {cloudEnabled && (
+          <div className="row2 tight">
+            <button
+              type="button"
+              className={dest === "local" ? "btn pri" : "btn"}
+              aria-pressed={dest === "local"}
+              onClick={() => setDest("local")}
+            >
+              Local
+            </button>
+            <button
+              type="button"
+              className={dest === "cloud" ? "btn pri" : "btn"}
+              aria-pressed={dest === "cloud"}
+              onClick={() => setDest("cloud")}
+            >
+              Mi Nube
+            </button>
+          </div>
+        )}
+        {dest === "local" ? (
+          <>
+            <FolderBrowser folder={folder} selected={null} onSelect={() => {}} label="Carpeta" />
+            {dir !== undefined && nameOk && (
+              <span className="hint">Se crea {tildePath(joinPath(dir, fileName), flows.getSnapshot().home)}</span>
+            )}
+          </>
+        ) : (
+          <>
+            <input
+              className="vin"
+              aria-label="Carpeta en la nube (opcional)"
+              placeholder="Carpeta en la nube (opcional, ej. funko)"
+              value={cloudFolder}
+              aria-invalid={!cloudFolderOk}
+              spellCheck={false}
+              onChange={(e) => setCloudFolder(e.target.value)}
+            />
+            {nameOk && cloudFolderOk && (
+              <span className="hint">Se crea en Mi Nube: {cloudId} (disponible offline en caché local)</span>
+            )}
+          </>
+        )}
       </div>
+
       <div className="template-row">
         <label className="chk">
           <input
@@ -138,7 +252,13 @@ export function NewDialog({ flows }: { flows: FileFlows }) {
  * A page size in mm: only what can form a size can be typed (a unit too: `20 cm`); leaving the
  * field shows the number in mm.
  */
-function SizeInput({ label, text, setText, disabled, ok }: {
+function SizeInput({
+  label,
+  text,
+  setText,
+  disabled,
+  ok,
+}: {
   label: string;
   text: string;
   setText(text: string): void;
@@ -169,7 +289,7 @@ function SizeInput({ label, text, setText, disabled, ok }: {
   );
 }
 
-/** The New dialog's second step: pick the template `.vct`. */
+/** The New dialog's second step: pick a local `.vctt` or `.vct` template. */
 function TemplatePicker({
   flows,
   pick,
@@ -183,7 +303,7 @@ function TemplatePicker({
 }) {
   const folder = useFolder(flows);
   const dir = folder.listing?.dir;
-  const chosen = pick?.kind === "vct" && dir !== undefined ? joinPath(dir, pick.name) : null;
+  const chosen = (pick?.kind === "vctt" || pick?.kind === "vct") && dir !== undefined ? joinPath(dir, pick.name) : null;
   return (
     <Dialog
       title="Elegir plantilla"

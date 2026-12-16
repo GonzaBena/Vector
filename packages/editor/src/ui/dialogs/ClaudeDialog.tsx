@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FileFlows } from "../../actions/file";
 import { serverInfo, type ServerInfo } from "../../net/api";
+import { formatShortcut } from "../../actions/registry";
 import { Dialog } from "./Dialog";
 
 const DEFAULT_PORT = 7431;
@@ -67,7 +68,8 @@ export function ClaudeDialog({ flows }: { flows: FileFlows }) {
         </dd>
       </dl>
       <p>
-        Las ediciones que haga Claude por MCP aparecen en vivo en el lienzo y se deshacen con <kbd>Ctrl+Z</kbd>.
+        Las ediciones que haga Claude por MCP aparecen en vivo en el lienzo y se deshacen con{" "}
+        <kbd>{formatShortcut("Ctrl+Z")}</kbd>.
       </p>
       <div className="prefs-section">Configuración para .mcp.json</div>
       <pre className="code-block">{snippet}</pre>

@@ -3,6 +3,8 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { canonicalPath } from "./paths";
+import { CloudError, type CloudItemKind } from "./cloud/storage";
+import type { CloudSyncManager, ConflictStrategy } from "./cloud/sync";
 import type { SystemFonts } from "./fonts/system";
 import { pdfInfo, rasterizePdfPage } from "./pdf/pdf";
 import { toVectorError } from "./protocol";
@@ -13,6 +15,7 @@ export type ServerInfo = {
   port: number;
   pid: number;
   hubFile: string | null;
+  cloudEnabled?: boolean;
   openDocuments: { path: string; dirty: boolean; openedBy?: OperationSource }[];
   mcpClients: number;
   editorClients: number;
@@ -37,7 +40,7 @@ export type ServerInfo = {
  *   default 150; page default 1).
  */
 
-export type FileKind = "vct" | "image" | "pdf" | "svg";
+export type FileKind = "vct" | "vctt" | "image" | "pdf" | "svg";
 export type DirEntry = { name: string; kind: "dir" | FileKind; mtimeMs: number; size: number; openedBy?: OperationSource };
 export type DirListing = { dir: string; parent: string | null; entries: DirEntry[] };
 
@@ -116,7 +119,7 @@ function absoluteParam(params: URLSearchParams, name: string): string {
 
 async function vctParam(params: URLSearchParams): Promise<string> {
   const path = absoluteParam(params, "path");
-  if (!/\.vct$/i.test(path)) throw new ApiError(400, "INVALID_PATH", `no es un .vct: ${path}`);
+  if (!/\.vctt?$/i.test(path)) throw new ApiError(400, "INVALID_PATH", `no es un .vct ni .vctt: ${path}`);
   return canonicalPath(path);
 }
 
@@ -126,9 +129,11 @@ function stringParam(params: URLSearchParams, name: string): string {
   return v;
 }
 
-const FILE_KINDS: readonly FileKind[] = ["vct", "image", "pdf", "svg"];
+const FILE_KINDS: readonly FileKind[] = ["vct", "vctt", "image", "pdf", "svg"];
+const DEFAULT_LIST_KINDS: ReadonlySet<FileKind> = new Set<FileKind>(["vct", "vctt"]);
 
 function kindOf(name: string): FileKind | undefined {
+  if (/\.vctt$/i.test(name)) return "vctt";
   if (/\.vct$/i.test(name)) return "vct";
   if (/\.(png|jpe?g)$/i.test(name)) return "image";
   if (/\.pdf$/i.test(name)) return "pdf";
@@ -138,7 +143,7 @@ function kindOf(name: string): FileKind | undefined {
 
 function kindsParam(params: URLSearchParams): Set<FileKind> {
   const raw = params.get("kinds");
-  if (raw === null || raw === "") return new Set<FileKind>(["vct"]);
+  if (raw === null || raw === "") return new Set<FileKind>(DEFAULT_LIST_KINDS);
   const out = new Set<FileKind>();
   for (const k of raw.split(",")) {
     if (!(FILE_KINDS as readonly string[]).includes(k)) throw new ApiError(400, "INVALID_OPERATION", `kinds: ${k}`);
@@ -150,7 +155,7 @@ function kindsParam(params: URLSearchParams): Set<FileKind> {
 export async function listDir(
   workspace: Workspace,
   requested: string,
-  kinds: ReadonlySet<FileKind> = new Set<FileKind>(["vct"]),
+  kinds: ReadonlySet<FileKind> = DEFAULT_LIST_KINDS,
 ): Promise<DirListing> {
   let dir: string;
   let names: string[];
@@ -176,7 +181,7 @@ export async function listDir(
         const kind = st.isDirectory() ? "dir" : fileKind !== undefined && kinds.has(fileKind) ? fileKind : undefined;
         if (kind === undefined) return;
         const entry: DirEntry = { name, kind, mtimeMs: st.mtimeMs, size: st.size };
-        if (kind === "vct") {
+        if (kind === "vct" || kind === "vctt") {
           const key = await canonicalPath(full);
           const by = workspace.isOpen(key) ? workspace.openedBy(key) : undefined;
           if (by !== undefined) entry.openedBy = by;
@@ -228,10 +233,22 @@ export async function handleApi(
   url: URL,
   workspace: Workspace,
   systemFonts: SystemFonts,
-  opts: { req?: IncomingMessage; serverInfo?: () => ServerInfo } = {},
+  opts: { req?: IncomingMessage; serverInfo?: () => ServerInfo; cloudSync?: CloudSyncManager } = {},
 ): Promise<void> {
   const params = url.searchParams;
   const method = opts.req?.method ?? "GET";
+  const requireCloudSync = (): CloudSyncManager => {
+    if (!opts.cloudSync) throw new ApiError(404, "NOT_FOUND", "sincronización en nube no inicializada");
+    return opts.cloudSync;
+  };
+  const parseCloudKind = (v: unknown): CloudItemKind => {
+    if (v === "project" || v === "template") return v;
+    throw new ApiError(400, "INVALID_OPERATION", `kind inválido: ${String(v)}`);
+  };
+  const parseCloudId = (v: unknown): string => {
+    if (typeof v !== "string" || v.trim() === "") throw new ApiError(400, "INVALID_PATH", "falta id");
+    return v;
+  };
   try {
     if (method === "POST") {
       switch (url.pathname) {
@@ -247,6 +264,56 @@ export async function handleApi(
           const bytes = decodeBase64Field(body, "data", MAX_PDF_BYTES);
           return sendJson(res, 200, await pdfInfo(bytes));
         }
+        case "/api/cloud-sync/config": {
+          const cs = requireCloudSync();
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          const patch: { enabled?: boolean; url?: string; token?: string; autoSync?: boolean } = {};
+          if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
+          if (typeof body.url === "string") patch.url = body.url;
+          if (typeof body.token === "string") patch.token = body.token;
+          if (typeof body.autoSync === "boolean") patch.autoSync = body.autoSync;
+          return sendJson(res, 200, await cs.updateConfig(patch));
+        }
+        case "/api/cloud-sync/test": {
+          const cs = requireCloudSync();
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          const targetUrl = typeof body.url === "string" ? body.url : "";
+          const token = typeof body.token === "string" ? body.token : undefined;
+          return sendJson(res, 200, await cs.testConnection(targetUrl, token));
+        }
+        case "/api/cloud-sync/sync": {
+          const cs = requireCloudSync();
+          return sendJson(res, 200, await cs.syncNow());
+        }
+        case "/api/cloud-sync/prepare-open": {
+          const cs = requireCloudSync();
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          return sendJson(res, 200, await cs.prepareOpen(parseCloudKind(body.kind), parseCloudId(body.id)));
+        }
+        case "/api/cloud-sync/prepare-target": {
+          const cs = requireCloudSync();
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          return sendJson(res, 200, await cs.prepareTarget(parseCloudKind(body.kind), parseCloudId(body.id)));
+        }
+        case "/api/cloud-sync/delete": {
+          const cs = requireCloudSync();
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          await cs.deleteItem(parseCloudKind(body.kind), parseCloudId(body.id));
+          return sendJson(res, 200, { ok: true });
+        }
+        case "/api/cloud-sync/resolve": {
+          const cs = requireCloudSync();
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          const strategy = body.strategy;
+          if (strategy !== "overwriteCloud" && strategy !== "useCloud" && strategy !== "saveAsCopy") {
+            throw new ApiError(400, "INVALID_OPERATION", `estrategia inválida: ${String(strategy)}`);
+          }
+          const resolved = await cs.resolveConflict(parseCloudKind(body.kind), parseCloudId(body.id), strategy as ConflictStrategy);
+          if ((strategy === "useCloud" || strategy === "saveAsCopy") && workspace.isOpen(resolved.localPath)) {
+            await workspace.handle({ op: "close", path: resolved.localPath, discard: true }).catch(() => undefined);
+          }
+          return sendJson(res, 200, resolved);
+        }
         default:
           throw new ApiError(404, "NOT_FOUND", url.pathname);
       }
@@ -255,6 +322,20 @@ export async function handleApi(
       case "/api/server/info": {
         if (!opts.serverInfo) throw new ApiError(404, "NOT_FOUND", url.pathname);
         return sendJson(res, 200, opts.serverInfo());
+      }
+      case "/api/cloud-sync/status": {
+        return sendJson(res, 200, await requireCloudSync().getStatus());
+      }
+      case "/api/cloud-sync/items": {
+        const kind = parseCloudKind(params.get("kind"));
+        const items = await requireCloudSync().listItems(kind);
+        return sendJson(res, 200, { kind, items });
+      }
+      case "/api/cloud-sync/preview": {
+        const kind = parseCloudKind(params.get("kind"));
+        const id = stringParam(params, "id");
+        const { png } = await requireCloudSync().getPreview(kind, id);
+        return sendBytes(res, "image/png", png);
       }
       case "/api/fs/list": {
         const dir = params.has("dir") ? absoluteParam(params, "dir") : homedir();
@@ -306,6 +387,13 @@ export async function handleApi(
   } catch (e) {
     if (e instanceof ApiError) {
       return sendJson(res, e.status, e.detail === undefined ? { code: e.code } : { code: e.code, detail: e.detail });
+    }
+    if (e instanceof CloudError) {
+      return sendJson(res, e.status, {
+        code: e.code,
+        ...(e.detail !== undefined ? { detail: e.detail } : {}),
+        ...(e.extra ?? {}),
+      });
     }
     const v = toVectorError(e);
     sendJson(res, 400, v.detail === undefined ? { code: v.code } : { code: v.code, detail: v.detail });

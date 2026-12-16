@@ -441,10 +441,44 @@ describe("close()", () => {
 });
 
 describe("cli", () => {
-  it("parses serve arguments", () => {
-    expect(parseArgs(["serve"], {})).toEqual({ port: DEFAULT_PORT });
-    expect(parseArgs(["serve"], { VECTOR_PORT: "9000" })).toEqual({ port: 9000 });
-    expect(parseArgs(["serve", "--port", "0", "--editor-dir", "/x/ed"], {})).toEqual({ port: 0, editorDir: "/x/ed" });
+  it("parses serve arguments and validates cloud flags", () => {
+    expect(parseArgs(["serve"], {})).toEqual({ port: DEFAULT_PORT, host: "127.0.0.1", allowedHosts: [] });
+    expect(parseArgs(["serve"], { VECTOR_PORT: "9000" })).toEqual({ port: 9000, host: "127.0.0.1", allowedHosts: [] });
+    expect(parseArgs(["serve", "--port", "0", "--editor-dir", "/x/ed"], {})).toEqual({
+      port: 0,
+      host: "127.0.0.1",
+      allowedHosts: [],
+      editorDir: "/x/ed",
+    });
+    expect(
+      parseArgs(
+        [
+          "serve",
+          "--host",
+          "0.0.0.0",
+          "--allowed-host",
+          "pc-linux.ts.net",
+          "--allowed-host",
+          "100.64.0.1:7431",
+          "--cloud-dir",
+          "/tmp/vcloud",
+          "--cloud-token",
+          "secret",
+        ],
+        {},
+      ),
+    ).toEqual({
+      port: DEFAULT_PORT,
+      host: "0.0.0.0",
+      allowedHosts: ["pc-linux.ts.net", "100.64.0.1:7431"],
+      cloudDir: "/tmp/vcloud",
+      cloudToken: "secret",
+    });
+    expect(() => parseArgs(["serve", "--host", "0.0.0.0"], {})).toThrow(/--cloud-dir/);
+    expect(() => parseArgs(["serve", "--host", "0.0.0.0", "--cloud-dir", "/tmp/vcloud"], {})).toThrow(/--cloud-token/);
+    expect(() =>
+      parseArgs(["serve", "--cloud-dir", "/tmp/vcloud", "--cloud-token", "a", "--cloud-token-file", "/tmp/t"], {}),
+    ).toThrow(/solo uno/);
     expect(() => parseArgs(["serve", "--port", "abc"], {})).toThrow();
     expect(() => parseArgs(["other"], {})).toThrow();
   });

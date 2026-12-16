@@ -519,9 +519,11 @@ export class Workspace {
 
   private async save(op: Of<"save">): Promise<SaveResult> {
     const target = op.saveAs ?? op.path;
+    const isCopy = op.copy === true;
     if (target !== op.path && this.sessions.has(target)) throw new VectorError("FILE_EXISTS", `${target} is open`);
     const entry = this.sessions.get(op.path) ?? (await this.load(op.path, "implicit")).entry;
     const sameFile = target === entry.path;
+    if (isCopy && sameFile) throw new VectorError("INVALID_OPERATION", "save copy target must differ from open document");
     // Checked before anything changes (fonts are embedded below): a refused save leaves the
     // session as it was, dirty, with its autosave holding the edits.
     if (sameFile && op.force !== true) await this.assertUnchanged(entry);
@@ -545,6 +547,10 @@ export class Workspace {
       // Only after `target` is safely written: move another file's recovery data (an orphan, or the
       // overwritten file's) to .discarded so a failed saveAs never disturbs it.
       if (!sameFile) await this.discardAutosave(target);
+      if (isCopy) {
+        await this.unlockDoc(target);
+        return { path: target, bytes: bytes.byteLength };
+      }
       entry.disk = disk;
       // The file is saved: a leftover autosave is older than it, so open will not offer it.
       await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);

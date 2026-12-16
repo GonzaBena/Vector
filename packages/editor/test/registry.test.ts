@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { actionGuards, ActionRegistry, type Action, type ActionContext, type ActionMenu } from "../src/actions/registry";
+import {
+  actionGuards,
+  ActionRegistry,
+  formatShortcut,
+  isMacPlatform,
+  shortcutLabel,
+  type Action,
+  type ActionContext,
+  type ActionMenu,
+} from "../src/actions/registry";
 
 const action = (id: string, shortcut: string | undefined, menu: ActionMenu = "editar", extra: Partial<Action> = {}): Action => ({
   id,
@@ -178,5 +187,19 @@ describe("ActionRegistry", () => {
     actionGuards.clear();
     await r.get("dup")!.run(ctx);
     expect(ran).toEqual(["dup", "dup"]);
+  });
+
+  it("formats macOS shortcut labels with ⌘, ⇧ and ⌥ while keeping Linux/Windows unchanged", () => {
+    expect(isMacPlatform({ platform: "MacIntel" })).toBe(true);
+    expect(isMacPlatform({ platform: "", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" })).toBe(true);
+    expect(isMacPlatform({ platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)" })).toBe(false);
+
+    expect(formatShortcut("Ctrl+Z", false)).toBe("Ctrl+Z");
+    expect(formatShortcut("Ctrl+Z", true)).toBe("⌘Z");
+    expect(formatShortcut("Ctrl+Shift+Z", true)).toBe("⌘⇧Z");
+    expect(formatShortcut("Ctrl++", true)).toBe("⌘+");
+    expect(formatShortcut("Ctrl+Alt+7", true)).toBe("⌘⌥7");
+    expect(shortcutLabel("Ctrl+Shift+S, Ctrl+Alt+S", true)).toBe("⌘⇧S");
+    expect(shortcutLabel("Supr, Retroceso", true)).toBe("Supr");
   });
 });

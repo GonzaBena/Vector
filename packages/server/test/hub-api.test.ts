@@ -317,4 +317,20 @@ describe("fonts, listings and pdf info", () => {
     expect(pdfRes.json.pageCount).toBe(1);
     expect(pdfRes.json.pages[0].width).toBeCloseTo(100, 1);
   });
+
+  it("/api/fs/list returns .vctt templates with kind 'vctt', filters by kinds=vctt, and marks openedBy", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    await workspace.handle(createOp(join(dir, "base.vctt")), { source: "editor" });
+    await writeFile(join(dir, "caja.vct"), "x");
+
+    const def = (await get(server.port, `/api/fs/list?${q({ dir })}`)).json();
+    expect(def.entries).toEqual([
+      expect.objectContaining({ name: "base.vctt", kind: "vctt", openedBy: "editor" }),
+      expect.objectContaining({ name: "caja.vct", kind: "vct" }),
+    ]);
+
+    const onlyTpl = (await get(server.port, `/api/fs/list?${q({ dir, kinds: "vctt" })}`)).json();
+    expect(onlyTpl.entries.map((e: { name: string }) => e.name)).toEqual(["base.vctt"]);
+  });
 });

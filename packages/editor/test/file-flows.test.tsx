@@ -321,7 +321,20 @@ describe("menu bar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
     const menu = screen.getByRole("menu", { name: "Archivo" });
     const seq = Array.from(menu.children).map((c) => (c.getAttribute("role") === "separator" ? "|" : c.textContent!.split(/Ctrl|▸/)[0]));
-    expect(seq).toEqual(["Nuevo…", "Abrir…", "Abrir reciente", "|", "Guardar", "Guardar como…", "|", "Importar…", "Exportar…", "|", "Cerrar documento"]);
+    expect(seq).toEqual([
+      "Nuevo…",
+      "Abrir…",
+      "Abrir reciente",
+      "|",
+      "Guardar",
+      "Guardar como…",
+      "Guardar como plantilla…",
+      "|",
+      "Importar…",
+      "Exportar…",
+      "|",
+      "Cerrar documento",
+    ]);
   });
 
   it("shows the document's name, unsaved mark and folder with ~; the tab title follows", async () => {
@@ -508,5 +521,62 @@ describe("review fixes", () => {
     expect(unload()).toBe(false);
     await makeDirty(store, hub);
     expect(unload()).toBe(true);
+  });
+});
+
+describe("templates (.vctt)", () => {
+  it("handles .vctt helpers cleanly", async () => {
+    const { isTemplatePath, stem, vctName, vcttName } = await import("../src/actions/file");
+    expect(isTemplatePath("/a/base.vctt")).toBe(true);
+    expect(isTemplatePath("/a/caja.vct")).toBe(false);
+    expect(vctName("caja")).toBe("caja.vct");
+    expect(vctName("base.vctt")).toBe("base.vctt");
+    expect(vcttName("base")).toBe("base.vctt");
+    expect(vcttName("base.vct")).toBe("base.vctt");
+    expect(stem("base.vctt")).toBe("base");
+  });
+
+  it("Abrir on a .vctt defaults to creating a new document from template, with explicit Editar plantilla", async () => {
+    const { store } = await setup({
+      tree: {
+        [HOME]: [{ name: "funko.vctt", kind: "vctt", mtimeMs: 1, size: 100 }],
+      },
+    });
+    const open = vi.spyOn(store, "open").mockResolvedValue();
+
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    const d = await dialog("Abrir documento");
+    const row = await within(d).findByText("funko.vctt");
+    fireEvent.click(row);
+    expect(within(d).getByRole("button", { name: "Usar plantilla…" })).toBeTruthy();
+    expect(within(d).getByRole("button", { name: "Editar plantilla" })).toBeTruthy();
+
+    // Primary button switches to Nuevo documento prefilled with the template.
+    fireEvent.click(within(d).getByRole("button", { name: "Usar plantilla…" }));
+    const nd = await dialog("Nuevo documento");
+    expect(nd.textContent).toContain("Desde plantilla: funko.vctt");
+    expect(open).not.toHaveBeenCalled();
+
+    // Closing Nuevo and picking Editar plantilla opens the .vctt directly.
+    fireEvent.click(within(nd).getByRole("button", { name: "Cancelar" }));
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    const d2 = await dialog("Abrir documento");
+    fireEvent.click(await within(d2).findByText("funko.vctt"));
+    fireEvent.click(within(d2).getByRole("button", { name: "Editar plantilla" }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(`${HOME}/funko.vctt`));
+  });
+
+  it("Archivo › Guardar como plantilla… saves a .vctt copy without changing the open document", async () => {
+    const { store } = await setup({ open: true });
+    const save = vi.spyOn(store, "save").mockResolvedValue();
+    fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Guardar como plantilla/ }));
+    const d = await dialog("Guardar como plantilla");
+    const input = within(d).getByLabelText("Nombre");
+    fireEvent.change(input, { target: { value: "mi-plantilla" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Guardar plantilla" }));
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({ saveAs: `${HOME}/mi-plantilla.vctt`, copy: true }),
+    );
   });
 });

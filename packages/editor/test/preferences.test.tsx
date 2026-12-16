@@ -71,7 +71,7 @@ describe("Preferences and Settings dialogs (Plan 3c Task 5)", () => {
     expect((within(dialog2).getByLabelText("Tamaño de cuadrícula") as HTMLInputElement).value).toBe("5");
   });
 
-  it("Configuración menu has all 5 enabled items and zero 3c tags", () => {
+  it("Configuración menu has all 6 enabled items and zero 3c tags", () => {
     renderWithDoc();
     fireEvent.click(screen.getByRole("button", { name: "Configuración" }));
     const menu = screen.getByRole("menu", { name: "Configuración" });
@@ -81,6 +81,7 @@ describe("Preferences and Settings dialogs (Plan 3c Task 5)", () => {
       "Atajos de teclado…",
       "Modo de colorRGB ▸",
       "Servidor…",
+      "Nube…",
       "Claude…",
     ]);
     for (const item of items) {

@@ -77,7 +77,7 @@ type LayoutProps = { registry: ActionRegistry | undefined; store: DocStore; view
 function Layout({ registry, store, view, flows }: LayoutProps) {
   const [clipboard] = useState(() => new Clipboard());
   const actions = useMemo(() => registry ?? defaultRegistry(flows, clipboard), [registry, flows, clipboard]);
-  const { home } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  const { home, cloud } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const [selection] = useState(() => new Selection());
   // The canvas publishes its text measurer here (it has the fonts); the context bar reads it.
   const [measure] = useState<{ current: MeasureText }>(() => ({ current: measureFrame }));
@@ -153,7 +153,19 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
 
   return (
     <div className="app">
-      <MenuBar registry={actions} state={state} ctx={ctx} aiEdit={aiEdit} home={home} />
+      <MenuBar
+        registry={actions}
+        state={state}
+        ctx={ctx}
+        aiEdit={aiEdit}
+        home={home}
+        cloud={cloud}
+        onCloudClick={() => {
+          const firstConflict = cloud?.conflicts[0];
+          if (firstConflict !== undefined) flows.show({ kind: "cloudConflict", item: firstConflict });
+          else flows.show({ kind: "cloud" });
+        }}
+      />
       <ContextBar selection={selection} measure={measure} />
       <div className="app-body">
         <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} fill={swatches.fill} stroke={swatches.stroke} />

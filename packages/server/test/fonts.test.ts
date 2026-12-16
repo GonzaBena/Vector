@@ -1,8 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDocument, createGroup, createText, createReference, FontLibrary, type VctFile } from "@vector/core";
-import { parseFcList, SystemFonts } from "../src/fonts/system";
+import { parseFcList, scanFontDirs, SystemFonts } from "../src/fonts/system";
 import { ensureFontAssets, fontLibraryFor } from "../src/fonts/embed";
 import { VectorError } from "../src/protocol";
 
@@ -157,5 +160,49 @@ describe("SystemFonts.load", () => {
   it.skipIf(!hasFc)("finds at least one family", async () => {
     const s = await SystemFonts.load();
     expect(s.families().length).toBeGreaterThan(0);
+  });
+
+  it("scans nested font directories with disk cache and works in darwin mode without fc-list", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vector-fonts-"));
+    try {
+      const sysDir = join(root, "SystemFonts");
+      const subDir = join(sysDir, "Nested");
+      const userDir = join(root, "UserFonts");
+      const cacheFile = join(root, "cache", "fonts-cache.json");
+      await mkdir(subDir, { recursive: true });
+      await mkdir(userDir, { recursive: true });
+      await copyFile(REG, join(sysDir, "NotoSans-Regular.ttf"));
+      await copyFile(BOLD, join(subDir, "NotoSans-Bold.ttf"));
+      await writeFile(join(sysDir, "corrupt.ttf"), "not a font");
+      await writeFile(join(sysDir, "ignore.txt"), "text");
+
+      const first = await scanFontDirs([sysDir], { cacheFile });
+      expect(first.map((f) => `${f.family}:${f.weight}`).sort()).toEqual(["Noto Sans:400", "Noto Sans:700"]);
+
+      const cacheRaw = JSON.parse(await readFile(cacheFile, "utf8")) as { version: number; entries: Record<string, unknown> };
+      expect(cacheRaw.version).toBe(1);
+      expect(Object.keys(cacheRaw.entries)).toHaveLength(3); // 2 valid + 1 cached corrupt null
+
+      // Second run reuses cache and prunes removed files.
+      await unlink(join(subDir, "NotoSans-Bold.ttf"));
+      const second = await scanFontDirs([sysDir], { cacheFile });
+      expect(second.map((f) => `${f.family}:${f.weight}`)).toEqual(["Noto Sans:400"]);
+      const pruned = JSON.parse(await readFile(cacheFile, "utf8")) as { entries: Record<string, unknown> };
+      expect(Object.keys(pruned.entries)).toHaveLength(2);
+
+      // SystemFonts.load with darwin + systemDirs uses directory scan and prefers userFontsDir.
+      await copyFile(BOLD, join(userDir, "NotoSans-Bold.ttf"));
+      const loaded = await SystemFonts.load({
+        platform: "darwin",
+        systemDirs: [sysDir],
+        userFontsDir: userDir,
+        cacheFile,
+      });
+      expect(loaded.families()).toEqual(["Noto Sans"]);
+      expect(loaded.match("Noto Sans", 700, "normal")?.path).toBe(join(userDir, "NotoSans-Bold.ttf"));
+      expect(loaded.match("Noto Sans", 400, "normal")?.path).toContain("NotoSans-Regular.ttf");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

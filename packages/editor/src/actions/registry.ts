@@ -226,7 +226,20 @@ export class ActionRegistry {
   }
 }
 
-/** How a shortcut is shown in a menu: the first alternative. */
-export function shortcutLabel(shortcut: string | undefined): string {
-  return shortcut === undefined ? "" : (shortcut.split(", ")[0] ?? "");
+/** Whether the browser runs on macOS (for displaying `⌘`/`⌥`/`⇧` in shortcut labels). */
+export function isMacPlatform(nav: { platform?: string; userAgent?: string } | undefined = globalThis.navigator): boolean {
+  if (!nav) return false;
+  return /mac/i.test(nav.platform ?? "") || /macintosh|mac os x/i.test(nav.userAgent ?? "");
+}
+
+/** Formats a shortcut string for display (`⌘`/`⇧`/`⌥` on macOS, unchanged elsewhere). */
+export function formatShortcut(shortcut: string, mac: boolean = isMacPlatform()): string {
+  if (!mac) return shortcut;
+  return shortcut.replaceAll("Ctrl+", "⌘").replaceAll("Shift+", "⇧").replaceAll("Alt+", "⌥");
+}
+
+/** How a shortcut is shown in a menu: the first alternative, formatted for the platform. */
+export function shortcutLabel(shortcut: string | undefined, mac: boolean = isMacPlatform()): string {
+  if (shortcut === undefined) return "";
+  return formatShortcut(shortcut.split(", ")[0] ?? "", mac);
 }

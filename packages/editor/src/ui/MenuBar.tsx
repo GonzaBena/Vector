@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { baseName, dirName, tildePath } from "../actions/file";
+import type { CloudSyncStatus } from "../net/api";
+import { baseName, dirName, isTemplatePath, tildePath } from "../actions/file";
 import { MENU_SEPARATORS } from "../actions/placeholders";
 import {
+  formatShortcut,
   MENUS,
   shortcutLabel,
   type Action,
@@ -23,6 +25,8 @@ type Props = {
   ctx: ActionContext;
   aiEdit?: string | null;
   home?: string | null;
+  cloud?: CloudSyncStatus | null;
+  onCloudClick?: () => void;
 };
 
 const LOGO = <img className="brand-logo" src={logoUrl} width={22} height={22} alt="" />;
@@ -47,7 +51,7 @@ function MenuLabel({ label, letter }: { label: string; letter: string }) {
 }
 
 /** Top bar: logo, menus (listing the registry's actions), undo/redo, document title, AI notice, zoom. */
-export function MenuBar({ registry, state, ctx, aiEdit, home = null }: Props) {
+export function MenuBar({ registry, state, ctx, aiEdit, home = null, cloud = null, onCloudClick }: Props) {
   const [open, setOpen] = useState<ActionMenu | null>(null);
   /** The action whose submenu is open. */
   const [sub, setSub] = useState<string | null>(null);
@@ -294,6 +298,7 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null }: Props) {
         {name !== null && (
           <>
             <span className="doc-name">{name}</span>
+            {isTemplatePath(doc.path!) && <span className="tag">plantilla</span>}
             {doc.dirty && (
               <span className="doc-unsaved">
                 <span className="dot" style={{ background: "var(--unsaved)" }} />
@@ -309,8 +314,29 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null }: Props) {
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
             <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
           </svg>
-          Claude editó «{aiEdit}» · Ctrl+Z deshace
+          Claude editó «{aiEdit}» · {formatShortcut("Ctrl+Z")} deshace
         </div>
+      )}
+      {cloud !== null && cloud.enabled && (
+        <button
+          type="button"
+          className={`cloud-pill ${cloud.conflictCount > 0 ? "err" : !cloud.online || cloud.pendingCount > 0 ? "warn" : "ok"}`}
+          title={cloud.url || "Vector Cloud"}
+          onClick={onCloudClick}
+        >
+          <span className="dot" />
+          {cloud.conflictCount > 0
+            ? `Nube · ${cloud.conflictCount} ${cloud.conflictCount === 1 ? "conflicto" : "conflictos"}`
+            : !cloud.online
+              ? cloud.pendingCount > 0
+                ? `Nube offline · ${cloud.pendingCount} pend.`
+                : "Nube offline"
+              : cloud.syncing
+                ? "Nube · sincronizando…"
+                : cloud.pendingCount > 0
+                  ? `Nube · ${cloud.pendingCount} pend.`
+                  : "Nube conectada"}
+        </button>
       )}
       <ZoomControl registry={registry} state={state} ctx={ctx} />
     </header>

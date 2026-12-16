@@ -1008,3 +1008,47 @@ describe("close with discard", () => {
     expect(await exists(`${q}.autosave.discarded`)).toBe(false);
   });
 });
+
+describe("templates (.vctt) and save copy", () => {
+  it("save with copy:true writes a .vctt template without changing the active document or dirty state", async () => {
+    const dir = await tmp();
+    const docPath = join(dir, "caja.vct");
+    const tplPath = join(dir, "funko.vctt");
+    const w = workspace();
+    await w.handle(createOp(docPath));
+    await w.handle({ op: "createNode", path: docPath, node: { type: "rect" } });
+    expect(w.isDirty(docPath)).toBe(true);
+
+    const saved = await w.handle({ op: "save", path: docPath, saveAs: tplPath, copy: true });
+    expect(saved.path).toBe(tplPath);
+    expect(await exists(tplPath)).toBe(true);
+    // Active document stays at docPath, remains dirty, and template is not locked/open.
+    expect(w.isOpen(docPath)).toBe(true);
+    expect(w.isOpen(tplPath)).toBe(false);
+    expect(w.isDirty(docPath)).toBe(true);
+    expect(await exists(`${tplPath}.lock`)).toBe(false);
+
+    // Creating a new document from the .vctt template clones its content.
+    const nextPath = join(dir, "otra.vct");
+    const created = await w.handle({ op: "newFromTemplate", path: nextPath, templatePath: tplPath, name: "Otra" });
+    expect(created.summary.name).toBe("Otra");
+    expect(created.summary.layers[0]!.children).toHaveLength(1);
+
+    // Overwriting an existing .vctt copy requires overwrite:true.
+    await rejects(w.handle({ op: "save", path: docPath, saveAs: tplPath, copy: true }), "FILE_EXISTS");
+    await w.handle({ op: "save", path: docPath, saveAs: tplPath, copy: true, overwrite: true });
+  });
+
+  it("can explicitly open and save a .vctt template, rejects copy without saveAs, and blocks export to .vctt", async () => {
+    const dir = await tmp();
+    const tplPath = join(dir, "base.vctt");
+    const w = workspace();
+    await w.handle(createOp(tplPath));
+    await w.handle({ op: "createNode", path: tplPath, node: { type: "ellipse" } });
+    await w.handle({ op: "save", path: tplPath });
+    expect(w.isDirty(tplPath)).toBe(false);
+
+    await rejects(w.handle({ op: "save", path: tplPath, copy: true }), "INVALID_OPERATION");
+    await rejects(w.handle({ op: "export", path: tplPath, format: "pdf", outPath: join(dir, "x.vctt") }), "INVALID_PATH");
+  });
+});

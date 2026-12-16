@@ -2,13 +2,13 @@ import { colorModeCommands, type ColorMode } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
 import { execEdit } from "../edit/run-edit";
 import type { FileFlows } from "./file";
-import type { ActionRegistry } from "./registry";
+import { formatShortcut, type ActionRegistry } from "./registry";
 
 export const COLOR_MODE_LABEL: Record<ColorMode, string> = { rgb: "RGB", cmyk: "CMYK" };
 
 /** What the color-mode confirmation says (the panel's and the menu's). */
 export const colorModeWarning = (mode: ColorMode): string =>
-  `Los colores se convierten a ${COLOR_MODE_LABEL[mode]} de forma aproximada. Podés deshacer el cambio con Ctrl+Z.`;
+  `Los colores se convierten a ${COLOR_MODE_LABEL[mode]} de forma aproximada. Podés deshacer el cambio con ${formatShortcut("Ctrl+Z")}.`;
 
 /** Converts the document to `mode` (one undo step; nothing when it already is). */
 export function convertColorMode(store: DocStore, mode: ColorMode): Promise<boolean> {
@@ -55,6 +55,13 @@ export function registerSettingsActions(r: ActionRegistry, flows: FileFlows): vo
     menu: "configuracion",
     enabled: () => true,
     run: () => flows.show({ kind: "server" }),
+  });
+  r.register({
+    id: "settings.cloud",
+    label: "Nube…",
+    menu: "configuracion",
+    enabled: () => true,
+    run: () => flows.show({ kind: "cloud" }),
   });
   r.register({
     id: "settings.claude",

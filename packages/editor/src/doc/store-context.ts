@@ -33,7 +33,8 @@ export function useDocSnapshot(): DocSnapshot {
   return useSyncExternalStore(store.subscribe, get);
 }
 
-/** A store connected to the hub of the server at `host` (`127.0.0.1:<port>`): `ws://<host>/hub`. */
-export function connectStore(host: string): DocStore {
-  return new DocStore(new HubClient(`ws://${host}/hub`));
+/** A store connected to the hub of the server at `host` (`ws://` or `wss://` when served over HTTPS). */
+export function connectStore(host: string, protocol: string = globalThis.location?.protocol ?? "http:"): DocStore {
+  const wsProto = protocol === "https:" ? "wss" : "ws";
+  return new DocStore(new HubClient(`${wsProto}://${host}/hub`));
 }

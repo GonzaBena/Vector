@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { FontLibrary } from "@vector/core";
 import { nodeFsFacade, uniqueTmp, writeAtomic } from "../fs";
 import { VectorError } from "../protocol";
@@ -12,6 +12,158 @@ export type SystemFontEntry = { family: string; weight: number; style: "normal" 
 export function defaultUserFontsDir(env: NodeJS.ProcessEnv = process.env): string {
   const base = env.XDG_DATA_HOME && env.XDG_DATA_HOME.trim() !== "" ? env.XDG_DATA_HOME : join(homedir(), ".local", "share");
   return join(base, "vector", "fonts");
+}
+
+/** Where directory-scanned system font metadata is cached ($XDG_CACHE_HOME/vector/fonts-cache.json). */
+export function defaultFontCachePath(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.XDG_CACHE_HOME && env.XDG_CACHE_HOME.trim() !== "" ? env.XDG_CACHE_HOME : join(homedir(), ".cache");
+  return join(base, "vector", "fonts-cache.json");
+}
+
+/** Standard font directories on macOS. */
+export function defaultMacFontDirs(home: string = homedir()): string[] {
+  return ["/System/Library/Fonts", "/Library/Fonts", join(home, "Library", "Fonts")];
+}
+
+/** Fallback font directories on POSIX systems when `fc-list` is not installed. */
+export function defaultPosixFontDirs(home: string = homedir()): string[] {
+  return ["/usr/share/fonts", "/usr/local/share/fonts", join(home, ".local", "share", "fonts"), join(home, ".fonts")];
+}
+
+type FontCacheRecord = { mtimeMs: number; size: number; entry: SystemFontEntry | null };
+type FontCacheFile = { version: 1; entries: Record<string, FontCacheRecord> };
+
+async function readFontCache(cacheFile: string | undefined): Promise<Record<string, FontCacheRecord>> {
+  if (cacheFile === undefined) return {};
+  try {
+    const raw = JSON.parse(await readFile(cacheFile, "utf8")) as Partial<FontCacheFile>;
+    if (raw?.version !== 1 || typeof raw.entries !== "object" || raw.entries === null) return {};
+    return raw.entries;
+  } catch {
+    return {};
+  }
+}
+
+async function writeFontCache(cacheFile: string | undefined, entries: Record<string, FontCacheRecord>): Promise<void> {
+  if (cacheFile === undefined) return;
+  try {
+    await mkdir(dirname(cacheFile), { recursive: true });
+    const payload = Buffer.from(JSON.stringify({ version: 1, entries } satisfies FontCacheFile));
+    await writeAtomic(nodeFsFacade, cacheFile, payload, uniqueTmp(cacheFile));
+  } catch {
+    // Read-only or unavailable cache directory must never block startup.
+  }
+}
+
+async function collectFontFiles(dirs: readonly string[]): Promise<{ path: string; mtimeMs: number; size: number }[]> {
+  const visitedDirs = new Set<string>();
+  const seenFiles = new Set<string>();
+  const out: { path: string; mtimeMs: number; size: number }[] = [];
+
+  const walk = async (dir: string): Promise<void> => {
+    let real: string;
+    try {
+      real = await realpath(dir);
+    } catch {
+      return;
+    }
+    if (visitedDirs.has(real)) return;
+    visitedDirs.add(real);
+
+    let items;
+    try {
+      items = await readdir(real, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const item of items) {
+      if (item.name.startsWith(".")) continue;
+      const full = join(real, item.name);
+      if (item.isDirectory()) {
+        await walk(full);
+        continue;
+      }
+      if (item.isSymbolicLink()) {
+        try {
+          const st = await stat(full);
+          if (st.isDirectory()) {
+            await walk(full);
+            continue;
+          }
+          if (!st.isFile()) continue;
+          const ext = extname(item.name).toLowerCase();
+          if (ext !== ".ttf" && ext !== ".otf") continue;
+          const fileReal = await realpath(full);
+          if (seenFiles.has(fileReal)) continue;
+          seenFiles.add(fileReal);
+          out.push({ path: fileReal, mtimeMs: st.mtimeMs, size: st.size });
+        } catch {
+          // broken symlink or unreadable
+        }
+        continue;
+      }
+      if (!item.isFile()) continue;
+      const ext = extname(item.name).toLowerCase();
+      if (ext !== ".ttf" && ext !== ".otf") continue;
+      if (seenFiles.has(full)) continue;
+      try {
+        const st = await stat(full);
+        seenFiles.add(full);
+        out.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
+      } catch {
+        // unreadable
+      }
+    }
+  };
+
+  for (const dir of dirs) await walk(dir);
+  return out;
+}
+
+/** Recursively scans directories for `.ttf`/`.otf` fonts, reusing cached metadata by `(mtimeMs, size)`. */
+export async function scanFontDirs(
+  dirs: readonly string[],
+  opts: { cacheFile?: string } = {},
+): Promise<SystemFontEntry[]> {
+  const prevCache = await readFontCache(opts.cacheFile);
+  const files = await collectFontFiles(dirs);
+  const nextCache: Record<string, FontCacheRecord> = {};
+  const entries: SystemFontEntry[] = [];
+  let dirty = false;
+
+  for (const file of files) {
+    const cached = prevCache[file.path];
+    if (
+      cached !== undefined &&
+      cached.mtimeMs === file.mtimeMs &&
+      cached.size === file.size &&
+      (cached.entry === null ||
+        (typeof cached.entry.family === "string" &&
+          typeof cached.entry.weight === "number" &&
+          (cached.entry.style === "normal" || cached.entry.style === "italic") &&
+          cached.entry.path === file.path))
+    ) {
+      nextCache[file.path] = cached;
+      if (cached.entry !== null) entries.push(cached.entry);
+      continue;
+    }
+
+    dirty = true;
+    let entry: SystemFontEntry | null = null;
+    try {
+      const bytes = new Uint8Array(await readFile(file.path));
+      const { family, weight, style } = new FontLibrary().add(basename(file.path), bytes);
+      entry = { family, weight, style, path: file.path };
+    } catch {
+      // skip unreadable or unsupported font files (e.g. corrupt or variable-only quirks)
+    }
+    nextCache[file.path] = { mtimeMs: file.mtimeMs, size: file.size, entry };
+    if (entry !== null) entries.push(entry);
+  }
+
+  if (!dirty && Object.keys(prevCache).length !== Object.keys(nextCache).length) dirty = true;
+  if (dirty) await writeFontCache(opts.cacheFile, nextCache);
+  return entries;
 }
 
 async function scanUserFonts(dir: string): Promise<SystemFontEntry[]> {
@@ -96,19 +248,45 @@ export class SystemFonts {
     this.userFontsDir = userFontsDir;
   }
 
-  /** Indexes system fonts with fontconfig plus any .ttf/.otf in `userFontsDir`. */
-  static async load(opts: { userFontsDir?: string } = {}): Promise<SystemFonts> {
+  /**
+   * Indexes system fonts (macOS directories on darwin, fontconfig on Linux with directory fallback)
+   * plus any `.ttf`/`.otf` in `userFontsDir`.
+   */
+  static async load(
+    opts: {
+      userFontsDir?: string;
+      platform?: NodeJS.Platform;
+      systemDirs?: readonly string[];
+      cacheFile?: string | null;
+      onWarn?: (message: string) => void;
+    } = {},
+  ): Promise<SystemFonts> {
     const userFontsDir = opts.userFontsDir ?? defaultUserFontsDir();
-    let outputs: string[] = [];
-    try {
-      outputs = await Promise.all([fcList(":fontformat=TrueType"), fcList(":fontformat=CFF")]);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    const platform = opts.platform ?? process.platform;
+    const cacheFile = opts.cacheFile === undefined ? defaultFontCachePath() : (opts.cacheFile ?? undefined);
+    const userEntries = await scanUserFonts(userFontsDir);
+
+    let systemEntries: SystemFontEntry[] = [];
+    if (opts.systemDirs !== undefined) {
+      systemEntries = await scanFontDirs(opts.systemDirs, { ...(cacheFile === undefined ? {} : { cacheFile }) });
+    } else if (platform === "darwin") {
+      systemEntries = await scanFontDirs(defaultMacFontDirs(), { ...(cacheFile === undefined ? {} : { cacheFile }) });
+    } else {
+      try {
+        const outputs = await Promise.all([fcList(":fontformat=TrueType"), fcList(":fontformat=CFF")]);
+        systemEntries = outputs.flatMap(parseFcList);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+          systemEntries = await scanFontDirs(defaultPosixFontDirs(), { ...(cacheFile === undefined ? {} : { cacheFile }) });
+        } else {
+          throw e;
+        }
+      }
     }
+
     const seen = new Set<string>();
     const entries: SystemFontEntry[] = [];
-    const userEntries = await scanUserFonts(userFontsDir);
-    for (const entry of [...userEntries, ...outputs.flatMap(parseFcList)]) {
+    for (const entry of [...userEntries, ...systemEntries]) {
       if (seen.has(entry.path)) continue;
       seen.add(entry.path);
       entries.push(entry);

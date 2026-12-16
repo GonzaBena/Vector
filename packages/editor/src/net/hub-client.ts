@@ -39,8 +39,8 @@ type PendingSubscribe = Waiter<string> & { path: string; cancelled?: boolean };
 
 const unavailable = () => new HubError("HUB_UNAVAILABLE", "sin conexión con el servidor");
 
-/** What the hub accepts as a document path (it canonicalizes the rest). */
-const isVctPath = (p: string) => /^([A-Za-z]:)?[\\/]/.test(p) && /\.vct$/i.test(p);
+/** What the hub accepts as a document or template path (it canonicalizes the rest). */
+const isVctPath = (p: string) => /^([A-Za-z]:)?[\\/]/.test(p) && /\.vctt?$/i.test(p);
 
 export class HubClient {
   status: HubStatus = "connecting";

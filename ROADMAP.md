@@ -14,6 +14,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 | **Plan 3b — Editor visual, resto** | Cuadrícula y snapping, entrar a grupos y máscaras de recorte, Nodos y Pluma, Texto, importar/exportar desde la UI, panel de Variables, cortar/copiar/pegar y soltar imágenes | ✅ Terminado (2026-12-15) |
 | **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando, pluma continua, soltar PDF, fuentes de usuario, lock entre procesos y pulido | ✅ Terminado (2026-12-15) |
 | **Plan 4 — Pulido de UI 2** | Paneles colapsables y redimensionables, menú Ventana, Alinear, color y miniatura de capas, menú Imagen, guías, texto escalable al escribir, inputs con rueda y arrastre | ✅ Hecho (`docs/superpowers/plans/2026-12-16-editor-ui-polish-2.md`); queda Pathfinder (necesita booleanas de trazados) |
+| **Vector Cloud — Multi-PC + Plantillas globales** | Soporte nativo macOS (escaneo de fuentes con caché + `⌘`), plantillas `.vctt`, servidor nube en Linux (`--cloud-dir`, `--cloud-token`, aislamiento de red), caché offline, sincronización automática de plantillas/fuentes y UI Mi Nube + conflictos | ✅ Terminado (2026-12-16, `docs/superpowers/specs/2026-12-16-vector-cloud-design.md`) |
 | **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI | Sin plan |
 
 ## Plan 2 — qué entregó
@@ -117,9 +118,16 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 - **Texto:** escalar la caja mientras se escribe ya existía.
 - Pendiente: Pathfinder.
 
+## Vector Cloud — qué entregó
+
+- **Soporte nativo macOS:** escaneo recursivo de fuentes con caché en disco (`packages/server/src/fonts/system.ts`, sin depender de `fc-list`), etiquetas `⌘`/`⇧`/`⌥` en el editor (`actions/registry.ts`) y `wss://` automático en `store-context.ts`.
+- **Plantillas `.vctt`:** mismo formato ZIP que `.vct`, validación protegida contra sobrescritura accidental (`Abrir` crea documento nuevo con *Usar plantilla…* salvo *Editar plantilla* explícito), `save({ copy: true })` y menú `Archivo › Guardar como plantilla…`.
+- **Servidor nube en Linux:** `CloudStorage` (`packages/server/src/cloud/storage.ts`, carpetas `projects/`, `templates/`, `fonts/`), router `/api/cloud/*` autenticado con token Bearer (`packages/server/src/cloud/api.ts`), control de conflictos optimista (`If-Match` / `If-None-Match` → `409 CLOUD_CONFLICT`), aislamiento de red en `hub.ts` (endpoints locales siempre restringidos a loopback) y guía `systemd --user` + Tailscale en `docs/vector-cloud-linux.md`.
+- **Cliente offline y UI:** `CloudSyncManager` (`packages/server/src/cloud/sync.ts`) con caché local (`~/.local/share/vector/cloud-cache/`), espejo automático offline de plantillas globales `.vctt` y fuentes compartidas, cola de subida offline, resolución de conflictos (`overwriteCloud` / `useCloud` / `saveAsCopy`), `Configuración › Nube…`, indicador en la barra superior y pestañas **Local / Mi Nube / Plantillas globales** en Abrir, Nuevo y Guardar como.
+
 ## Para retomar
 
-- **Estado actual:** MVP completo (Planes 1, 2, 3a, 3b y 3c terminados).
+- **Estado actual:** MVP completo + Plan 4 + Vector Cloud (Linux + MacBook, nube personal offline-first y plantillas globales `.vctt`).
 - **Próxima etapa sugerida (pulido avanzado de UI / después del MVP):**
   - Layout y utilidades del editor: paneles colapsables/redimensionables, separar o reordenar Capas y Propiedades, menú `Ventana` (secciones configurables, Alinear / Pathfinder), menú `Imagen` (tamaño de lienzo e imagen), inputs numéricos con rueda/scrubbing, líneas guía editables, miniaturas y color de etiqueta en capas/grupos, escalar caja de texto mientras se escribe.
   - Nodos: tiradores de esquina en trazados (opción B), en elipses, y convertir rectángulos con enlaces de tamaño.

@@ -1,9 +1,14 @@
 export { parseOperation, toVectorError, VectorError } from "./protocol";
 export type { Operation, OperationResult } from "./protocol";
 export { Workspace } from "./workspace";
-export { SystemFonts, defaultUserFontsDir } from "./fonts/system";
-export { startServer } from "./hub";
+export { SystemFonts, defaultFontCachePath, defaultMacFontDirs, defaultUserFontsDir, scanFontDirs } from "./fonts/system";
+export { isLoopbackHost, startServer } from "./hub";
 export type { ServerInfo } from "./api";
+export { CloudError, CloudStorage } from "./cloud/storage";
+export type { CloudFontMeta, CloudItemKind, CloudItemMeta } from "./cloud/storage";
+export { handleCloudApi, isAuthorizedBearer } from "./cloud/api";
+export { CloudSyncManager, defaultCloudCacheDir, defaultCloudConfigPath } from "./cloud/sync";
+export type { CloudConfig, CloudIndexEntry, CloudSyncOptions, CloudSyncState, CloudSyncStatus, ConflictStrategy } from "./cloud/sync";
 export { canonicalPath } from "./paths";
 export { hubDiscoveryPath, readHubDiscovery, removeHubDiscovery, writeHubDiscovery } from "./discovery";
 export type { WorkspaceEvent } from "./workspace";

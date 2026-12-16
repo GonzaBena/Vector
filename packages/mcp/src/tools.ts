@@ -31,7 +31,7 @@ function errorResult(e: unknown): ToolResult {
   return { isError: true, content: [{ type: "text", text: hint ? `${base}\n${hint}` : base }] };
 }
 
-const path = z.string().describe("Ruta ABSOLUTA del archivo .vct del documento.");
+const path = z.string().describe("Ruta ABSOLUTA del archivo .vct (o plantilla .vctt) del documento.");
 const id = z.string().describe("Id del nodo.");
 const mmNote = "Todas las medidas están en mm.";
 
@@ -80,7 +80,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
     "Guarda el documento. Con `saveAs` (ruta absoluta .vct) lo guarda en otra ruta y sigue trabajando sobre ella. Si otro proceso guardó el archivo desde que se abrió, falla con FILE_CHANGED sin escribir nada (los cambios siguen en el autosave). Si `saveAs` ya existe en disco, falla con FILE_EXISTS salvo `overwrite:true`.",
     {
       path,
-      saveAs: z.string().optional().describe("Ruta absoluta .vct de destino."),
+      saveAs: z.string().optional().describe("Ruta absoluta .vct o .vctt de destino."),
       force: z
         .boolean()
         .optional()
@@ -94,10 +94,10 @@ export function registerTools(server: McpServer, backend: Backend): void {
   tool(
     "new_from_template",
     "newFromTemplate",
-    "Crea un documento nuevo en `path` (absoluta, .vct) a partir de una plantilla .vct (`templatePath`, absoluta).",
+    "Crea un documento nuevo en `path` (absoluta, .vct) a partir de una plantilla .vctt o .vct (`templatePath`, absoluta).",
     {
       path,
-      templatePath: z.string().describe("Ruta absoluta de la plantilla .vct."),
+      templatePath: z.string().describe("Ruta absoluta de la plantilla .vctt o .vct."),
       name: z.string().optional().describe("Nombre del documento nuevo."),
     },
   );

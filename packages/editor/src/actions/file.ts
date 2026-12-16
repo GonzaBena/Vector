@@ -1,6 +1,15 @@
 import type { ColorMode, Point } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
-import { ApiError, type FileApi, type PdfInfo } from "../net/api";
+import {
+  ApiError,
+  type CloudConfigPatch,
+  type CloudIndexEntry,
+  type CloudItemKind,
+  type CloudSyncStatus,
+  type ConflictStrategy,
+  type FileApi,
+  type PdfInfo,
+} from "../net/api";
 import { HubError } from "../net/hub-client";
 import type { Action, ActionRegistry, EditorState } from "./registry";
 
@@ -12,14 +21,14 @@ import type { Action, ActionRegistry, EditorState } from "./registry";
 
 export type DialogState =
   | { kind: "open" }
-  | { kind: "new" }
+  | { kind: "new"; template?: string }
   /** `pickImage`: only add the image to the document (no node) and hand its asset id over (an image variable's value). */
   | { kind: "import"; pickImage?: (assetId: string) => void }
   | { kind: "dropPdf"; fileName: string; pdfData: string; info: PdfInfo; center?: Point }
   | { kind: "export" }
-  | { kind: "saveAs"; dir?: string; name?: string }
+  | { kind: "saveAs"; dir?: string; name?: string; asTemplate?: boolean }
   | { kind: "fileChanged"; path: string }
-  | { kind: "fileExists"; target: string }
+  | { kind: "fileExists"; target: string; copy?: boolean }
   | { kind: "recovery"; path: string }
   /**
    * `then`: what the user asked for once the document is dealt with. `close` (Ctrl+W): Guardar
@@ -32,6 +41,8 @@ export type DialogState =
   | { kind: "canvasSize" }
   | { kind: "imageSize" }
   | { kind: "server" }
+  | { kind: "cloud" }
+  | { kind: "cloudConflict"; item: CloudIndexEntry }
   | { kind: "claude" }
   | { kind: "shortcuts" }
   | { kind: "about" };
@@ -42,15 +53,19 @@ export type FlowsSnapshot = {
   home: string | null;
   /** Most recent first, at most `MAX_RECENT`. */
   recent: readonly string[];
+  /** Latest Vector Cloud sync status (null if unavailable). */
+  cloud: CloudSyncStatus | null;
 };
 
 export type NewDocument = {
-  dir: string;
+  dir?: string;
+  /** When set, the new document is created inside Vector Cloud under this relative `.vct` id. */
+  cloudId?: string;
   name: string;
   width: number;
   height: number;
   colorMode: ColorMode;
-  /** Set: the document is a copy of this `.vct` (`newFromTemplate`); size and mode come from it. */
+  /** Set: the document is a copy of this `.vct`/`.vctt` (`newFromTemplate`); size and mode come from it. */
   template?: string;
 };
 
@@ -74,11 +89,17 @@ export function tildePath(path: string, home: string | null): string {
   return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 }
 
-/** A file name typed by the user, with `.vct` (added when missing). */
-export const vctName = (name: string): string => (/\.vct$/i.test(name) ? name : `${name}.vct`);
+/** Whether `path` is a template file (`.vctt`). */
+export const isTemplatePath = (path: string): boolean => /\.vctt$/i.test(path);
 
-/** The document name a file name stands for: without `.vct`. */
-export const stem = (name: string): string => name.replace(/\.vct$/i, "");
+/** A file name typed by the user, with `.vct` (added when missing; `.vctt` is kept as typed). */
+export const vctName = (name: string): string => (/\.vctt?$/i.test(name) ? name : `${name}.vct`);
+
+/** A template file name typed by the user, always ending in `.vctt`. */
+export const vcttName = (name: string): string => (/\.vctt$/i.test(name) ? name : `${name.replace(/\.vct$/i, "")}.vctt`);
+
+/** The document name a file name stands for: without `.vct` or `.vctt`. */
+export const stem = (name: string): string => name.replace(/\.vctt?$/i, "");
 
 const codeOf = (e: unknown): string | undefined => (e instanceof HubError || e instanceof ApiError ? e.code : undefined);
 
@@ -132,7 +153,7 @@ export class FileFlows {
     readonly api: FileApi,
     private readonly storage: Storage | null = browserStorage(),
   ) {
-    this.snap = { dialog: null, home: null, recent: readRecent(storage) };
+    this.snap = { dialog: null, home: null, recent: readRecent(storage), cloud: null };
     this.lastRecovery = store.getSnapshot().pendingRecovery;
     this.lastPath = store.getSnapshot().path;
   }
@@ -168,8 +189,20 @@ export class FileFlows {
       },
       () => {},
     );
+    const pollCloud = () => {
+      if (!live || !this.api.cloud) return;
+      void this.api.cloud.status().then(
+        (cloud) => {
+          if (live) this.update({ cloud });
+        },
+        () => {},
+      );
+    };
+    pollCloud();
+    const timer = this.api.cloud ? window.setInterval(pollCloud, 30_000) : undefined;
     return () => {
       live = false;
+      if (timer !== undefined) window.clearInterval(timer);
       off();
     };
   }
@@ -248,7 +281,7 @@ export class FileFlows {
     let exists: boolean;
     try {
       const l = await this.api.listDir(dirName(path));
-      exists = l.entries.some((e) => e.kind === "vct" && e.name === baseName(path));
+      exists = l.entries.some((e) => (e.kind === "vct" || e.kind === "vctt") && e.name === baseName(path));
     } catch (e) {
       if (codeOf(e) !== "FILE_NOT_FOUND") {
         this.store.reportError(e);
@@ -270,7 +303,23 @@ export class FileFlows {
 
   async create(d: NewDocument): Promise<void> {
     this.dismiss();
-    const path = joinPath(d.dir, vctName(d.name));
+    let path: string;
+    if (d.cloudId !== undefined) {
+      if (!this.api.cloud) {
+        this.store.report({ kind: "error", code: "CLOUD_NOT_CONFIGURED", message: "la nube no está disponible" });
+        return;
+      }
+      try {
+        const target = await this.api.cloud.prepareTarget("project", d.cloudId);
+        path = target.path;
+      } catch (e) {
+        this.store.reportError(e);
+        return;
+      }
+    } else {
+      if (d.dir === undefined) return;
+      path = joinPath(d.dir, vctName(d.name));
+    }
     await this.replaceCurrent(async () => {
       try {
         if (d.template !== undefined) await this.store.fromTemplate(d.template, path, d.name);
@@ -280,7 +329,97 @@ export class FileFlows {
         return;
       }
       this.addRecent(this.store.getSnapshot().path);
+      if (d.cloudId !== undefined) void this.refreshCloud();
     });
+  }
+
+  // ---------- cloud ----------
+
+  async refreshCloud(): Promise<CloudSyncStatus | null> {
+    if (!this.api.cloud) return null;
+    try {
+      const cloud = await this.api.cloud.status();
+      this.update({ cloud });
+      return cloud;
+    } catch {
+      return null;
+    }
+  }
+
+  async updateCloudConfig(patch: CloudConfigPatch): Promise<CloudSyncStatus | null> {
+    if (!this.api.cloud) return null;
+    const cloud = await this.api.cloud.updateConfig(patch);
+    this.update({ cloud });
+    return cloud;
+  }
+
+  async syncCloud(): Promise<CloudSyncStatus | null> {
+    if (!this.api.cloud) return null;
+    try {
+      const cloud = await this.api.cloud.syncNow();
+      this.update({ cloud });
+      return cloud;
+    } catch (e) {
+      this.store.reportError(e);
+      return null;
+    }
+  }
+
+  /** Downloads (if online/needed) and opens a cloud project or template in the local Workspace. */
+  async openCloudItem(kind: CloudItemKind, id: string): Promise<void> {
+    if (!this.api.cloud) return;
+    this.dismiss();
+    let localPath: string;
+    try {
+      const prep = await this.api.cloud.prepareOpen(kind, id);
+      localPath = prep.path;
+    } catch (e) {
+      this.store.reportError(e);
+      return;
+    }
+    void this.refreshCloud();
+    await this.openPath(localPath);
+  }
+
+  /** Opens Nuevo documento prefilled with a global cloud template (works offline from cache). */
+  async useCloudTemplate(id: string): Promise<void> {
+    if (!this.api.cloud) return;
+    try {
+      const prep = await this.api.cloud.prepareOpen("template", id);
+      this.show({ kind: "new", template: prep.path });
+    } catch (e) {
+      this.store.reportError(e);
+    }
+  }
+
+  /** Saves the current document to Mi Nube (`project`) or Plantillas globales (`template`). */
+  async saveToCloud(kind: CloudItemKind, id: string, overwrite = false, copy = false): Promise<void> {
+    if (!this.api.cloud) return;
+    this.dismiss();
+    let targetPath: string;
+    try {
+      const prep = await this.api.cloud.prepareTarget(kind, id);
+      targetPath = prep.path;
+    } catch (e) {
+      this.store.reportError(e);
+      return;
+    }
+    await this.saveAs(targetPath, overwrite, copy);
+  }
+
+  async resolveCloudConflict(kind: CloudItemKind, id: string, strategy: ConflictStrategy): Promise<void> {
+    if (!this.api.cloud) return;
+    const currentPath = this.store.getSnapshot().path;
+    try {
+      const res = await this.api.cloud.resolveConflict(kind, id, strategy);
+      this.dismiss();
+      await this.refreshCloud();
+      if ((strategy === "useCloud" || strategy === "saveAsCopy") && currentPath === res.localPath) {
+        await this.load(res.localPath);
+      }
+    } catch (e) {
+      this.store.reportError(e);
+    }
   }
 
   /** The answer to the recovery dialog. */
@@ -328,13 +467,17 @@ export class FileFlows {
     await this.trySave({ force: true });
   }
 
-  async saveAs(target: string, overwrite = false): Promise<void> {
+  async saveAs(target: string, overwrite = false, copy = false): Promise<void> {
     this.dismiss();
-    await this.trySave(overwrite ? { saveAs: target, overwrite: true } : { saveAs: target });
+    await this.trySave({
+      saveAs: target,
+      ...(overwrite ? { overwrite: true } : {}),
+      ...(copy ? { copy: true } : {}),
+    });
   }
 
   /** Resolves true when saved; a conflict opens its dialog, other errors become a notice. */
-  private async trySave(opts: { saveAs?: string; force?: boolean; overwrite?: boolean }): Promise<boolean> {
+  private async trySave(opts: { saveAs?: string; force?: boolean; overwrite?: boolean; copy?: boolean }): Promise<boolean> {
     if (this.saving) return false;
     const path = this.store.getSnapshot().path;
     this.saving = true;
@@ -343,13 +486,20 @@ export class FileFlows {
     } catch (e) {
       const code = codeOf(e);
       if (code === "FILE_CHANGED" && path !== null) this.show({ kind: "fileChanged", path });
-      else if (code === "FILE_EXISTS" && opts.saveAs !== undefined) this.show({ kind: "fileExists", target: opts.saveAs });
-      else this.store.reportError(e);
+      else if (code === "FILE_EXISTS" && opts.saveAs !== undefined) {
+        this.show({ kind: "fileExists", target: opts.saveAs, ...(opts.copy ? { copy: true } : {}) });
+      } else this.store.reportError(e);
       return false;
     } finally {
       this.saving = false;
     }
-    this.addRecent(this.store.getSnapshot().path);
+    if (!opts.copy) this.addRecent(this.store.getSnapshot().path);
+    const savedPath = opts.saveAs ?? this.store.getSnapshot().path;
+    const cloud = await this.refreshCloud();
+    if (cloud !== null && savedPath !== null) {
+      const conflict = cloud.conflicts.find((c) => c.localPath === savedPath);
+      if (conflict !== undefined) this.show({ kind: "cloudConflict", item: conflict });
+    }
     return true;
   }
 
@@ -428,6 +578,13 @@ export function registerFileActions(r: ActionRegistry, flows: FileFlows): void {
       shortcut: "Ctrl+Shift+S",
       enabled: hasDoc,
       run: () => flows.show({ kind: "saveAs" }),
+    },
+    {
+      id: "file.saveTemplate",
+      label: "Guardar como plantilla…",
+      menu: "archivo",
+      enabled: hasDoc,
+      run: () => flows.show({ kind: "saveAs", asTemplate: true }),
     },
     { id: "file.close", label: "Cerrar documento", menu: "archivo", shortcut: "Ctrl+W", enabled: hasDoc, run: () => flows.close() },
   ];

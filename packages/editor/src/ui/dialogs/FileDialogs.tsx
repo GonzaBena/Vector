@@ -12,6 +12,7 @@ import { ExportDialog } from "./ExportDialog";
 import { FileExistsDialog } from "./FileExistsDialog";
 import { AboutDialog, ShortcutsDialog } from "./HelpDialogs";
 import { ClaudeDialog } from "./ClaudeDialog";
+import { CloudConfigDialog, CloudConflictDialog } from "./CloudDialog";
 import { ImportDialog } from "./ImportDialog";
 import { NewDialog } from "./NewDialog";
 import { OpenDialog } from "./OpenDialog";
@@ -31,7 +32,7 @@ export function FileDialogs({ flows, registry, view, selection }: Props) {
     case "open":
       return <OpenDialog flows={flows} />;
     case "new":
-      return <NewDialog flows={flows} />;
+      return <NewDialog flows={flows} {...(d.template === undefined ? {} : { initialTemplate: d.template })} />;
     case "import":
       return <ImportDialog flows={flows} view={view} selection={selection} {...(d.pickImage ? { pickImage: d.pickImage } : {})} />;
     case "dropPdf":
@@ -52,12 +53,20 @@ export function FileDialogs({ flows, registry, view, selection }: Props) {
       const dir = d.dir ?? (path === null ? undefined : dirName(path));
       const name = d.name ?? (path === null ? undefined : stem(baseName(path)));
       // A new key per request: coming back from "Ya existe" starts over with the name typed.
-      return <SaveAsDialog key={`${dir}/${name}`} flows={flows} {...(dir === undefined ? {} : { dir })} {...(name === undefined ? {} : { name })} />;
+      return (
+        <SaveAsDialog
+          key={`${d.asTemplate ? "tpl" : "doc"}/${dir}/${name}`}
+          flows={flows}
+          {...(dir === undefined ? {} : { dir })}
+          {...(name === undefined ? {} : { name })}
+          {...(d.asTemplate ? { asTemplate: true } : {})}
+        />
+      );
     }
     case "fileChanged":
       return <FileChangedDialog flows={flows} path={d.path} />;
     case "fileExists":
-      return <FileExistsDialog flows={flows} target={d.target} />;
+      return <FileExistsDialog flows={flows} target={d.target} {...(d.copy ? { copy: true } : {})} />;
     case "recovery":
       return <RecoveryDialog key={d.path} flows={flows} path={d.path} />;
     case "unsaved":
@@ -72,6 +81,10 @@ export function FileDialogs({ flows, registry, view, selection }: Props) {
       return <PreferencesDialog flows={flows} view={view} />;
     case "server":
       return <ServerDialog flows={flows} />;
+    case "cloud":
+      return <CloudConfigDialog flows={flows} />;
+    case "cloudConflict":
+      return <CloudConflictDialog flows={flows} item={d.item} />;
     case "claude":
       return <ClaudeDialog flows={flows} />;
     case "shortcuts":

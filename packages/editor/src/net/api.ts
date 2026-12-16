@@ -1,7 +1,7 @@
 /** The server's HTTP API (`/api/…`, same origin). The editor never touches the disk itself. */
 
 /** The kinds of file a folder listing can include (folders always are). */
-export type FileKind = "vct" | "image" | "pdf" | "svg";
+export type FileKind = "vct" | "vctt" | "image" | "pdf" | "svg";
 
 export type DirEntry = {
   name: string;
@@ -122,6 +122,7 @@ export type ServerInfo = {
   port: number;
   pid: number;
   hubFile: string | null;
+  cloudEnabled?: boolean;
   openDocuments: { path: string; dirty: boolean; openedBy?: "mcp" | "editor" }[];
   mcpClients: number;
   editorClients: number;
@@ -137,6 +138,102 @@ export async function serverInfo(): Promise<ServerInfo> {
   return (await (await get("/api/server/info", {})).json()) as ServerInfo;
 }
 
+// ---------- Vector Cloud sync API (`/api/cloud-sync/*`, loopback-only) ----------
+
+export type CloudItemKind = "project" | "template";
+export type CloudSyncState = "synced" | "pendingUpload" | "pendingDelete" | "conflict" | "remoteOnly";
+export type ConflictStrategy = "overwriteCloud" | "useCloud" | "saveAsCopy";
+
+export type CloudIndexEntry = {
+  kind: CloudItemKind;
+  id: string;
+  name: string;
+  folder: string;
+  localPath?: string;
+  baseHash: string | null;
+  localHash: string | null;
+  serverHash: string | null;
+  size: number;
+  mtimeMs: number;
+  widthMm: number;
+  heightMm: number;
+  colorMode: "rgb" | "cmyk";
+  hasPreview: boolean;
+  status: CloudSyncState;
+  lastError?: string;
+};
+
+export type CloudSyncStatus = {
+  configured: boolean;
+  enabled: boolean;
+  url: string;
+  autoSync: boolean;
+  hasToken: boolean;
+  online: boolean;
+  syncing: boolean;
+  lastSyncAt: number | null;
+  lastError: string | null;
+  pendingCount: number;
+  conflictCount: number;
+  conflicts: CloudIndexEntry[];
+};
+
+export type CloudConfigPatch = {
+  enabled?: boolean;
+  url?: string;
+  token?: string;
+  autoSync?: boolean;
+};
+
+export type CloudApi = {
+  status(): Promise<CloudSyncStatus>;
+  updateConfig(patch: CloudConfigPatch): Promise<CloudSyncStatus>;
+  testConnection(url: string, token?: string): Promise<{ ok: boolean; version?: string; error?: string }>;
+  syncNow(): Promise<CloudSyncStatus>;
+  listItems(kind: CloudItemKind): Promise<CloudIndexEntry[]>;
+  prepareOpen(kind: CloudItemKind, id: string): Promise<{ path: string; entry: CloudIndexEntry }>;
+  prepareTarget(kind: CloudItemKind, id: string): Promise<{ path: string; id: string; exists: boolean }>;
+  deleteItem(kind: CloudItemKind, id: string): Promise<void>;
+  resolveConflict(
+    kind: CloudItemKind,
+    id: string,
+    strategy: ConflictStrategy,
+  ): Promise<{ entry: CloudIndexEntry; copyEntry?: CloudIndexEntry; localPath: string }>;
+  previewUrl(kind: CloudItemKind, id: string, cacheKey?: string | null): string;
+};
+
+export const cloudApi: CloudApi = {
+  status: async () => (await (await get("/api/cloud-sync/status", {})).json()) as CloudSyncStatus,
+  updateConfig: async (patch) => (await (await post("/api/cloud-sync/config", patch)).json()) as CloudSyncStatus,
+  testConnection: async (url, token) =>
+    (await (await post("/api/cloud-sync/test", { url, ...(token !== undefined ? { token } : {}) })).json()) as {
+      ok: boolean;
+      version?: string;
+      error?: string;
+    },
+  syncNow: async () => (await (await post("/api/cloud-sync/sync", {})).json()) as CloudSyncStatus,
+  listItems: async (kind) =>
+    ((await (await get("/api/cloud-sync/items", { kind })).json()) as { items: CloudIndexEntry[] }).items,
+  prepareOpen: async (kind, id) =>
+    (await (await post("/api/cloud-sync/prepare-open", { kind, id })).json()) as { path: string; entry: CloudIndexEntry },
+  prepareTarget: async (kind, id) =>
+    (await (await post("/api/cloud-sync/prepare-target", { kind, id })).json()) as { path: string; id: string; exists: boolean },
+  deleteItem: async (kind, id) => {
+    await post("/api/cloud-sync/delete", { kind, id });
+  },
+  resolveConflict: async (kind, id, strategy) =>
+    (await (await post("/api/cloud-sync/resolve", { kind, id, strategy })).json()) as {
+      entry: CloudIndexEntry;
+      copyEntry?: CloudIndexEntry;
+      localPath: string;
+    },
+  previewUrl: (kind, id, cacheKey) => {
+    const q = new URLSearchParams({ kind, id });
+    if (cacheKey) q.set("v", cacheKey);
+    return `/api/cloud-sync/preview?${q.toString()}`;
+  },
+};
+
 /** What the file dialogs ask the server (tests pass a fake). */
 export type FileApi = {
   listDir: typeof listDir;
@@ -144,5 +241,6 @@ export type FileApi = {
   pdfInfo: typeof pdfInfo;
   pdfInfoBytes?: typeof pdfInfoBytes;
   serverInfo?: typeof serverInfo;
+  cloud?: CloudApi;
 };
-export const serverApi: FileApi = { listDir, health, pdfInfo, pdfInfoBytes, serverInfo };
+export const serverApi: FileApi = { listDir, health, pdfInfo, pdfInfoBytes, serverInfo, cloud: cloudApi };

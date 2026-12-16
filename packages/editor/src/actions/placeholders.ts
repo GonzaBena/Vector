@@ -13,6 +13,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["file.recent", "Abrir reciente"],
     ["file.save", "Guardar", "Ctrl+S"],
     ["file.saveAs", "Guardar como…", "Ctrl+Shift+S"],
+    ["file.saveTemplate", "Guardar como plantilla…"],
     ["file.import", "Importar…", "Ctrl+I"],
     ["file.export", "Exportar…", "Ctrl+E"],
     ["file.close", "Cerrar documento", "Ctrl+W"],
@@ -60,6 +61,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["settings.shortcuts", "Atajos de teclado…"],
     ["settings.colorMode", "Modo de color"],
     ["settings.server", "Servidor…"],
+    ["settings.cloud", "Nube…"],
     ["settings.claude", "Claude…"],
   ],
   ayuda: [

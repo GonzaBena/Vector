@@ -2,8 +2,9 @@ import { baseName, dirName, stem, type FileFlows } from "../../actions/file";
 import { Dialog } from "./Dialog";
 
 /** *Ya existe un archivo con ese nombre*: Elegir otro nombre (back to Guardar como) or Reemplazar. */
-export function FileExistsDialog({ flows, target }: { flows: FileFlows; target: string }) {
-  const back = () => flows.show({ kind: "saveAs", dir: dirName(target), name: stem(baseName(target)) });
+export function FileExistsDialog({ flows, target, copy = false }: { flows: FileFlows; target: string; copy?: boolean }) {
+  const back = () =>
+    flows.show({ kind: "saveAs", dir: dirName(target), name: stem(baseName(target)), ...(copy ? { asTemplate: true } : {}) });
   return (
     <Dialog
       title="Ya existe un archivo con ese nombre"
@@ -13,7 +14,7 @@ export function FileExistsDialog({ flows, target }: { flows: FileFlows; target: 
           <button type="button" className="btn" data-autofocus onClick={back}>
             Elegir otro nombre
           </button>
-          <button type="button" className="btn dan" onClick={() => void flows.saveAs(target, true)}>
+          <button type="button" className="btn dan" onClick={() => void flows.saveAs(target, true, copy)}>
             Reemplazar
           </button>
         </>

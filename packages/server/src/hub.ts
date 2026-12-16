@@ -4,6 +4,9 @@ import type { Duplex } from "node:stream";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
 import { handleApi, type ServerInfo } from "./api";
+import { handleCloudApi } from "./cloud/api";
+import type { CloudStorage } from "./cloud/storage";
+import type { CloudSyncManager } from "./cloud/sync";
 import { canonicalPath } from "./paths";
 import { parseOperation, toVectorError, type Operation } from "./protocol";
 import type { Workspace } from "./workspace";
@@ -35,23 +38,37 @@ import type { Workspace } from "./workspace";
 
 export type StartServerOptions = {
   port: number;
+  /** Bind address (default `127.0.0.1`). Non-loopback binds only expose `/health` and `/api/cloud/*`. */
+  host?: string;
+  /** Extra `Host` headers allowed for `/health` and `/api/cloud/*` (e.g. Tailscale domain or IP). */
+  allowedHosts?: readonly string[];
   /** Directory with the built editor. Without it `/` serves a placeholder page. */
   editorDir?: string;
   /** Path to the hub discovery file if written by the caller (reported in `/api/server/info`). */
   hubFile?: string | null;
+  /** Enables `/api/cloud/*` backed by `storage`, protected by `token`. */
+  cloud?: { storage: CloudStorage; token?: string };
+  /** Local cloud sync client + offline cache (exposed on loopback `/api/cloud-sync/*`). */
+  cloudSync?: CloudSyncManager;
   workspace: Workspace;
 };
 
 export type RunningServer = {
   port: number;
+  host: string;
   url: string;
   /** Terminates every WebSocket client, closes the HTTP server and the Workspace (keeping autosaves). */
   close(): Promise<void>;
 };
 
-const HOST = "127.0.0.1";
+const DEFAULT_HOST = "127.0.0.1";
 const VERSION = "0.1.0";
 const MAX_PAYLOAD = 64 * 1024 * 1024;
+
+export function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "localhost" || h === "::ffff:127.0.0.1";
+}
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -126,7 +143,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   }
 
   async function normalizeVct(path: unknown): Promise<string | undefined> {
-    if (typeof path !== "string" || !isAbsolute(path) || !/\.vct$/i.test(path)) return undefined;
+    if (typeof path !== "string" || !isAbsolute(path) || !/\.vctt?$/i.test(path)) return undefined;
     return canon(() => canonicalPath(resolve(path)));
   }
 
@@ -182,7 +199,16 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
         if (out.op === "save" && out.saveAs !== undefined) out.saveAs = await canonicalPath(out.saveAs);
         return out;
       });
-      respondOk(ws, id, await workspace.handle(op, { source: role }));
+      const result = await workspace.handle(op, { source: role });
+      if (opts.cloudSync !== undefined) {
+        if (op.op === "save") {
+          const savedPath = (result as { path?: string }).path ?? op.saveAs ?? op.path;
+          await opts.cloudSync.notifyLocalSaved(savedPath, { waitPushMs: 2500 }).catch(() => undefined);
+        } else if (op.op === "create" || op.op === "newFromTemplate") {
+          await opts.cloudSync.notifyLocalSaved(op.path, { waitPushMs: 2500 }).catch(() => undefined);
+        }
+      }
+      respondOk(ws, id, result);
     } catch (e) {
       respondError(ws, id, errorPayload(e));
     }
@@ -296,29 +322,109 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     }
   }
 
+  const bindHost = opts.host ?? DEFAULT_HOST;
+  const extraHosts = new Set<string>(
+    (opts.allowedHosts ?? []).map((h) => h.trim().toLowerCase()).filter((h) => h !== ""),
+  );
+  if (!isLoopbackHost(bindHost) && bindHost !== "0.0.0.0" && bindHost !== "::") {
+    extraHosts.add(bindHost.trim().toLowerCase());
+  }
+
   let actualPort = 0;
 
-  /** Only our own host names: a page on another domain that DNS-rebinds to 127.0.0.1 is refused. */
-  const hostAllowed = (req: IncomingMessage) => {
-    const host = req.headers.host;
-    if (host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}`) return true;
+  /** Only loopback host names: a page on another domain that DNS-rebinds to 127.0.0.1 is refused. */
+  const localHostAllowed = (req: IncomingMessage) => {
+    const host = req.headers.host?.toLowerCase();
+    if (host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}` || host === `[::1]:${actualPort}`) return true;
     // Clients omit the default port from Host.
-    return actualPort === 80 && (host === "127.0.0.1" || host === "localhost");
+    return actualPort === 80 && (host === "127.0.0.1" || host === "localhost" || host === "[::1]");
   };
 
-  /** No Origin (same-origin GET, non-browser clients) or our own. */
+  /** Loopback or explicitly allowed Tailscale/LAN host headers (for `/health` and `/api/cloud/*`). */
+  const cloudHostAllowed = (req: IncomingMessage) => {
+    if (localHostAllowed(req)) return true;
+    const host = req.headers.host?.toLowerCase();
+    if (!host) return false;
+    if (extraHosts.has(host)) return true;
+    for (const h of extraHosts) {
+      if (host === `${h}:${actualPort}`) return true;
+    }
+    return false;
+  };
+
+  const isLoopbackRequest = (req: IncomingMessage) =>
+    isLoopbackHost(req.socket.remoteAddress ?? "") && localHostAllowed(req);
+
+  /** No Origin (same-origin GET, non-browser clients) or our own loopback origin. */
   const originAllowed = (req: IncomingMessage) => {
+    const origin = req.headers.origin?.toLowerCase();
+    return (
+      origin === undefined ||
+      origin === `http://127.0.0.1:${actualPort}` ||
+      origin === `http://localhost:${actualPort}` ||
+      origin === `http://[::1]:${actualPort}`
+    );
+  };
+
+  /** Cloud API is called by server-to-server clients (no Origin) or an allowed host's origin. */
+  const cloudOriginAllowed = (req: IncomingMessage) => {
     const origin = req.headers.origin;
-    return origin === undefined || origin === `http://127.0.0.1:${actualPort}` || origin === `http://localhost:${actualPort}`;
+    if (origin === undefined) return true;
+    if (originAllowed(req)) return true;
+    try {
+      const u = new URL(origin);
+      const h = u.host.toLowerCase();
+      return extraHosts.has(h) || extraHosts.has(u.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
   };
 
   const server = createServer((req, res) => {
-    if (!hostAllowed(req)) {
+    const pathname = (req.url ?? "/").split("?")[0]!;
+
+    if (pathname === "/health") {
+      if (!cloudHostAllowed(req)) {
+        res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+        res.end("forbidden");
+        return;
+      }
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405, { allow: "GET, HEAD" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      const payload = { ok: true, name: "vector", version: VERSION, ...(opts.cloud !== undefined ? { cloud: true } : {}) };
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify(payload));
+      return;
+    }
+
+    if (pathname === "/api/cloud" || pathname.startsWith("/api/cloud/")) {
+      if (!cloudHostAllowed(req) || !cloudOriginAllowed(req)) {
+        res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+        res.end("forbidden");
+        return;
+      }
+      if (opts.cloud === undefined) {
+        const body = Buffer.from(JSON.stringify({ code: "NOT_FOUND", detail: "modo nube no habilitado" }));
+        res.writeHead(404, { "content-type": "application/json; charset=utf-8", "content-length": String(body.length) });
+        res.end(body);
+        return;
+      }
+      void handleCloudApi(req, res, new URL(req.url ?? "/", "http://127.0.0.1"), opts.cloud.storage, {
+        version: VERSION,
+        ...(opts.cloud.token !== undefined ? { token: opts.cloud.token } : {}),
+      });
+      return;
+    }
+
+    // All local editor, filesystem, and workspace endpoints remain strictly loopback-only.
+    if (!isLoopbackRequest(req)) {
       res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
       res.end("forbidden");
       return;
     }
-    const pathname = (req.url ?? "/").split("?")[0]!;
     if (pathname === "/api" || pathname.startsWith("/api/")) {
       if (!originAllowed(req)) {
         res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
@@ -342,6 +448,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
           port: actualPort,
           pid: process.pid,
           hubFile: opts.hubFile ?? null,
+          cloudEnabled: opts.cloud !== undefined,
           openDocuments: workspace.openPaths().map((path) => {
             const by = workspace.openedBy(path);
             return { path, dirty: workspace.isDirty(path), ...(by !== undefined ? { openedBy: by } : {}) };
@@ -353,17 +460,13 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       void handleApi(res, new URL(req.url ?? "/", "http://127.0.0.1"), workspace, workspace.systemFonts, {
         req,
         serverInfo,
+        ...(opts.cloudSync !== undefined ? { cloudSync: opts.cloudSync } : {}),
       });
       return;
     }
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405, { allow: "GET, HEAD" });
       res.end();
-      return;
-    }
-    if (pathname === "/health") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, name: "vector", version: VERSION }));
       return;
     }
     serveStatic(req, res, pathname).catch(() => {
@@ -379,20 +482,21 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     };
     socket.on("error", () => {});
     if ((req.url ?? "").split("?")[0] !== "/hub") return reject("404 Not Found");
-    if (!hostAllowed(req) || !originAllowed(req)) return reject("403 Forbidden");
+    if (!isLoopbackRequest(req) || !originAllowed(req)) return reject("403 Forbidden");
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   });
 
   await new Promise<void>((res, rej) => {
     server.once("error", rej);
-    server.listen(opts.port, HOST, () => {
+    server.listen(opts.port, bindHost, () => {
       server.off("error", rej);
       res();
     });
   });
   const address = server.address();
   actualPort = typeof address === "object" && address !== null ? address.port : opts.port;
-  const url = `http://${HOST}:${actualPort}`;
+  const displayHost = bindHost === "0.0.0.0" || bindHost === "::" ? DEFAULT_HOST : bindHost;
+  const url = `http://${displayHost}:${actualPort}`;
 
   let closing: Promise<void> | undefined;
   const close = () =>
@@ -407,5 +511,5 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       await workspace.closeAll();
     })());
 
-  return { port: actualPort, url, close };
+  return { port: actualPort, host: bindHost, url, close };
 }

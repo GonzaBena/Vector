@@ -85,9 +85,9 @@ export function useFolder(
   return { kinds, listedKinds, listing, error, go: (dir?: string) => go(dir) };
 }
 
-const DEFAULT_KINDS: readonly FileKind[] = ["vct"];
+const DEFAULT_KINDS: readonly FileKind[] = ["vct", "vctt"];
 
-const KIND_WORDS: Record<FileKind, string> = { vct: ".vct", image: "imágenes", pdf: "PDF", svg: ".svg" };
+const KIND_WORDS: Record<FileKind, string> = { vct: ".vct", vctt: ".vctt", image: "imágenes", pdf: "PDF", svg: ".svg" };
 
 type Props = {
   folder: Folder;
@@ -177,6 +177,7 @@ export function FolderBrowser({ folder, selected, onSelect, onActivate, label = 
             <span className="file-icon">{e.kind === "dir" ? "▸" : ""}</span>
             <span className="file-name">
               <span>{e.name}</span>
+              {e.kind === "vctt" && <span className="badge">plantilla</span>}
               {e.openedBy === "mcp" && <span className="badge claude">abierto por Claude</span>}
               {e.openedBy === "editor" && <span className="badge">abierto</span>}
             </span>

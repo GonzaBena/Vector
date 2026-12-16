@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { FileFlows } from "../../actions/file";
-import { MENUS, type ActionRegistry } from "../../actions/registry";
+import { formatShortcut, MENUS, type ActionRegistry } from "../../actions/registry";
 import { useViewSnapshot } from "../../view/view-state";
 import { formatLength } from "../fields";
 import { Dialog } from "./Dialog";
@@ -40,7 +40,7 @@ export function ShortcutsDialog({ flows, registry }: { flows: FileFlows; registr
         {later && <span className="tag">3c</span>}
       </td>
       <td>
-        <kbd>{shortcut.replaceAll(", ", " o ")}</kbd>
+        <kbd>{formatShortcut(shortcut).replaceAll(", ", " o ")}</kbd>
       </td>
     </tr>
   );

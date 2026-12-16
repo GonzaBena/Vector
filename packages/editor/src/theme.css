@@ -1974,3 +1974,231 @@ button:focus-visible {
 .ruler-left {
   touch-action: none;
 }
+
+/* ---------- Vector Cloud: tabs, gallery, templates & status pill ---------- */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+.tab {
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--text-soft);
+  padding: 5px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.tab:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.tab.active {
+  color: var(--text);
+  background: var(--field-bg);
+  border-color: var(--border);
+}
+
+.cloud-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  max-height: 310px;
+  overflow: auto;
+  padding: 2px;
+}
+.cloud-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  background: var(--field-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0;
+  overflow: hidden;
+  color: var(--text);
+  cursor: pointer;
+}
+.cloud-card:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.cloud-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.cloud-card.offline-only {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.cloud-thumb {
+  height: 92px;
+  background: #1b1d22;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+}
+.cloud-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.cloud-thumb-ph {
+  font-size: 12px;
+  color: var(--text-soft);
+  letter-spacing: 0.04em;
+}
+.cloud-card-body {
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cloud-card-title {
+  font-weight: 500;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cloud-card-sub,
+.cloud-card-meta {
+  font-size: 11px;
+  color: var(--text-soft);
+}
+.cloud-card-badges {
+  margin-top: 2px;
+}
+.cloud-empty {
+  padding: 28px 14px;
+  text-align: center;
+  color: var(--text-soft);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+}
+
+.cloud-tpl-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0 4px;
+}
+.cloud-tpl-chip {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--field-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+  flex: 0 0 auto;
+  text-align: left;
+}
+.cloud-tpl-chip.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.cloud-tpl-chip img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 3px;
+  background: #fff;
+}
+.cloud-tpl-chip span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 11px;
+}
+.cloud-tpl-chip small {
+  color: var(--text-soft);
+  font-size: 10px;
+}
+
+.cloud-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--field-bg);
+  color: var(--text-soft);
+  font-size: 11px;
+  cursor: pointer;
+}
+.cloud-pill:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.cloud-pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.cloud-pill.ok .dot {
+  background: #3fb950;
+}
+.cloud-pill.warn .dot {
+  background: var(--unsaved);
+}
+.cloud-pill.err {
+  color: #f28b7d;
+  border-color: rgba(242, 139, 125, 0.45);
+}
+.cloud-pill.err .dot {
+  background: #f28b7d;
+}
+
+.cloud-msg.ok {
+  padding: 7px 10px;
+  border-radius: 4px;
+  background: rgba(63, 185, 80, 0.12);
+  border: 1px solid rgba(63, 185, 80, 0.35);
+  color: #7ee787;
+  font-size: 12px;
+}
+.cloud-conflicts-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cloud-conflict-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid rgba(242, 139, 125, 0.35);
+  border-radius: 4px;
+  background: rgba(242, 139, 125, 0.08);
+}
+.cloud-conflict-help {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+.badge.cloud-st-conflict {
+  background: rgba(242, 139, 125, 0.18);
+  color: #f28b7d;
+}
+.badge.cloud-st-pendingUpload {
+  background: rgba(240, 173, 78, 0.18);
+  color: var(--unsaved);
+}

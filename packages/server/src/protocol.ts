@@ -108,8 +108,8 @@ const PATH_KEYS = new Set(["path", "templatePath", "saveAs", "outPath", "imagePa
 const PATH_ISSUE = "must be an absolute path";
 
 const absolutePath = z.string().refine((p) => isAbsolute(p), { message: PATH_ISSUE });
-const vctPath = z.string().refine((p) => isAbsolute(p) && /\.vct$/i.test(p), {
-  message: `${PATH_ISSUE} ending in .vct`,
+const vctPath = z.string().refine((p) => isAbsolute(p) && /\.vctt?$/i.test(p), {
+  message: `${PATH_ISSUE} ending in .vct or .vctt`,
 });
 
 const id = z.string().min(1);
@@ -156,7 +156,12 @@ export const FileOperationSchema = [
    * A `saveAs` target that exists on disk fails with FILE_EXISTS unless `overwrite` (its
    * autosave then moves to `.discarded`).
    */
-  op("save", { saveAs: vctPath.optional(), force: z.boolean().optional(), overwrite: z.boolean().optional() }),
+  op("save", {
+    saveAs: vctPath.optional(),
+    force: z.boolean().optional(),
+    overwrite: z.boolean().optional(),
+    copy: z.boolean().optional(),
+  }),
   /** `discard: true` moves `<path>.autosave` to `.discarded` after closing (the unsaved changes are dropped on purpose). */
   op("close", { discard: z.boolean().optional() }),
 ] as const;
@@ -262,6 +267,9 @@ export function parseOperation(input: unknown): Operation {
     for (const k of PATH_KEYS) if (typeof out[k] === "string") out[k] = resolve(out[k]);
     const parsed = out as Operation;
     if (parsed.op === "export") checkOutPath(parsed.outPath, parsed.format);
+    if (parsed.op === "save" && parsed.copy === true && parsed.saveAs === undefined) {
+      throwError("INVALID_OPERATION", "save with copy:true requires saveAs");
+    }
     if (parsed.op === "importPdf" && (parsed.pdfPath === undefined) === (parsed.pdfData === undefined)) {
       throwError("INVALID_OPERATION", "importPdf requires exactly one of pdfPath or pdfData");
     }
@@ -280,7 +288,7 @@ export function parseOperation(input: unknown): Operation {
 }
 
 /** Endings an export must never write over: documents, their autosaves, locks and temporary files. */
-const PROTECTED_SUFFIXES = [".vct", ".autosave", ".discarded", ".lock", ".tmp"];
+const PROTECTED_SUFFIXES = [".vct", ".vctt", ".autosave", ".discarded", ".lock", ".tmp"];
 
 /**
  * An export writes `outPath` blindly, so it must not be a document (possibly open in the editor),

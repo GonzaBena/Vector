@@ -37,7 +37,7 @@ export type Notice =
   | { kind: "closed"; path: string };
 
 export type CreateArgs = { path: string; name: string; width: number; height: number; colorMode: ColorMode };
-export type SaveOptions = { saveAs?: string; force?: boolean; overwrite?: boolean };
+export type SaveOptions = { saveAs?: string; force?: boolean; overwrite?: boolean; copy?: boolean };
 
 type StateResult = {
   path: string;
@@ -156,7 +156,7 @@ export class DocStore {
     const path = this.requirePath();
     const r = await this.hub.request<{ path: string; bytes: number }>({ op: "save", path, ...opts });
     // The `moved` event also re-keys us; the result says it too, whichever comes first.
-    if (this.snap.path === path && r.path !== path) this.update({ path: r.path });
+    if (!opts.copy && this.snap.path === path && r.path !== path) this.update({ path: r.path });
     this.notify({ kind: "saved", path: r.path, bytes: r.bytes });
   }
 
