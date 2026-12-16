@@ -53,6 +53,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["object.hide", "Ocultar"],
     ["object.show", "Mostrar"],
   ],
+  imagen: [],
   ventana: [],
   configuracion: [
     ["settings.preferences", "Preferencias…", "Ctrl+,"],

@@ -28,11 +28,11 @@ describe("App shell", () => {
     expect(opened).not.toHaveBeenCalled();
   });
 
-  it("shows the seven menus", () => {
+  it("shows the eight menus", () => {
     renderApp();
     const nav = screen.getByRole("navigation", { name: "Menú principal" });
     const names = within(nav).getAllByRole("button").map((b) => b.textContent);
-    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Ventana", "Configuración", "Ayuda"]);
+    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Imagen", "Ventana", "Configuración", "Ayuda"]);
   });
 
   it("shows the tools with their letter", () => {

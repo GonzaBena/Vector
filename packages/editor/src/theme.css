@@ -1880,6 +1880,30 @@ textarea.vin {
   color: var(--text-soft);
 }
 
+/* Tamaño del lienzo / Tamaño de imagen: the rows reuse the preferences grid. */
+.size-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 300px;
+}
+.anchor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 18px);
+  grid-template-rows: repeat(3, 18px);
+  gap: 3px;
+}
+.anchor {
+  padding: 0;
+  border: 1px solid var(--btn-border);
+  border-radius: 3px;
+  background: transparent;
+}
+.anchor.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
 .info-dl {
   display: grid;
   grid-template-columns: auto 1fr;

@@ -3,7 +3,9 @@ import { baseName, dirName, stem, type FileFlows } from "../../actions/file";
 import type { ActionRegistry } from "../../actions/registry";
 import type { Selection } from "../../edit/selection";
 import type { ViewState } from "../../view/view-state";
+import { CanvasSizeDialog } from "./CanvasSizeDialog";
 import { ColorModeDialog } from "./ColorModeDialog";
+import { ImageSizeDialog } from "./ImageSizeDialog";
 import { DropPdfDialog } from "./DropPdfDialog";
 import { FileChangedDialog } from "./FileChangedDialog";
 import { ExportDialog } from "./ExportDialog";
@@ -62,6 +64,10 @@ export function FileDialogs({ flows, registry, view, selection }: Props) {
       return <UnsavedCloseDialog flows={flows} path={d.path} />;
     case "colorMode":
       return <ColorModeDialog flows={flows} mode={d.mode} />;
+    case "canvasSize":
+      return <CanvasSizeDialog flows={flows} view={view} />;
+    case "imageSize":
+      return <ImageSizeDialog flows={flows} selection={selection} />;
     case "preferences":
       return <PreferencesDialog flows={flows} view={view} />;
     case "server":

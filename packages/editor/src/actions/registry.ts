@@ -11,7 +11,7 @@ import type { DocSnapshot, DocStore } from "../doc/doc-store";
 import type { Selection } from "../edit/selection";
 import type { ViewSnapshot, ViewState } from "../view/view-state";
 
-export type ActionMenu = "archivo" | "editar" | "ver" | "objeto" | "ventana" | "configuracion" | "ayuda";
+export type ActionMenu = "archivo" | "editar" | "ver" | "objeto" | "imagen" | "ventana" | "configuracion" | "ayuda";
 
 /** What `enabled`/`checked` look at. Later tasks add fields. */
 export interface EditorState {
@@ -58,6 +58,7 @@ export const MENUS: { id: ActionMenu; label: string; key: string }[] = [
   { id: "editar", label: "Editar", key: "E" },
   { id: "ver", label: "Ver", key: "V" },
   { id: "objeto", label: "Objeto", key: "O" },
+  { id: "imagen", label: "Imagen", key: "I" },
   { id: "ventana", label: "Ventana", key: "N" },
   { id: "configuracion", label: "Configuración", key: "C" },
   { id: "ayuda", label: "Ayuda", key: "U" },

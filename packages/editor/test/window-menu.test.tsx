@@ -17,10 +17,10 @@ function openVentana() {
 const item = (menu: HTMLElement, name: string) => within(menu).getByRole("menuitem", { name: new RegExp(name) });
 
 describe("Ventana menu", () => {
-  it("sits between Objeto and Configuración", () => {
+  it("sits between Imagen and Configuración", () => {
     renderApp();
     const names = within(nav()).getAllByRole("button").map((b) => b.textContent);
-    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Ventana", "Configuración", "Ayuda"]);
+    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Imagen", "Ventana", "Configuración", "Ayuda"]);
   });
 
   it("lists the sections, checked while shown, and a reset", () => {
