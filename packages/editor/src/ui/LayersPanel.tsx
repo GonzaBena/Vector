@@ -1,8 +1,20 @@
-import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import {
   createLayer,
+  findContainer,
   findNode,
   isEditable,
+  reparentCommands,
   type Command,
   type Layer,
   type SceneNode,
@@ -66,6 +78,136 @@ type RowData = {
   dim: boolean;
 };
 
+type DragPayload = { kind: "layer" | "nodes"; ids: string[] };
+type DropZone = "before" | "after" | "into";
+type DropTarget =
+  | { kind: "layer"; rowId: string; zone: "before" | "after"; layerId: string; index: number }
+  | { kind: "nodes"; rowId: string; zone: DropZone; parentId: string; index: number; expandId?: string };
+
+const DRAG_THRESHOLD_PX = 4;
+
+function containsId(node: SceneNode, id: string): boolean {
+  if (node.id === id) return true;
+  return node.type === "group" && node.children.some((c) => containsId(c, id));
+}
+
+/** Finds which row sits under `clientY` and the vertical fraction (0..1) within it. */
+function hitRow(list: HTMLUListElement, clientX: number, clientY: number, target: EventTarget | null): { id: string; frac: number } | null {
+  const listRect = list.getBoundingClientRect();
+  if (listRect.width > 0 && (clientX < listRect.left - 24 || clientX > listRect.right + 24)) return null;
+  const items = list.querySelectorAll<HTMLLIElement>("li[data-row-id]");
+  let anyMeasured = false;
+  let best: { id: string; frac: number; dist: number } | null = null;
+  for (const li of items) {
+    const r = li.getBoundingClientRect();
+    if (r.height <= 0) continue;
+    anyMeasured = true;
+    const dist = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
+    if (dist <= 2 && (best === null || dist < best.dist)) {
+      const frac = Math.max(0, Math.min(1, (clientY - r.top) / r.height));
+      best = { id: li.dataset.rowId!, frac, dist };
+      if (dist === 0) break;
+    }
+  }
+  if (best !== null) return { id: best.id, frac: best.frac };
+  if (!anyMeasured && target instanceof Element) {
+    const li = target.closest<HTMLLIElement>("li[data-row-id]");
+    if (li && list.contains(li)) return { id: li.dataset.rowId!, frac: 0.5 };
+  }
+  return null;
+}
+
+/** Computes a validated drop target for `drag` over `hitRowId` at vertical fraction `frac`, or null if invalid/no-op. */
+function computeDrop(
+  doc: VectorDocument,
+  rows: readonly RowData[],
+  drag: DragPayload,
+  hitRowId: string,
+  frac: number,
+): DropTarget | null {
+  const targetRow = rows.find((r) => r.id === hitRowId);
+  if (targetRow === undefined) return null;
+
+  if (drag.kind === "layer") {
+    if (targetRow.layer === null) return null;
+    const layerId = drag.ids[0]!;
+    const from = doc.layers.findIndex((l) => l.id === layerId);
+    const targetIdx = doc.layers.findIndex((l) => l.id === targetRow.id);
+    if (from < 0 || targetIdx < 0) return null;
+    const zone: "before" | "after" = frac < 0.5 ? "before" : "after";
+    const slot = zone === "before" ? targetIdx + 1 : targetIdx;
+    const index = from < slot ? slot - 1 : slot;
+    if (index === from) return null;
+    return { kind: "layer", rowId: targetRow.id, zone, layerId, index };
+  }
+
+  let zone: DropZone;
+  let parentId: string;
+  let index: number;
+  let expandId: string | undefined;
+
+  if (targetRow.layer !== null) {
+    zone = "into";
+    parentId = targetRow.layer.id;
+    index = targetRow.layer.children.length;
+    expandId = targetRow.layer.id;
+  } else if (targetRow.node !== null && targetRow.node.type === "group") {
+    if (frac < 1 / 3) {
+      const found = findNode(doc, targetRow.id);
+      if (!found) return null;
+      zone = "before";
+      parentId = found.parent.id;
+      index = found.index + 1;
+    } else if (frac > 2 / 3) {
+      const found = findNode(doc, targetRow.id);
+      if (!found) return null;
+      zone = "after";
+      parentId = found.parent.id;
+      index = found.index;
+    } else {
+      zone = "into";
+      parentId = targetRow.node.id;
+      index = targetRow.node.children.length;
+      expandId = targetRow.node.id;
+    }
+  } else if (targetRow.node !== null) {
+    const found = findNode(doc, targetRow.id);
+    if (!found) return null;
+    zone = frac < 0.5 ? "before" : "after";
+    parentId = found.parent.id;
+    index = zone === "before" ? found.index + 1 : found.index;
+  } else {
+    return null;
+  }
+
+  const container = findContainer(doc, parentId);
+  if (!container) return null;
+  const targetLocked = "transform" in container ? !isEditable(doc, parentId) : container.locked;
+  if (targetLocked) return null;
+
+  const editable = drag.ids.filter((id) => isEditable(doc, id));
+  if (editable.length === 0) return null;
+  for (const id of editable) {
+    const node = findNode(doc, id)?.node;
+    if (node && containsId(node, parentId)) return null;
+  }
+
+  // Suppress indicator when the drop would leave all nodes in their exact current order.
+  const movedSet = new Set(editable);
+  if (editable.every((id) => findNode(doc, id)?.parent.id === parentId)) {
+    const cur = container.children.map((c) => c.id);
+    const slot = Math.max(0, Math.min(index, cur.length));
+    const beforeCount = cur.slice(0, slot).filter((id) => movedSet.has(id)).length;
+    const kept = cur.filter((id) => !movedSet.has(id));
+    const base = slot - beforeCount;
+    const movedInOrder = cur.filter((id) => movedSet.has(id));
+    const desired = [...kept.slice(0, base), ...movedInOrder, ...kept.slice(base)];
+    if (desired.every((id, i) => cur[i] === id)) return null;
+  }
+
+  return { kind: "nodes", rowId: targetRow.id, zone, parentId, index, ...(expandId !== undefined ? { expandId } : {}) };
+}
+
 /**
  * The document's layers and objects, front (top) to back (bottom): layers fold with the triangle
  * (groups start folded), the eye and the lock toggle visibility and locking, a click selects (Shift
@@ -82,6 +224,13 @@ export function LayersPanel({ selection, registry }: Props) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [dragVisual, setDragVisual] = useState<{ ids: ReadonlySet<string>; drop: DropTarget | null } | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+  const suppressClickRef = useRef(false);
+  const latestRef = useRef<{ doc: VectorDocument | null; rows: RowData[] }>({ doc: null, rows: [] });
+
+  useEffect(() => () => cleanupDragRef.current?.(), []);
 
   const flip = (id: string) =>
     setFlipped((s) => {
@@ -106,6 +255,125 @@ export function LayersPanel({ selection, registry }: Props) {
       if (!flipped.has(layer.id)) visit(layer.children, 1, !layer.visible);
     }
   }
+  latestRef.current = { doc, rows };
+
+  const startDrag = (row: RowData, e: ReactPointerEvent<HTMLLIElement>) => {
+    if (e.button !== 0 || doc === null || renaming !== null) return;
+    if ((e.target as HTMLElement).closest("button, input, .layer-rename")) return;
+
+    let payload: DragPayload;
+    if (row.layer !== null) {
+      payload = { kind: "layer", ids: [row.id] };
+    } else {
+      if (!isEditable(doc, row.id)) return;
+      const dragIds = selection.ids.includes(row.id) ? selection.ids.filter((id) => isEditable(doc, id)) : [row.id];
+      if (dragIds.length === 0) return;
+      payload = { kind: "nodes", ids: dragIds };
+    }
+
+    cleanupDragRef.current?.();
+    const pointerId = e.pointerId ?? 0;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const idSet = new Set(payload.ids);
+    let active = false;
+    let currentDrop: DropTarget | null = null;
+
+    const finish = (commit: boolean) => {
+      cleanupDragRef.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown);
+      const drop = currentDrop;
+      const wasActive = active;
+      active = false;
+      currentDrop = null;
+      setDragVisual(null);
+      if (wasActive) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+      if (!commit || !wasActive || drop === null) return;
+      if (drop.kind === "layer") {
+        const { layerId, index } = drop;
+        void execGuardedEdit(
+          store,
+          (d): Command[] => {
+            const from = d.layers.findIndex((l) => l.id === layerId);
+            if (from < 0 || from === index) return [];
+            return [{ type: "moveLayer", id: layerId, index }];
+          },
+          "Reordenar capa",
+        );
+      } else {
+        const { parentId, index, expandId } = drop;
+        const movedIds = payload.ids;
+        void execGuardedEdit(
+          store,
+          (d): Command[] => reparentCommands(d, movedIds, parentId, index),
+          "Reordenar",
+        ).then((done) => {
+          if (!done || expandId === undefined) return;
+          const latest = store.getSnapshot().document;
+          if (latest === null) return;
+          const isLayer = latest.layers.some((l) => l.id === expandId);
+          setFlipped((s) => {
+            if (isLayer) {
+              if (!s.has(expandId)) return s;
+              const next = new Set(s);
+              next.delete(expandId);
+              return next;
+            }
+            if (s.has(expandId)) return s;
+            const next = new Set(s);
+            next.add(expandId);
+            return next;
+          });
+        });
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+        active = true;
+      }
+      const list = listRef.current;
+      const { doc: curDoc, rows: curRows } = latestRef.current;
+      if (list === null || curDoc === null) {
+        currentDrop = null;
+        setDragVisual({ ids: idSet, drop: null });
+        return;
+      }
+      const hit = hitRow(list, ev.clientX, ev.clientY, ev.target);
+      currentDrop = hit === null ? null : computeDrop(curDoc, curRows, payload, hit.id, hit.frac);
+      setDragVisual({ ids: idSet, drop: currentDrop });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      finish(true);
+    };
+
+    const onCancel = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      finish(false);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") finish(false);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown);
+    cleanupDragRef.current = () => finish(false);
+  };
 
   const toggle = (row: RowData, key: "visible" | "locked") => {
     const label = key === "visible" ? "Visibilidad" : "Bloqueo";
@@ -250,7 +518,18 @@ export function LayersPanel({ selection, registry }: Props) {
           + Capa
         </button>
       </div>
-      <ul className="layers" role="tree" aria-label="Capas">
+      <ul
+        ref={listRef}
+        className={dragVisual !== null ? "layers dragging" : "layers"}
+        role="tree"
+        aria-label="Capas"
+        onClickCapture={(e) => {
+          if (!suppressClickRef.current) return;
+          suppressClickRef.current = false;
+          e.stopPropagation();
+          e.preventDefault();
+        }}
+      >
         {rows.map((row) => {
           const isLayer = row.layer !== null;
           const item = (row.layer ?? row.node)!;
@@ -259,16 +538,29 @@ export function LayersPanel({ selection, registry }: Props) {
           const chosen = isLayer ? ids.length === 0 && picked === row.id : ids.includes(row.id);
           const name = row.node ? row.node.name || kindLabel(row.node) : row.layer!.name;
           const meta = row.node ? kindLabel(row.node) : open ? null : String(row.layer!.children.length);
-          const cls = ["layer-row", isLayer ? "layer" : "child", chosen && "selected", row.dim && "dim"].filter(Boolean).join(" ");
+          const isDragging = dragVisual !== null && dragVisual.ids.has(row.id);
+          const dropZone = dragVisual?.drop?.rowId === row.id ? dragVisual.drop.zone : null;
+          const cls = [
+            "layer-row",
+            isLayer ? "layer" : "child",
+            chosen && "selected",
+            row.dim && "dim",
+            isDragging && "dragging",
+            dropZone !== null && `drop-${dropZone}`,
+          ]
+            .filter(Boolean)
+            .join(" ");
           return (
             <li
               key={row.id}
+              data-row-id={row.id}
               role="treeitem"
               aria-level={row.depth + 1}
               aria-selected={chosen}
               aria-expanded={container ? open : undefined}
               className={cls}
               style={{ paddingLeft: 6 + 16 * row.depth }}
+              onPointerDown={(e) => startDrag(row, e)}
               onClick={(e) => select(row, e)}
               onDoubleClick={() => setRenaming(row.id)}
               onContextMenu={(e) => openRowMenu(row, e)}

@@ -279,5 +279,192 @@ describe("layers panel", () => {
     await settle();
     expect(selection.ids).toEqual([]);
   });
+
+  describe("drag and drop reordering", () => {
+    const ROW_H = 28;
+    /** Assigns stacked 28px bounding rects to every visible treeitem row. */
+    function layoutRows(): Map<string, DOMRect> {
+      const rects = new Map<string, DOMRect>();
+      screen.getAllByRole("treeitem").forEach((li, i) => {
+        const top = i * ROW_H;
+        const rect = {
+          top,
+          bottom: top + ROW_H,
+          left: 0,
+          right: 220,
+          width: 220,
+          height: ROW_H,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+        li.getBoundingClientRect = () => rect;
+        rects.set(li.querySelector(".name")!.textContent!, rect);
+      });
+      return rects;
+    }
+
+    function drag(fromName: string, toName: string, frac: number, opts?: { cancel?: boolean }) {
+      const rects = layoutRows();
+      const fromEl = row(fromName);
+      const fromRect = rects.get(fromName)!;
+      const toRect = rects.get(toName)!;
+      const startY = fromRect.top + ROW_H / 2;
+      const endY = toRect.top + ROW_H * frac;
+      fireEvent.pointerDown(fromEl, { button: 0, pointerId: 1, clientX: 40, clientY: startY });
+      // Cross the 4px threshold and land on the target fraction.
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 40, clientY: endY });
+      if (opts?.cancel) {
+        fireEvent.keyDown(window, { key: "Escape" });
+        fireEvent.pointerUp(window, { pointerId: 1, clientX: 40, clientY: endY });
+        return;
+      }
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: 40, clientY: endY });
+    }
+
+    it("drags a layer above another layer via moveLayer labelled Reordenar capa", async () => {
+      const s = sample();
+      const { store } = setup(s.doc);
+      // Initial order: Arte (0), Troquel (1). Drag Arte onto upper half of Troquel.
+      drag("Arte", "Troquel", 0.2);
+      await settle();
+      expect(store.execs).toEqual([{ label: "Reordenar capa", commands: [{ type: "moveLayer", id: s.arte.id, index: 1 }] }]);
+      expect(store.doc.layers.map((l) => l.name)).toEqual(["Troquel", "Arte"]);
+    });
+
+    it("drags an object above another object in the same layer via reparentCommands", async () => {
+      const s = sample();
+      const { store } = setup(s.doc);
+      // Arte children bottom-to-top: [fondo(0), foto(1), nombre(2), sinNombre(3)].
+      // Drag fondo onto upper third of nombre -> should sit right above nombre (index 2 after move).
+      drag("fondo-frente", "nombre", 0.2);
+      await settle();
+      expect(store.execs).toHaveLength(1);
+      expect(store.execs[0]!.label).toBe("Reordenar");
+      expect(store.doc.layers[0]!.children.map((n) => n.name || n.type)).toEqual([
+        "foto-frente",
+        "nombre",
+        "fondo-frente",
+        "ellipse",
+      ]);
+    });
+
+    it("drags an object into a rotated group (center zone), unfolds it, then drags it out to another layer preserving transform", async () => {
+      const s = sample();
+      s.foto.transform = { x: 20, y: 10, rotation: 90, scaleX: 1, scaleY: 1 };
+      s.fondo.transform = { x: 50, y: 30, rotation: 0, scaleX: 1, scaleY: 1 };
+      const { store } = setup(s.doc);
+
+      // Drag fondo into center of rotated group foto-frente.
+      drag("fondo-frente", "foto-frente", 0.5);
+      await settle();
+      expect(store.execs).toHaveLength(1);
+      expect(store.execs[0]!.label).toBe("Reordenar");
+      expect(store.execs[0]!.commands.some((c) => c.type === "updateNode" && c.id === s.fondo.id)).toBe(true);
+      expect(store.execs[0]!.commands.some((c) => c.type === "moveNode" && c.id === s.fondo.id && c.parentId === s.foto.id)).toBe(true);
+      // Group should automatically unfold so the dropped child is visible.
+      expect(row("foto-frente").getAttribute("aria-expanded")).toBe("true");
+      expect(rows()).toContain("fondo-frente · rect");
+
+      // Now drag fondo out of the rotated group into Troquel layer.
+      drag("fondo-frente", "Troquel", 0.5);
+      await settle();
+      expect(store.execs).toHaveLength(2);
+      expect(store.execs[1]!.label).toBe("Reordenar");
+      expect(store.execs[1]!.commands.some((c) => c.type === "updateNode" && c.id === s.fondo.id)).toBe(true);
+      expect(store.execs[1]!.commands.some((c) => c.type === "moveNode" && c.id === s.fondo.id && c.parentId === s.troquel.id)).toBe(true);
+      // Round-tripped page transform should return to (50, 30, rot 0).
+      const moved = store.doc.layers[1]!.children.find((n) => n.id === s.fondo.id)!;
+      expect(moved.transform.x).toBeCloseTo(50, 5);
+      expect(moved.transform.y).toBeCloseTo(30, 5);
+      expect(moved.transform.rotation % 360).toBeCloseTo(0, 5);
+    });
+
+    it("rejects dropping a group into its own descendant or into a locked layer without showing drop indicator or sending commands", async () => {
+      const s = sample();
+      s.troquel.locked = true;
+      const { store } = setup(s.doc);
+
+      // Unfold foto-frente so its child "foto" is visible.
+      fireEvent.click(within(row("foto-frente")).getByRole("button", { name: "Desplegar" }));
+      const rects = layoutRows();
+
+      // Drag foto-frente over its own child "foto".
+      const fromRect = rects.get("foto-frente")!;
+      const childRect = rects.get("foto")!;
+      fireEvent.pointerDown(row("foto-frente"), { button: 0, pointerId: 1, clientX: 40, clientY: fromRect.top + 14 });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 40, clientY: childRect.top + 14 });
+      expect(row("foto").classList.contains("drop-before")).toBe(false);
+      expect(row("foto").classList.contains("drop-after")).toBe(false);
+      expect(row("foto").classList.contains("drop-into")).toBe(false);
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: 40, clientY: childRect.top + 14 });
+      await settle();
+      expect(store.execs).toEqual([]);
+
+      // Drag fondo-frente over locked layer Troquel.
+      const fondoRect = rects.get("fondo-frente")!;
+      const troquelRect = rects.get("Troquel")!;
+      fireEvent.pointerDown(row("fondo-frente"), { button: 0, pointerId: 2, clientX: 40, clientY: fondoRect.top + 14 });
+      fireEvent.pointerMove(window, { pointerId: 2, clientX: 40, clientY: troquelRect.top + 14 });
+      expect(row("Troquel").classList.contains("drop-into")).toBe(false);
+      fireEvent.pointerUp(window, { pointerId: 2, clientX: 40, clientY: troquelRect.top + 14 });
+      await settle();
+      expect(store.execs).toEqual([]);
+    });
+
+    it("drags the full multi-selection when dragging one of the selected objects, and Escape cancels drag", async () => {
+      const s = sample();
+      const { store, selection } = setup(s.doc);
+      selection.set([s.fondo.id, s.nombre.id]);
+
+      // Cancel with Escape first: nothing sent.
+      drag("nombre", "Troquel", 0.5, { cancel: true });
+      await settle();
+      expect(store.execs).toEqual([]);
+
+      // Now drop into Troquel: both selected objects move in one Reordenar step.
+      drag("nombre", "Troquel", 0.5);
+      await settle();
+      expect(store.execs).toHaveLength(1);
+      expect(store.execs[0]!.label).toBe("Reordenar");
+      expect(store.doc.layers[1]!.children.map((n) => n.name)).toEqual(["corte", "fondo-frente", "nombre"]);
+    });
+
+    it("ignores dragging a layer onto a child row, ignores drags starting on buttons, and reports skew errors", async () => {
+      const s = sample();
+      // Non-uniformly scaled group + rotated rect produces unexpressible skew when reparented.
+      s.foto.transform = { x: 0, y: 0, rotation: 0, scaleX: 2, scaleY: 1 };
+      s.fondo.transform = { x: 10, y: 10, rotation: 45, scaleX: 1, scaleY: 1 };
+      const { store } = setup(s.doc);
+
+      const rects = layoutRows();
+      // Dragging layer Arte onto child "corte": no drop indicator on "corte" and no exec.
+      const arteRect = rects.get("Arte")!;
+      const corteRect = rects.get("corte")!;
+      fireEvent.pointerDown(row("Arte"), { button: 0, pointerId: 1, clientX: 40, clientY: arteRect.top + 14 });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 40, clientY: corteRect.top + 14 });
+      expect(row("corte").classList.contains("drop-before")).toBe(false);
+      expect(row("corte").classList.contains("drop-after")).toBe(false);
+      expect(row("corte").classList.contains("drop-into")).toBe(false);
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: 40, clientY: corteRect.top + 14 });
+      await settle();
+      expect(store.execs).toEqual([]);
+
+      // Pointerdown on a button (twisty) does not initiate drag.
+      const twisty = within(row("Arte")).getByRole("button", { name: "Plegar" });
+      const troquelRect = rects.get("Troquel")!;
+      fireEvent.pointerDown(twisty, { button: 0, pointerId: 2, clientX: 10, clientY: arteRect.top + 14 });
+      fireEvent.pointerMove(window, { pointerId: 2, clientX: 10, clientY: troquelRect.top + 6 });
+      fireEvent.pointerUp(window, { pointerId: 2, clientX: 10, clientY: troquelRect.top + 6 });
+      await settle();
+      expect(store.execs).toEqual([]);
+
+      // Dragging rotated fondo into non-uniformly scaled foto-frente reports error via store notice.
+      drag("fondo-frente", "foto-frente", 0.5);
+      await settle();
+      expect(store.execs).toEqual([]);
+      expect(store.notices.some((n) => n.kind === "error")).toBe(true);
+    });
+  });
 });
 
