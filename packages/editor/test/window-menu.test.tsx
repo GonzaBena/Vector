@@ -26,7 +26,7 @@ describe("Ventana menu", () => {
   it("lists the sections, checked while shown, and a reset", () => {
     renderApp();
     const menu = openVentana();
-    for (const name of ["Propiedades", "Variables", "Capas"]) expect(item(menu, name).textContent).toContain("✓");
+    for (const name of ["Propiedades", "Variables", "Capas", "Alinear"]) expect(item(menu, name).textContent).toContain("✓");
     expect(item(menu, "Restablecer disposición")).toBeTruthy();
   });
 
@@ -50,7 +50,7 @@ describe("Ventana menu", () => {
 
   it("still opens with every section hidden, and Restablecer shows them all", () => {
     renderApp();
-    for (const name of ["Propiedades", "Variables", "Capas"]) fireEvent.click(item(openVentana(), name));
+    for (const name of ["Propiedades", "Variables", "Capas", "Alinear"]) fireEvent.click(item(openVentana(), name));
     expect(screen.queryByRole("tree", { name: "Capas" })).toBeNull();
     fireEvent.click(item(openVentana(), "Restablecer disposición"));
     expect(screen.getByRole("tree", { name: "Capas" })).toBeTruthy();

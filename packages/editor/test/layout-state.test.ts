@@ -68,7 +68,7 @@ describe("LayoutState", () => {
 
   it("starts with every section shown, in order, and only Variables folded", () => {
     const snap = new LayoutState(memoryStorage()).getSnapshot();
-    expect(snap.order).toEqual(["propiedades", "variables", "capas"]);
+    expect(snap.order).toEqual(["propiedades", "variables", "capas", "alinear"]);
     expect(snap.hidden).toEqual([]);
     expect(snap.collapsed).toEqual(["variables"]);
   });
@@ -89,7 +89,7 @@ describe("LayoutState", () => {
   it("drops unknown or repeated section ids from saved data and completes the order", () => {
     const raw = JSON.stringify({ order: ["capas", "capas", "nada"], hidden: ["x", "variables", "variables"], collapsed: 7 });
     const snap = new LayoutState(memoryStorage({ [LAYOUT_KEY]: raw })).getSnapshot();
-    expect(snap.order).toEqual(["capas", "propiedades", "variables"]);
+    expect(snap.order).toEqual(["capas", "propiedades", "variables", "alinear"]);
     expect(snap.hidden).toEqual(["variables"]);
     expect(snap.collapsed).toEqual(["variables"]);
   });
@@ -98,10 +98,10 @@ describe("LayoutState", () => {
     const store = memoryStorage();
     const layout = new LayoutState(store);
     layout.moveSection("capas", 0);
-    expect(layout.getSnapshot().order).toEqual(["capas", "propiedades", "variables"]);
+    expect(layout.getSnapshot().order).toEqual(["capas", "propiedades", "variables", "alinear"]);
     layout.moveSection("propiedades", 99);
-    expect(layout.getSnapshot().order).toEqual(["capas", "variables", "propiedades"]);
-    expect(new LayoutState(store).getSnapshot().order).toEqual(["capas", "variables", "propiedades"]);
+    expect(layout.getSnapshot().order).toEqual(["capas", "variables", "alinear", "propiedades"]);
+    expect(new LayoutState(store).getSnapshot().order).toEqual(["capas", "variables", "alinear", "propiedades"]);
   });
 
   it("does not notify when a section is already where it is sent", () => {

@@ -26,7 +26,7 @@ const head = (name: string) => screen.getByRole("button", { name: new RegExp(`^$
 describe("section order", () => {
   it("starts as Propiedades, Variables, Capas", () => {
     render(<App store={fakeStore().store} api={idleApi} />);
-    expect(order()).toEqual(["propiedades", "variables", "capas"]);
+    expect(order()).toEqual(["propiedades", "variables", "capas", "alinear"]);
   });
 
   it("dragging a header above another moves its section there", () => {
@@ -34,7 +34,7 @@ describe("section order", () => {
     fireEvent.pointerDown(head("Capas"), { button: 0, pointerId: 1, clientY: 210 });
     fireEvent.pointerMove(head("Capas"), { pointerId: 1, clientY: 20 });
     fireEvent.pointerUp(head("Capas"), { pointerId: 1, clientY: 20 });
-    expect(order()).toEqual(["capas", "propiedades", "variables"]);
+    expect(order()).toEqual(["capas", "propiedades", "variables", "alinear"]);
   });
 
   it("keeps the new order after a reload", () => {
@@ -44,7 +44,7 @@ describe("section order", () => {
     fireEvent.pointerUp(head("Capas"), { pointerId: 1, clientY: 20 });
     first.unmount();
     render(<App store={fakeStore().store} api={idleApi} />);
-    expect(order()).toEqual(["capas", "propiedades", "variables"]);
+    expect(order()).toEqual(["capas", "propiedades", "variables", "alinear"]);
   });
 
   it("a drag does not also fold the section, a plain click still does", () => {
@@ -63,18 +63,18 @@ describe("section order", () => {
   it("Alt+ArrowUp and Alt+ArrowDown on a header move the section one place", () => {
     render(<App store={fakeStore().store} api={idleApi} />);
     fireEvent.keyDown(head("Capas"), { key: "ArrowUp", altKey: true });
-    expect(order()).toEqual(["propiedades", "capas", "variables"]);
+    expect(order()).toEqual(["propiedades", "capas", "variables", "alinear"]);
     fireEvent.keyDown(head("Propiedades"), { key: "ArrowDown", altKey: true });
-    expect(order()).toEqual(["capas", "propiedades", "variables"]);
+    expect(order()).toEqual(["capas", "propiedades", "variables", "alinear"]);
     fireEvent.keyDown(head("Capas"), { key: "ArrowUp", altKey: true });
-    expect(order()).toEqual(["capas", "propiedades", "variables"]);
+    expect(order()).toEqual(["capas", "propiedades", "variables", "alinear"]);
   });
 
   it("moves past a hidden section without counting it as a place", () => {
     localStorage.setItem("vector.layout.v1", JSON.stringify({ hidden: ["variables"] }));
     render(<App store={fakeStore().store} api={idleApi} />);
-    expect(order()).toEqual(["propiedades", "capas"]);
+    expect(order()).toEqual(["propiedades", "capas", "alinear"]);
     fireEvent.keyDown(head("Capas"), { key: "ArrowUp", altKey: true });
-    expect(order()).toEqual(["capas", "propiedades"]);
+    expect(order()).toEqual(["capas", "propiedades", "alinear"]);
   });
 });

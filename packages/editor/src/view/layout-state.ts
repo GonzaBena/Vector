@@ -5,13 +5,14 @@ export const MIN_PANEL_WIDTH = 200;
 export const MAX_PANEL_WIDTH = 480;
 
 /** The sections of the side panel, in their default order. */
-export const SECTION_IDS = ["propiedades", "variables", "capas"] as const;
+export const SECTION_IDS = ["propiedades", "variables", "capas", "alinear"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
 export const SECTION_LABELS: Record<SectionId, string> = {
   propiedades: "Propiedades",
   variables: "Variables",
   capas: "Capas",
+  alinear: "Alinear",
 };
 
 export type LayoutData = {

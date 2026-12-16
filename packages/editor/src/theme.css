@@ -815,6 +815,31 @@ label:has(> input:disabled) {
   border-bottom: 0;
 }
 
+/* Alinear: the two rows of icon buttons and the "align to" choice. */
+.props.align {
+  gap: 8px;
+}
+.align-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+.align-to {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
 .props {
   padding: 12px;
   display: flex;

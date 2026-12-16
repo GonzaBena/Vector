@@ -21,6 +21,7 @@ import { ContextBar } from "./ui/ContextBar";
 import { modalOpen } from "./ui/dialogs/Dialog";
 import { FileDialogs } from "./ui/dialogs/FileDialogs";
 import { EmptyState } from "./ui/EmptyState";
+import { AlignSection } from "./ui/AlignSection";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
 import { PanelResizer } from "./ui/PanelResizer";
@@ -179,6 +180,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
                     {id === "propiedades" && <PropertiesPanel selection={selection} measure={measure} fonts={fonts} />}
                     {id === "variables" && <VariablesPanel flows={flows} selection={selection} />}
                     {id === "capas" && <LayersPanel selection={selection} registry={actions} />}
+                    {id === "alinear" && <AlignSection selection={selection} measure={measure} />}
                   </PanelSection>
                 ))}
             </div>
