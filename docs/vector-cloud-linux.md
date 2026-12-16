@@ -4,21 +4,20 @@ Con auto-descubrimiento y vinculación en 1 clic (Tailscale) o código de 6 díg
 
 ---
 
-## 1. Compilar el editor y crear la carpeta de nube
+## 1. Compilar el editor, crear la carpeta de nube y el token
 
 ```bash
 cd ~/Projects/Vector
 pnpm editor:build
 mkdir -p ~/VectorCloud ~/.config/vector
+test -s ~/.config/vector/cloud.token || (openssl rand -hex 32 > ~/.config/vector/cloud.token && chmod 600 ~/.config/vector/cloud.token)
 ```
-
-*(Si no existe `~/.config/vector/cloud.token`, Vector crea uno seguro automáticamente la primera vez que arrancás con `--cloud-dir`, o podés generarlo ahora con `openssl rand -hex 32 > ~/.config/vector/cloud.token && chmod 600 ~/.config/vector/cloud.token`.)*
 
 ---
 
 ## 2. Crear el servicio `systemd --user`
 
-Creá `~/.config/systemd/user/vector-cloud.service`:
+Creá `~/.config/systemd/user/vector-cloud.service` (ajustá `PATH` si `which pnpm` o `which node` están en otra ruta):
 
 ```ini
 [Unit]
@@ -28,7 +27,8 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/Projects/Vector
-ExecStart=/usr/bin/env pnpm vector serve \
+Environment=PATH=%h/.local/share/pnpm/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/share/pnpm/bin/pnpm vector serve \
   --port 7431 \
   --host 0.0.0.0 \
   --cloud-dir %h/VectorCloud \
@@ -39,6 +39,8 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 ```
+
+*(Si ya tenías un `pnpm vector serve` manual corriendo en el puerto 7431, cerralo antes de iniciar el servicio.)*
 
 > Con `--host 0.0.0.0`, los clientes de la red **solo** pueden acceder a `/api/cloud/*` y `/health`; el editor local, `/api/fs/*` y `/hub` quedan bloqueados exclusivamente a `127.0.0.1`. Además se activa automáticamente el anuncio LAN (para vincular por Wi-Fi incluso sin internet) y la detección de tu usuario de Tailscale.
 
