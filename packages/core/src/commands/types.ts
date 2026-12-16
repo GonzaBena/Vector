@@ -6,7 +6,7 @@ export type Command =
   | { type: "deleteNode"; id: string }
   | { type: "moveNode"; id: string; parentId: string; index: number }
   | { type: "createLayer"; layer: Layer; index?: number }
-  | { type: "updateLayer"; id: string; patch: Partial<Pick<Layer, "name" | "visible" | "locked">> }
+  | { type: "updateLayer"; id: string; patch: Partial<Pick<Layer, "name" | "visible" | "locked">> & { labelColor?: string | null } }
   | { type: "deleteLayer"; id: string }
   | { type: "moveLayer"; id: string; index: number }
   | { type: "addVariable"; variable: Variable; index?: number } // no index → append

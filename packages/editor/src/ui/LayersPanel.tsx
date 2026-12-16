@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -35,6 +36,8 @@ import {
 } from "./ContextMenu";
 import { Dialog } from "./dialogs/Dialog";
 import { Field } from "./Field";
+import { LABEL_COLORS } from "./label-colors";
+import { LayerThumb } from "./LayerThumb";
 
 type Props = { selection: Selection; registry?: ActionRegistry };
 
@@ -456,6 +459,28 @@ export function LayersPanel({ selection, registry }: Props) {
     else setConfirm(layer.id);
   };
 
+  /** Tags a layer or a group with `color`; null removes the tag. */
+  const setLabel = (row: RowData, color: string | null) => {
+    const command: Command = row.layer !== null
+      ? { type: "updateLayer", id: row.id, patch: { labelColor: color } }
+      : { type: "updateNode", id: row.id, patch: { labelColor: color } };
+    void execGuardedEdit(store, () => [command], "Color de etiqueta");
+  };
+
+  const labelMenu = (row: RowData, current: string | undefined): ContextMenuItem => ({
+    id: "row.label",
+    label: "Color de etiqueta",
+    submenu: [
+      { id: "label.none", label: "Ninguno", checked: current === undefined, run: () => setLabel(row, null) },
+      ...LABEL_COLORS.map(({ name, hex }) => ({
+        id: `label.${hex}`,
+        label: name,
+        checked: current === hex,
+        run: () => setLabel(row, hex),
+      })),
+    ],
+  });
+
   const openRowMenu = (row: RowData, e: MouseEvent) => {
     if (doc === null) return;
     e.preventDefault();
@@ -470,6 +495,7 @@ export function LayersPanel({ selection, registry }: Props) {
         items: [
           { id: "layer.rename", label: "Renombrar", run: () => setRenaming(layer.id) },
           { id: "layer.new", label: "Nueva capa", run: addLayer },
+          labelMenu(row, layer.labelColor),
           { kind: "separator" },
           { id: "layer.visible", label: layer.visible ? "Ocultar" : "Mostrar", run: () => toggle(row, "visible") },
           { id: "layer.locked", label: layer.locked ? "Desbloquear" : "Bloquear", run: () => toggle(row, "locked") },
@@ -492,6 +518,7 @@ export function LayersPanel({ selection, registry }: Props) {
     const items: ContextMenuEntry[] = [
       { id: "node.rename", label: "Renombrar", run: () => setRenaming(node.id) },
       ...pick(["edit.duplicate", "edit.delete"]),
+      ...(node.type === "group" ? [labelMenu(row, node.labelColor)] : []),
     ];
     if (registry !== undefined && actx !== null && state !== null) {
       items.push(
@@ -558,7 +585,8 @@ export function LayersPanel({ selection, registry }: Props) {
               aria-selected={chosen}
               aria-expanded={container ? open : undefined}
               className={cls}
-              style={{ paddingLeft: 6 + 16 * row.depth }}
+              data-label={(item as { labelColor?: string }).labelColor}
+              style={{ paddingLeft: 6 + 16 * row.depth, "--label": (item as { labelColor?: string }).labelColor } as CSSProperties}
               onPointerDown={(e) => startDrag(row, e)}
               onClick={(e) => select(row, e)}
               onDoubleClick={() => setRenaming(row.id)}
@@ -569,6 +597,7 @@ export function LayersPanel({ selection, registry }: Props) {
                   {open ? "▾" : "▸"}
                 </button>
               )}
+              {doc !== null && <LayerThumb doc={doc} item={item} />}
               {renaming === row.id ? (
                 <Rename value={row.node ? (row.node.name ?? "") : row.layer!.name} onCommit={(t) => rename(row, t)} onDone={() => setRenaming(null)} />
               ) : (

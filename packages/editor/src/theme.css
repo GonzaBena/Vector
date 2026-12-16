@@ -1074,6 +1074,20 @@ select.vin {
 .layer-row.dragging {
   opacity: 0.45;
 }
+/* A layer or group tagged with a color: a strip on the row's left edge. */
+.layer-row[data-label] {
+  box-shadow: inset 3px 0 0 var(--label);
+}
+/* The row's preview (see LayerThumb). */
+.layer-row .thumb {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 3px;
+  background: #1b1c20;
+  border: 1px solid var(--border-2);
+  box-sizing: border-box;
+}
 .layer-row.drop-before::before,
 .layer-row.drop-after::after {
   content: "";

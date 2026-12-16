@@ -3,6 +3,7 @@ import {
   AssetSchema,
   DocumentBaseSchema,
   DocumentSchema,
+  LabelColorSchema,
   LayerSchema,
   SceneNodeSchema,
   VariableSchema,
@@ -221,7 +222,11 @@ function createLayer(doc: VectorDocument, cmd: Of<"createLayer">): ApplyResult {
   return { doc: { ...doc, layers }, inverse: { type: "deleteLayer", id: layer.id } };
 }
 
-const LayerPatchSchema = LayerSchema.pick({ name: true, visible: true, locked: true }).partial().strict();
+// `labelColor: null` removes the tag (the key is optional on a layer, so patchObject unsets it).
+const LayerPatchSchema = LayerSchema.pick({ name: true, visible: true, locked: true })
+  .partial()
+  .extend({ labelColor: LabelColorSchema.nullable().optional() })
+  .strict();
 
 function updateLayer(doc: VectorDocument, cmd: Of<"updateLayer">): ApplyResult {
   const i = layerIndex(doc, cmd.id);

@@ -82,6 +82,7 @@ const nodeBase = {
 type GroupNodeShape = z.infer<z.ZodObject<typeof nodeBase>> & {
   type: "group";
   clip: boolean;
+  labelColor?: string | undefined;
   children: SceneNodeShape[];
 };
 type SceneNodeShape =
@@ -94,10 +95,14 @@ type SceneNodeShape =
   | z.infer<typeof ImageNodeSchema>
   | z.infer<typeof ReferenceNodeSchema>;
 
+/** The color a layer or a group is tagged with in the layers panel (#rrggbb). */
+export const LabelColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+
 export const GroupNodeSchema = z.object({
   ...nodeBase,
   type: z.literal("group"),
   clip: z.boolean(),
+  labelColor: LabelColorSchema.optional(),
   get children(): z.ZodArray<z.ZodType<SceneNodeShape>> {
     return z.array(SceneNodeSchema);
   },
@@ -190,6 +195,7 @@ export const LayerSchema = z.object({
   name: z.string(),
   visible: z.boolean(),
   locked: z.boolean(),
+  labelColor: LabelColorSchema.optional(),
   children: z.array(SceneNodeSchema),
 });
 
