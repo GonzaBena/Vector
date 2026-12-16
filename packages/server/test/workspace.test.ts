@@ -821,6 +821,19 @@ describe("state and commands", () => {
     expect(await w2.handle({ op: "state", path: p })).toMatchObject({ version: 1, dirty: true, canUndo: true });
   });
 
+  it("ruler guides travel through commands, undo, save and reopen", async () => {
+    const { p, w } = await setup();
+    const add = { type: "updateDocument", patch: { guides: [{ id: "g1", axis: "x", at: 42.5 }] } };
+    await w.handle({ op: "commands", path: p, label: "Añadir guía", commands: [add] });
+    expect((await w.handle({ op: "state", path: p })).document.guides).toEqual([{ id: "g1", axis: "x", at: 42.5 }]);
+    await w.handle({ op: "save", path: p });
+    const w2 = workspace();
+    await w2.handle({ op: "open", path: p });
+    expect((await w2.handle({ op: "state", path: p })).document.guides).toEqual([{ id: "g1", axis: "x", at: 42.5 }]);
+    await w.handle({ op: "undo", path: p });
+    expect("guides" in (await w.handle({ op: "state", path: p })).document).toBe(false);
+  });
+
   it("several commands are one undo step", async () => {
     const { p, w } = await setup();
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });

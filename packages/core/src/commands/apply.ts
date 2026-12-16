@@ -3,6 +3,7 @@ import {
   AssetSchema,
   DocumentBaseSchema,
   DocumentSchema,
+  GuideLineSchema,
   LabelColorSchema,
   LayerSchema,
   SceneNodeSchema,
@@ -336,6 +337,8 @@ const DocumentPatchSchema = DocumentBaseSchema.pick({
   metadata: true,
 })
   .partial()
+  // `guides: null` removes the list (the key is optional on a document, so patchObject unsets it).
+  .extend({ guides: GuideLineSchema.array().nullable().optional() })
   .strict();
 
 function updateDocument(doc: VectorDocument, cmd: Of<"updateDocument">): ApplyResult {

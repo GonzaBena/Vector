@@ -54,6 +54,22 @@ export function registerViewActions(r: ActionRegistry): void {
       run: ({ view }) => view.toggleRulers(),
     },
     {
+      id: "view.guides",
+      label: "Mostrar guías",
+      menu: "ver",
+      enabled: hasDoc,
+      checked: (s) => s.view.guides,
+      run: ({ view }) => view.toggleGuides(),
+    },
+    {
+      id: "view.guidesLock",
+      label: "Bloquear guías",
+      menu: "ver",
+      enabled: hasDoc,
+      checked: (s) => s.view.guidesLocked,
+      run: ({ view }) => view.toggleGuidesLocked(),
+    },
+    {
       id: "view.grid",
       label: "Cuadrícula",
       menu: "ver",

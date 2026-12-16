@@ -22,6 +22,7 @@ export type NodeBase = Pick<
   "id" | "name" | "transform" | "opacity" | "visible" | "locked" | "style" | "bindings"
 >;
 export type Layer = z.infer<typeof S.LayerSchema>;
+export type GuideLine = z.infer<typeof S.GuideLineSchema>;
 export type Variable = z.infer<typeof S.VariableSchema>;
 export type Asset = z.infer<typeof S.AssetSchema>;
 export type VectorDocument = z.infer<typeof S.DocumentSchema>;

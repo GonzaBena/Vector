@@ -221,6 +221,13 @@ export const AssetSchema = z.object({
 
 const pos = z.number().finite().positive();
 
+/** A ruler guide: the vertical line `x = at` or the horizontal line `y = at` (mm of page), saved with the document. */
+export const GuideLineSchema = z.object({
+  id: z.string().min(1),
+  axis: z.enum(["x", "y"]),
+  at: z.number().finite(),
+});
+
 export const DocumentBaseSchema = z.object({
   formatVersion: z.literal(1),
   id: z.string().min(1),
@@ -229,6 +236,7 @@ export const DocumentBaseSchema = z.object({
   colorMode: ColorModeSchema,
   isTemplate: z.boolean(),
   layers: z.array(LayerSchema),
+  guides: z.array(GuideLineSchema).optional(),
   variables: z.array(VariableSchema),
   assets: z.record(z.string(), AssetSchema),
   metadata: z.record(z.string(), z.string()),

@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  addGuideCommand,
+  deleteGuideCommand,
   findNode,
   hitTest,
   interpolate,
   isSelectable,
   layoutText,
+  moveGuideCommand,
   nodeWorldMatrix,
   resolveDocument,
   selectionBox,
   type Box,
+  type GuideLine,
   type Matrix,
+  type Point,
   type TextNode,
   type VectorDocument,
 } from "@vector/core";
@@ -18,6 +23,7 @@ import type { FileFlows } from "../actions/file";
 import { dropPdfFile } from "../actions/import-export";
 import { actionGuards, inTextField, pendingGuards, type ActionRegistry } from "../actions/registry";
 import { imageMime } from "../edit/clipboard";
+import { execGuardedEdit } from "../edit/run-edit";
 import { AssetCache } from "../doc/assets";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
@@ -52,7 +58,7 @@ import {
 } from "./ContextMenu";
 import { modalOpen } from "./dialogs/Dialog";
 import { TextEditor } from "./TextEditor";
-import { drawGrid, drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
+import { drawDocGuides, drawGrid, drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
 import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
 
 /**
@@ -109,12 +115,13 @@ function Surface({
 }) {
   const store = useDocStore();
   const view = useView();
-  const { rulers, tool, grid, prefs } = useViewSnapshot();
+  const { rulers, tool, grid, prefs, guides: showGuides, guidesLocked } = useViewSnapshot();
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<HTMLCanvasElement>(null);
   const topRef = useRef<HTMLCanvasElement>(null);
   const leftRef = useRef<HTMLCanvasElement>(null);
   const invalidateRef = useRef<(scene: boolean) => void>(() => {});
+  const beginGuideRef = useRef<((axis: "x" | "y", e: PointerEvent) => void) | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [missingFonts, setMissingFonts] = useState<string[]>([]);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -139,6 +146,7 @@ function Surface({
       topRef,
       leftRef,
       invalidateRef,
+      beginGuideRef,
       setProblem,
       setMissingFonts,
       setContextMenu,
@@ -156,17 +164,25 @@ function Surface({
 
   useEffect(() => {
     invalidateRef.current(true);
-  }, [rulers, tool, grid, prefs]);
+  }, [rulers, tool, grid, prefs, showGuides]);
 
   return (
     <>
       {rulers && (
         <>
           <div className="ruler ruler-corner" aria-hidden="true" />
-          <div className="ruler ruler-top" aria-hidden="true">
+          <div
+            className="ruler ruler-top"
+            aria-hidden="true"
+            onPointerDown={(e) => !guidesLocked && e.button === 0 && beginGuideRef.current?.("y", e.nativeEvent)}
+          >
             <canvas ref={topRef} />
           </div>
-          <div className="ruler ruler-left" aria-hidden="true">
+          <div
+            className="ruler ruler-left"
+            aria-hidden="true"
+            onPointerDown={(e) => !guidesLocked && e.button === 0 && beginGuideRef.current?.("x", e.nativeEvent)}
+          >
             <canvas ref={leftRef} />
           </div>
         </>
@@ -209,6 +225,8 @@ type Mount = {
   topRef: { current: HTMLCanvasElement | null };
   leftRef: { current: HTMLCanvasElement | null };
   invalidateRef: { current: (scene: boolean) => void };
+  /** Starts dragging a new guide out of a ruler (set by the surface while mounted). */
+  beginGuideRef: { current: ((axis: "x" | "y", e: PointerEvent) => void) | null };
   setProblem(p: string | null): void;
   setMissingFonts(families: string[]): void;
   setContextMenu(m: ContextMenuState | null): void;
@@ -258,6 +276,15 @@ function mountSurface(m: Mount): () => void {
     return items;
   };
 
+  /** The guide being dragged (new, or an existing one by its id): shown instead of the saved one. */
+  let dragGuide: GuideLine | null = null;
+  const shownGuides = (doc: VectorDocument): GuideLine[] => {
+    const saved = doc.guides ?? [];
+    if (dragGuide === null) return saved;
+    const drag = dragGuide;
+    return [...saved.filter((x) => x.id !== drag.id), drag];
+  };
+
   const draw = () => {
     frame = 0;
     const doc = store.displayDocument;
@@ -272,6 +299,7 @@ function mountSurface(m: Mount): () => void {
         const err = drawScene(g, editedText ? withRawText(doc, editedText.content) : doc, vp, cache, dpr);
         const viewNow = view.getSnapshot();
         if (viewNow.grid) drawGrid(g, vp, doc.page, viewNow.prefs.gridMm, viewNow.prefs.gridMajorEvery);
+        if (viewNow.guides) drawDocGuides(g, shownGuides(doc), vp);
         const ids = m.selection.ids;
         const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
         const scoped = m.selection.scope !== null ? selectionBox(doc, [m.selection.scope], measureText) : null;
@@ -425,6 +453,66 @@ function mountSurface(m: Mount): () => void {
     },
   };
 
+  // ---- Ruler guides: dragged out of a rulers, moved by grabbing them, deleted by dropping them back on the ruler.
+  const GUIDE_HIT_PX = 4;
+  let guideSeq = 0;
+  const guideValue = (axis: "x" | "y", screen: Point): number => {
+    const page = vp.toPage(screen);
+    return Math.round((axis === "x" ? page.x : page.y) * 100) / 100;
+  };
+  /** The saved guide under `screen`, when guides are shown and not locked. */
+  const guideUnder = (screen: Point): GuideLine | null => {
+    const v = view.getSnapshot();
+    const doc = store.getSnapshot().document;
+    if (!v.guides || v.guidesLocked || doc === null) return null;
+    for (const g of doc.guides ?? []) {
+      const p = vp.toScreen({ x: g.at, y: g.at });
+      if (Math.abs((g.axis === "x" ? p.x - screen.x : p.y - screen.y)) <= GUIDE_HIT_PX) return g;
+    }
+    return null;
+  };
+  const guideGesture = (axis: "x" | "y", id: string, isNew: boolean): Tool => {
+    const finish = (e: ToolPointer) => {
+      dragGuide = null;
+      invalidate(true);
+      const onRuler = (axis === "x" ? e.screen.x : e.screen.y) < 0;
+      const at = guideValue(axis, e.screen);
+      if (isNew) {
+        if (!onRuler) void execGuardedEdit(store, (d) => [addGuideCommand(d, { id, axis, at })], "Añadir guía");
+      } else if (onRuler) {
+        void execGuardedEdit(store, (d) => (d.guides?.some((x) => x.id === id) ? [deleteGuideCommand(d, id)] : []), "Eliminar guía");
+      } else {
+        void execGuardedEdit(store, (d) => (d.guides?.some((x) => x.id === id && x.at !== at) ? [moveGuideCommand(d, id, at)] : []), "Mover guía");
+      }
+    };
+    const show = (e: ToolPointer) => {
+      dragGuide = { id, axis, at: guideValue(axis, e.screen) };
+      invalidate(true);
+    };
+    return {
+      id: "select",
+      cursor: axis === "x" ? "ew-resize" : "ns-resize",
+      onPointerDown: show,
+      onPointerMove: show,
+      onPointerUp: finish,
+      onPointerCancel() {
+        dragGuide = null;
+        invalidate(true);
+      },
+    };
+  };
+  m.beginGuideRef.current = (axis, e) => {
+    if (gesture !== null) return;
+    e.preventDefault();
+    if (typeof scene.setPointerCapture === "function") scene.setPointerCapture(e.pointerId);
+    gesture = guideGesture(axis, `g${Date.now().toString(36)}${guideSeq++}`, true);
+    gesture.onPointerDown(pointer(e), ctx);
+    updateCursor();
+  };
+  offs.push(() => {
+    m.beginGuideRef.current = null;
+  });
+
   const activeTool = (): Tool | null => {
     if (spaceHeld) return hand;
     return tools[view.getSnapshot().tool as CanvasToolId] ?? null;
@@ -434,7 +522,15 @@ function mountSurface(m: Mount): () => void {
     if (hoverFrame) cancelAnimationFrame(hoverFrame);
     hoverFrame = 0;
     const tool = gesture ?? activeTool();
-    const cursor = tool === null ? "default" : (tool.cursorAt?.(hover, ctx) ?? tool.cursor);
+    const overGuide = gesture === null && hover.screen !== null ? guideUnder(hover.screen) : null;
+    const cursor =
+      overGuide !== null
+        ? overGuide.axis === "x"
+          ? "ew-resize"
+          : "ns-resize"
+        : tool === null
+          ? "default"
+          : (tool.cursorAt?.(hover, ctx) ?? tool.cursor);
     if (scene.style.cursor !== cursor) scene.style.cursor = cursor;
   };
   /** Recomputes the cursor at the next frame: at most once per frame however many moves come. */
@@ -494,6 +590,18 @@ function mountSurface(m: Mount): () => void {
 
   const onDown = (e: PointerEvent) => {
     if (gesture !== null || (e.button !== 0 && e.button !== 1)) return;
+    if (e.button === 0 && !spaceHeld) {
+      const start = pointer(e);
+      const grabbed = guideUnder(start.screen);
+      if (grabbed !== null) {
+        e.preventDefault();
+        if (typeof scene.setPointerCapture === "function") scene.setPointerCapture(e.pointerId);
+        gesture = guideGesture(grabbed.axis, grabbed.id, false);
+        gesture.onPointerDown(start, ctx);
+        updateCursor();
+        return;
+      }
+    }
     const tool = e.button === 1 ? hand : activeTool();
     if (tool === null) return;
     e.preventDefault();

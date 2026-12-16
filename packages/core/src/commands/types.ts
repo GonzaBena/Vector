@@ -1,4 +1,4 @@
-import type { Asset, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
+import type { Asset, GuideLine, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
 
 export type Command =
   | { type: "createNode"; parentId: string; index?: number; node: SceneNode } // no index → append
@@ -16,7 +16,10 @@ export type Command =
   | { type: "removeAsset"; id: string }
   | {
       type: "updateDocument";
-      patch: Partial<Pick<VectorDocument, "name" | "page" | "colorMode" | "isTemplate" | "metadata">>;
+      // `guides: null` removes the list (the document then has no guides at all).
+      patch: Partial<Pick<VectorDocument, "name" | "page" | "colorMode" | "isTemplate" | "metadata">> & {
+        guides?: GuideLine[] | null;
+      };
     }
   | { type: "batch"; label?: string; commands: Command[] };
 

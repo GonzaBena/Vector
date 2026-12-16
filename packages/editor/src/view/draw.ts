@@ -123,6 +123,31 @@ const GRID_COLORS = { fine: "rgba(0, 0, 0, 0.06)", coarse: "rgba(0, 0, 0, 0.12)"
 const GRID_MIN_PX = 4;
 /** The snap guides' color. */
 export const GUIDE_COLOR = "#ff4fa3";
+/** The color of the ruler guides saved with the document. */
+export const RULER_GUIDE_COLOR = "#2bb7d9";
+
+/** The ruler guides: lines from edge to edge of the view, in the document's own color. */
+export function drawDocGuides(ctx: CanvasRenderingContext2D, guides: readonly { axis: "x" | "y"; at: number }[], viewport: Viewport): void {
+  if (guides.length === 0) return;
+  ctx.save();
+  ctx.strokeStyle = RULER_GUIDE_COLOR;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const g of guides) {
+    const p = viewport.toScreen({ x: g.at, y: g.at });
+    if (g.axis === "x") {
+      const x = Math.round(p.x) + 0.5;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, viewport.height);
+    } else {
+      const y = Math.round(p.y) + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(viewport.width, y);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
 
 /**
  * Paints the grid over the page (after drawScene's page, in screen space): a line every `gridMm`

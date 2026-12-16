@@ -10,6 +10,10 @@ export type ZoomMode = "in" | "out";
 export type ViewSnapshot = {
   zoom: number;
   rulers: boolean;
+  /** Show the ruler guides saved with the document. */
+  guides: boolean;
+  /** Guides cannot be created, moved or deleted. */
+  guidesLocked: boolean;
   panel: boolean;
   tool: ToolId;
   /** Direction for clicks with the Zoom tool (`in` = acercar, `out` = alejar). */
@@ -69,6 +73,8 @@ export class ViewState {
     this.snap = {
       zoom: 1,
       rulers: true,
+      guides: true,
+      guidesLocked: false,
       panel: true,
       tool: "select",
       zoomMode: "in",
@@ -110,6 +116,14 @@ export class ViewState {
 
   toggleRulers(): void {
     this.update({ rulers: !this.snap.rulers });
+  }
+
+  toggleGuides(): void {
+    this.update({ guides: !this.snap.guides });
+  }
+
+  toggleGuidesLocked(): void {
+    this.update({ guidesLocked: !this.snap.guidesLocked });
   }
 
   togglePanel(): void {

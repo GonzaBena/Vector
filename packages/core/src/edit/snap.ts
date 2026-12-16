@@ -14,6 +14,8 @@ export type Guide = { axis: "x" | "y"; at: number };
 export function snapTargets(doc: VectorDocument, exclude: string[], measureText?: (n: TextNode) => Box, scope?: string | null): SnapLines {
   const x = [0, doc.page.width / 2, doc.page.width];
   const y = [0, doc.page.height / 2, doc.page.height];
+  // The ruler guides saved with the document are lines too.
+  for (const g of doc.guides ?? []) (g.axis === "x" ? x : y).push(g.at);
   const skip = new Set(exclude);
   const add = (node: SceneNode) => {
     if (!node.visible || skip.has(node.id)) return;
