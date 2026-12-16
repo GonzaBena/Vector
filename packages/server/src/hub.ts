@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { readFile, realpath, stat } from "node:fs/promises";
 import type { Duplex } from "node:stream";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
 import { handleApi, type LocalCloudBridge, type ServerInfo } from "./api";
 import { handleCloudApi } from "./cloud/api";
@@ -56,6 +57,8 @@ export type StartServerOptions = {
     serverName?: string;
     /** Enables UDP LAN discovery beacon (default true when binding non-loopback). */
     lanDiscovery?: boolean;
+    /** Optional authenticated MCP Streamable HTTP handler mounted at `/api/cloud/mcp`. */
+    mcpHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
   };
   /** Local cloud sync client + offline cache (exposed on loopback `/api/cloud-sync/*`). */
   cloudSync?: CloudSyncManager;
@@ -449,6 +452,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
         ...(pairing !== undefined ? { pairing } : {}),
         ...(opts.cloud.tailscaleUser !== undefined ? { tailscaleUser: opts.cloud.tailscaleUser } : {}),
         ...(opts.cloud.serverName !== undefined ? { serverName: opts.cloud.serverName } : {}),
+        ...(opts.cloud.mcpHandler !== undefined ? { mcpHandler: opts.cloud.mcpHandler } : {}),
       });
       return;
     }
@@ -483,6 +487,8 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
           pid: process.pid,
           hubFile: opts.hubFile ?? null,
           cloudEnabled: opts.cloud !== undefined,
+          cloudMcpEnabled: opts.cloud?.mcpHandler !== undefined,
+          projectDir: fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$/, ""),
           openDocuments: workspace.openPaths().map((path) => {
             const by = workspace.openedBy(path);
             return { path, dirty: workspace.isDirty(path), ...(by !== undefined ? { openedBy: by } : {}) };

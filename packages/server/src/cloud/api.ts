@@ -22,6 +22,8 @@ export type CloudApiOptions = {
   tailscaleUser?: string;
   /** Whether the underlying TCP socket is loopback (required before trusting `Tailscale-User-Login`). */
   isLoopbackRemote?: boolean;
+  /** Optional authenticated MCP Streamable HTTP handler mounted at `/api/cloud/mcp`. */
+  mcpHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 };
 
 const MAX_JSON_BYTES = 64 * 1024;
@@ -206,6 +208,15 @@ export async function handleCloudApi(
   }
 
   try {
+    if (pathname === "/api/cloud/mcp") {
+      if (!opts.mcpHandler) {
+        sendJson(res, 404, { code: "NOT_FOUND", detail: "MCP remoto no habilitado" });
+        return;
+      }
+      await opts.mcpHandler(req, res);
+      return;
+    }
+
     if (pathname === "/api/cloud/health") {
       if (method !== "GET") {
         res.writeHead(405, { allow: "GET" });

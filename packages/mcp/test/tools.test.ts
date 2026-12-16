@@ -15,6 +15,7 @@ const TOOLS = [
   "create_node", "update_node", "delete_node", "group_nodes", "reorder_node", "resize_page",
   "list_variables", "add_variable", "set_variable", "bind_variable",
   "undo", "redo", "render_preview", "export", "import_image", "import_pdf",
+  "list_global_templates", "list_cloud_projects", "open_cloud_project", "new_from_global_template", "save_global_template",
 ];
 
 async function setup() {
@@ -30,11 +31,11 @@ async function setup() {
 const rect = { type: "rect", width: 20, height: 20, transform: { x: 10, y: 10 } };
 
 describe("tools (local backend)", () => {
-  it("lists the 23 tools with Spanish descriptions mentioning mm", async () => {
+  it("lists the 28 tools with Spanish descriptions mentioning mm", async () => {
     const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts() })));
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS].sort());
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(28);
     const create = tools.find((t) => t.name === "create_node")!;
     expect(create.description).toMatch(/mm/);
     expect(create.description).toMatch(/absolut/);

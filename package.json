@@ -5,7 +5,8 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "editor:build": "pnpm --filter @vector/editor build",
-    "vector": "tsx packages/server/src/cli.ts"
+    "vector": "tsx packages/server/src/cli.ts",
+    "vector-mcp": "tsx packages/mcp/src/main.ts"
   },
   "devDependencies": {
     "tsx": "^4.23.16"

@@ -1,7 +1,63 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { parseOperation, toVectorError, type VectorError } from "@vector/server";
+import {
+  CloudSyncManager,
+  parseOperation,
+  toVectorError,
+  VectorError,
+  type CloudItemKind,
+} from "@vector/server";
 import type { Backend } from "./backend";
+
+export type CloudToolsItem = {
+  id: string;
+  name: string;
+  folder: string;
+  widthMm: number;
+  heightMm: number;
+  colorMode: string;
+  status: string;
+  localPath?: string;
+};
+
+export interface CloudToolsBridge {
+  listItems(kind: CloudItemKind): Promise<CloudToolsItem[]>;
+  prepareOpen(kind: CloudItemKind, id: string): Promise<{ path: string; id: string }>;
+  prepareTarget(kind: CloudItemKind, id: string): Promise<{ path: string; id: string }>;
+  notifySaved?(path: string): Promise<void>;
+}
+
+/** Adapts a local `CloudSyncManager` (offline cache + cloud sync) for MCP tools. */
+export function cloudSyncBridge(sync: CloudSyncManager): CloudToolsBridge {
+  return {
+    listItems: async (kind) =>
+      (await sync.listItems(kind)).map((e) => ({
+        id: e.id,
+        name: e.name,
+        folder: e.folder,
+        widthMm: e.widthMm,
+        heightMm: e.heightMm,
+        colorMode: e.colorMode,
+        status: e.status,
+        ...(e.localPath !== undefined ? { localPath: e.localPath } : {}),
+      })),
+    prepareOpen: async (kind, id) => {
+      const r = await sync.prepareOpen(kind, id);
+      return { path: r.path, id: r.entry.id };
+    },
+    prepareTarget: async (kind, id) => {
+      const r = await sync.prepareTarget(kind, id);
+      return { path: r.path, id: r.id };
+    },
+    notifySaved: async (p) => {
+      await sync.notifyLocalSaved(p, { waitPushMs: 2500 }).catch(() => undefined);
+    },
+  };
+}
+
+const normalizeProjectId = (raw: string): string => (/\.vct$/i.test(raw.trim()) ? raw.trim() : `${raw.trim()}.vct`);
+const normalizeTemplateId = (raw: string): string =>
+  /\.vctt$/i.test(raw.trim()) ? raw.trim() : `${raw.trim().replace(/\.vct$/i, "")}.vctt`;
 
 const HINTS: Partial<Record<VectorError["code"], string>> = {
   RECOVERY_AVAILABLE:
@@ -35,7 +91,12 @@ const path = z.string().describe("Ruta ABSOLUTA del archivo .vct (o plantilla .v
 const id = z.string().describe("Id del nodo.");
 const mmNote = "Todas las medidas están en mm.";
 
-export function registerTools(server: McpServer, backend: Backend): void {
+export function registerTools(
+  server: McpServer,
+  backend: Backend,
+  opts: { cloud?: CloudToolsBridge } = {},
+): void {
+  const cloud = opts.cloud ?? cloudSyncBridge(new CloudSyncManager({ pollIntervalMs: 0 }));
   /** Registers a tool that builds `{op, ...args}`, validates it with parseOperation and sends it. */
   const tool = <S extends z.ZodRawShape>(
     name: string,
@@ -262,5 +323,155 @@ export function registerTools(server: McpServer, backend: Backend): void {
       page: z.unknown().optional().describe("Número de página (entero, desde 1; por defecto 1)."),
       parentId: z.string().optional(),
     },
+  );
+
+  // ---------- nube y plantillas globales ----------
+  server.registerTool(
+    "list_global_templates",
+    {
+      description:
+        "Lista las plantillas globales (.vctt) de Vector Cloud disponibles (también offline desde la caché local). Devuelve id, dimensiones en mm, modo de color y estado.",
+      inputSchema: {},
+    },
+    (async () => {
+      try {
+        const templates = await cloud.listItems("template");
+        return text(JSON.stringify({ templates }));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
+  );
+
+  server.registerTool(
+    "list_cloud_projects",
+    {
+      description:
+        "Lista los proyectos (.vct) de Mi Nube (Vector Cloud) con su id relativo, carpeta, medidas en mm, modo de color y estado de sincronización.",
+      inputSchema: {},
+    },
+    (async () => {
+      try {
+        const projects = await cloud.listItems("project");
+        return text(JSON.stringify({ projects }));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
+  );
+
+  server.registerTool(
+    "open_cloud_project",
+    {
+      description:
+        "Descarga (si hace falta y hay conexión) y abre un proyecto de Mi Nube por su `id` (ej. `funko/tete.vct` o `tete`). Devuelve `id`, `path` (para pasar a las demás herramientas) y el resumen del documento.",
+      inputSchema: {
+        id: z.string().describe("Id relativo del proyecto en Mi Nube (ej. `tete.vct` o `funko/tete`)."),
+        recover: z.boolean().optional().describe("true: recuperar autosave; false: descartarlo."),
+      },
+    },
+    (async (args: { id: string; recover?: boolean }) => {
+      try {
+        const projId = normalizeProjectId(args.id);
+        const prep = await cloud.prepareOpen("project", projId);
+        const operation = parseOperation({
+          op: "open",
+          path: prep.path,
+          ...(args.recover === undefined ? {} : { recover: args.recover }),
+        });
+        const result = (await backend.send(operation)) as Record<string, unknown>;
+        return text(JSON.stringify({ id: prep.id, path: prep.path, ...result }));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
+  );
+
+  server.registerTool(
+    "new_from_global_template",
+    {
+      description:
+        "Crea un documento .vct nuevo a partir de una plantilla global (.vctt) por su `templateId` (ej. `funko-estandar` o `funko-estandar.vctt`, funciona también offline). Guardalo en Mi Nube pasando `cloudId` (ej. `funko/tete-07.vct`) o en una ruta local pasando `path` (absoluta).",
+      inputSchema: {
+        templateId: z.string().describe("Id de la plantilla global (con o sin `.vctt`)."),
+        cloudId: z
+          .string()
+          .optional()
+          .describe("Id relativo de destino en Mi Nube (ej. `funko/tete-07.vct`). Exclusivo con `path`."),
+        path: z.string().optional().describe("Ruta absoluta local `.vct` de destino. Exclusivo con `cloudId`."),
+        name: z.string().optional().describe("Nombre interno del documento nuevo."),
+      },
+    },
+    (async (args: { templateId: string; cloudId?: string; path?: string; name?: string }) => {
+      try {
+        const hasCloud = typeof args.cloudId === "string" && args.cloudId.trim() !== "";
+        const hasPath = typeof args.path === "string" && args.path.trim() !== "";
+        if (hasCloud === hasPath) {
+          return errorResult(
+            new VectorError("INVALID_OPERATION", "indicá exactamente uno de `cloudId` (para Mi Nube) o `path` (ruta local absoluta)"),
+          );
+        }
+        const tplId = normalizeTemplateId(args.templateId);
+        const tpl = await cloud.prepareOpen("template", tplId);
+        let destPath: string;
+        let resolvedCloudId: string | undefined;
+        if (hasCloud) {
+          const target = await cloud.prepareTarget("project", normalizeProjectId(args.cloudId!));
+          destPath = target.path;
+          resolvedCloudId = target.id;
+        } else {
+          destPath = args.path!;
+        }
+        const operation = parseOperation({
+          op: "newFromTemplate",
+          path: destPath,
+          templatePath: tpl.path,
+          ...(args.name !== undefined ? { name: args.name } : {}),
+        });
+        const result = (await backend.send(operation)) as Record<string, unknown>;
+        if (resolvedCloudId !== undefined) await cloud.notifySaved?.(destPath);
+        return text(
+          JSON.stringify({
+            templateId: tpl.id,
+            path: destPath,
+            ...(resolvedCloudId !== undefined ? { cloudId: resolvedCloudId } : {}),
+            ...result,
+          }),
+        );
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
+  );
+
+  server.registerTool(
+    "save_global_template",
+    {
+      description:
+        "Guarda el documento abierto (`path`) como plantilla global `.vctt` en la nube (`templateId`, ej. `caja-2pack` o `caja-2pack.vctt`) sin cambiar el proyecto abierto.",
+      inputSchema: {
+        path,
+        templateId: z.string().describe("Id de la plantilla global de destino (con o sin `.vctt`)."),
+        overwrite: z.boolean().optional().describe("true: reemplazar si la plantilla ya existe."),
+      },
+    },
+    (async (args: { path: string; templateId: string; overwrite?: boolean }) => {
+      try {
+        const tplId = normalizeTemplateId(args.templateId);
+        const target = await cloud.prepareTarget("template", tplId);
+        const operation = parseOperation({
+          op: "save",
+          path: args.path,
+          saveAs: target.path,
+          copy: true,
+          ...(args.overwrite ? { overwrite: true } : {}),
+        });
+        const result = (await backend.send(operation)) as Record<string, unknown>;
+        await cloud.notifySaved?.(target.path);
+        return text(JSON.stringify({ templateId: target.id, ...result }));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
   );
 }

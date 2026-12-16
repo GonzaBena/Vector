@@ -67,3 +67,17 @@ tailscale serve --bg 7431
    - Vector detecta automáticamente tu PC Linux en **"Equipos encontrados"**.
    - Si estás conectado con **Tailscale Serve**, tocás **Conectar** (1 clic, sin código ni token).
    - Si estás por **Red local (Wi-Fi)** sin Tailscale, en tu PC Linux tocás **Vincular otro equipo** para ver el **código de 6 dígitos** (`482-915`) y lo ingresás en la MacBook.
+
+---
+
+## 5. Usar el MCP de Claude en otra PC
+
+- **Con Vector instalado (MacBook, funciona offline):**
+  ```bash
+  claude mcp add --scope user vector -- pnpm --dir /Users/TU_USUARIO/Projects/Vector vector-mcp
+  ```
+- **Sin instalar Vector (MCP remoto Streamable HTTP directo a tu PC Linux):**
+  ```bash
+  claude mcp add --transport http vector https://pc-linux.tailnet.ts.net/api/cloud/mcp
+  ```
+  Con `tailscale serve` se autentica automáticamente con tu cuenta de Tailscale (o podés pasar `--header "Authorization: Bearer $(cat ~/.config/vector/cloud.token)"`). Todas las operaciones remotas quedan estrictamente aisladas dentro de `--cloud-dir`.

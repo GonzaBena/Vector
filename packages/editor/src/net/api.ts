@@ -123,6 +123,8 @@ export type ServerInfo = {
   pid: number;
   hubFile: string | null;
   cloudEnabled?: boolean;
+  cloudMcpEnabled?: boolean;
+  projectDir?: string;
   openDocuments: { path: string; dirty: boolean; openedBy?: "mcp" | "editor" }[];
   mcpClients: number;
   editorClients: number;

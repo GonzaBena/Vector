@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -148,6 +149,24 @@ async function resolveCloudToken(args: ServeArgs): Promise<string | undefined> {
   return generated;
 }
 
+async function loadCloudMcpHandler(
+  workspace: Workspace,
+  storage: CloudStorage,
+): Promise<((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined> {
+  try {
+    const modUrl = new URL("../../mcp/src/http.ts", import.meta.url).href;
+    const mod = (await import(modUrl)) as {
+      createCloudMcpHandler?: (opts: {
+        workspace: Workspace;
+        storage: CloudStorage;
+      }) => (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+    };
+    return mod.createCloudMcpHandler?.({ workspace, storage });
+  } catch {
+    return undefined;
+  }
+}
+
 export async function main(argv: string[]): Promise<void> {
   let args: ServeArgs;
   try {
@@ -160,14 +179,6 @@ export async function main(argv: string[]): Promise<void> {
   const cloudToken = await resolveCloudToken(args);
   const tailscaleUser =
     args.cloudDir !== undefined ? (args.cloudTailscaleUser ?? (await detectTailscaleUser().catch(() => undefined))) : undefined;
-  const cloud =
-    args.cloudDir !== undefined
-      ? {
-          storage: new CloudStorage(args.cloudDir),
-          ...(cloudToken !== undefined ? { token: cloudToken } : {}),
-          ...(tailscaleUser !== undefined ? { tailscaleUser } : {}),
-        }
-      : undefined;
 
   let systemFonts: SystemFonts;
   try {
@@ -179,6 +190,24 @@ export async function main(argv: string[]): Promise<void> {
   }
   const workspace = new Workspace({ systemFonts });
   const cloudSync = new CloudSyncManager({ systemFonts });
+  let cloud:
+    | {
+        storage: CloudStorage;
+        token?: string;
+        tailscaleUser?: string;
+        mcpHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+      }
+    | undefined;
+  if (args.cloudDir !== undefined) {
+    const storage = new CloudStorage(args.cloudDir);
+    const mcpHandler = await loadCloudMcpHandler(workspace, storage);
+    cloud = {
+      storage,
+      ...(cloudToken !== undefined ? { token: cloudToken } : {}),
+      ...(tailscaleUser !== undefined ? { tailscaleUser } : {}),
+      ...(mcpHandler !== undefined ? { mcpHandler } : {}),
+    };
+  }
   const editorDir = args.editorDir ?? defaultEditorDir();
   const hubFile = hubDiscoveryPath();
   let server: Awaited<ReturnType<typeof startServer>>;
