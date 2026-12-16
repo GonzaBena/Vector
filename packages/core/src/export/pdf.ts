@@ -258,6 +258,17 @@ async function drawNode(node: SceneNode, ctx: Ctx, own: number): Promise<void> {
   const style: Style = node.type === "reference" ? { fill: null, stroke: REFERENCE_STROKE } : node.style;
   ctx.ops.push(pushGraphicsState());
   pushMatrix(fromTransform(node.transform), ctx);
+  if (node.type === "text" && node.mode === "box") {
+    ctx.ops.push(
+      moveTo(0, 0),
+      lineTo(node.width, 0),
+      lineTo(node.width, node.height),
+      lineTo(0, node.height),
+      closePath(),
+      clip(),
+      endPath(),
+    );
+  }
   paintOutline(outline, style, own, ctx);
   ctx.ops.push(popGraphicsState());
 }

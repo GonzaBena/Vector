@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { createDocument, createEllipse, createGroup, createReference, createRect } from "../src/model/factory";
+import { createDocument, createEllipse, createGroup, createReference, createRect, createText } from "../src/model/factory";
 import type { SceneNode, VectorDocument } from "../src/model/types";
 import { hitTest, isEditable, isSelectable, nodesInBox } from "../src/edit/hit";
 
@@ -68,6 +68,17 @@ describe("hitTest", () => {
     const measure = () => ({ x: 0, y: 0, width: 30, height: 4 });
     expect(hitTest(doc, { x: 20, y: 2 }, 0, measure)).toBe(t.id);
     expect(hitTest(doc, { x: 20, y: 6 }, 0, measure)).toBeNull();
+  });
+  it("box text hits only inside its clipped container frame", () => {
+    const t = createText({ mode: "box", width: 20, height: 10, overflow: "visible" });
+    const doc = docWith(t);
+    const measure = () => ({ x: 0, y: 0, width: 5, height: 25 });
+    // Empty area inside the declared 20x10 frame hits
+    expect(hitTest(doc, { x: 15, y: 8 }, 0, measure)).toBe(t.id);
+    // Clipped overflowing area below the frame does NOT hit
+    expect(hitTest(doc, { x: 2, y: 20 }, 0, measure)).toBeNull();
+    // Outside both
+    expect(hitTest(doc, { x: 25, y: 5 }, 0, measure)).toBeNull();
   });
 });
 

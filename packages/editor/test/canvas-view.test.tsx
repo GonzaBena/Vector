@@ -589,7 +589,7 @@ describe("zoom mode toggle and selective overflow overlay", () => {
     expect(pct(after)).toBeLessThan(pct(before));
   });
 
-  it("draws the red overflow overlay only when the overflowing text box is selected", async () => {
+  it("draws the red overflow + marker for clipped overflowing box texts only when selected", async () => {
     const fontBytes = new Uint8Array(readFileSync(resolve(import.meta.dirname, "../../core/test/fixtures/fonts/NotoSans-Regular.ttf")));
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : String(input);
@@ -604,13 +604,13 @@ describe("zoom mode toggle and selective overflow overlay", () => {
         f1: { id: "f1", kind: "font", mime: "font/ttf", path: "assets/f1.ttf", name: "NotoSans.ttf", family: "Noto Sans", weight: 400, style: "normal" },
       };
       const text = createText({
-        name: "caja-texto",
+        name: "caja-recortada",
         mode: "box",
         width: 8,
         height: 4,
         overflow: "visible",
-        content: "Este texto es mucho más largo que la caja y desborda",
-        font: { family: "Noto Sans", weight: 400, style: "normal", size: 12 },
+        content: "10",
+        font: { family: "Noto Sans", weight: 400, style: "normal", size: 72 },
       });
       hub.document.layers[0]!.children = [text];
       render(<App store={store} api={idleApi} />);
@@ -619,16 +619,15 @@ describe("zoom mode toggle and selective overflow overlay", () => {
         await new Promise((r) => setTimeout(r, 40));
       });
       await frame();
-      // Unselected: red overflow marker must NOT be drawn.
-      ctx.calls.length = 0;
-      key({ key: "Escape", code: "Escape" });
-      await frame();
+      // Initial render (unselected): box text is clipped by the renderer and red overflow marker is NOT drawn.
+      expect(ctx.calls.some((c) => c.name === "clip")).toBe(true);
       expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === OVERFLOW_COLOR)).toBe(false);
 
-      // Selected: red overflow marker IS drawn.
+      // Selected: box text is still clipped and red overflow + marker IS drawn.
       ctx.calls.length = 0;
       key({ key: "a", code: "KeyA", ctrlKey: true });
       await frame();
+      expect(ctx.calls.some((c) => c.name === "clip")).toBe(true);
       expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === OVERFLOW_COLOR)).toBe(true);
     } finally {
       fetchMock.mockRestore();

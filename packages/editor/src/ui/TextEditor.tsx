@@ -90,10 +90,10 @@ function Field({ session, editing, left, top, height }: { session: TextEditSessi
       }}
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;
-        // Ends the editing; no shortcut sees this key.
+        // Cancels an active handle drag first, or ends the editing; no shortcut sees this key.
         e.preventDefault();
         e.nativeEvent.stopPropagation();
-        void editing.finish();
+        editing.handleEscape();
       }}
     />
   );

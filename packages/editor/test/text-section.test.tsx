@@ -158,7 +158,7 @@ describe("text section", () => {
       { type: "updateNode", id: t.id, patch: { mode: "box", width: 30, height: 8 } },
     ]);
     expect(screen.getByRole("button", { name: "Reducir" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "Visible" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recortar" }));
     await settle();
     expect(store.execs[1]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { overflow: "visible" } }]);
     fireEvent.click(screen.getByRole("button", { name: "Punto" }));

@@ -226,6 +226,15 @@ function drawNode(node: SceneNode, ctx: Ctx, own: number): void {
   if (!style.fill && !drawnStroke(style)) return;
   save(ctx);
   applyMatrix(fromTransform(node.transform), g);
+  if (node.type === "text" && node.mode === "box") {
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.lineTo(node.width, 0);
+    g.lineTo(node.width, node.height);
+    g.lineTo(0, node.height);
+    g.closePath();
+    g.clip();
+  }
   paintOutline(outline, style, own, g);
   restore(ctx);
 }

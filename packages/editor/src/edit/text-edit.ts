@@ -21,6 +21,22 @@ import { execEdit } from "./run-edit";
 /** What a session edits: an existing text, or a new one that the commit adds under layer `parentId`. */
 export type TextTarget = { id: string } | { create: TextNode; parentId: string };
 
+/** Live geometry changes (resize / rotate) applied while a text edit session is open. */
+export type TextGeometryPatch = {
+  width?: number;
+  height?: number;
+  transform?: Partial<TextNode["transform"]>;
+};
+
+function mergeGeometry(node: TextNode, patch: TextGeometryPatch): TextNode {
+  return {
+    ...node,
+    ...(patch.width !== undefined ? { width: patch.width } : {}),
+    ...(patch.height !== undefined ? { height: patch.height } : {}),
+    ...(patch.transform ? { transform: { ...node.transform, ...patch.transform } } : {}),
+  };
+}
+
 /** How a session ended. */
 export type EndOutcome = "committed" | "unchanged" | "deleted" | "cancelled" | "gone";
 
@@ -48,6 +64,7 @@ export class TextEditSession {
   /** When the user last typed or moved the caret (the blink restarts there), ms. */
   activity = Date.now();
   private base: TextNode;
+  private geoPreview: TextGeometryPatch | null = null;
   private readonly original: string;
   private readonly parentId: string;
   private madeLayer: Layer | null = null;
@@ -88,9 +105,10 @@ export class TextEditSession {
     });
   }
 
-  /** The text as it is being edited (the node's own style, the content typed so far). */
+  /** The text as it is being edited (the node's own style, any live geometry preview, and the content typed so far). */
   get node(): TextNode {
-    return { ...this.base, content: this.content };
+    const base = this.geoPreview ? mergeGeometry(this.base, this.geoPreview) : this.base;
+    return { ...base, content: this.content };
   }
 
   /** True while the session is open and its content differs from what it started with. */
@@ -129,10 +147,28 @@ export class TextEditSession {
     this.changed();
   }
 
+  /** Shows a live geometry drag (resize/rotate) combined with the text typed so far. */
+  setGeometryPreview(patch: TextGeometryPatch | null): void {
+    if (this.ended) return;
+    this.geoPreview = patch;
+    this.showPreview();
+    this.changed();
+  }
+
+  /** Commits a geometry drag into a new (not yet created) text so it is created with that geometry. */
+  applyGeometry(patch: TextGeometryPatch): void {
+    if (this.ended || !this.isNew) return;
+    this.base = mergeGeometry(this.base, patch);
+    this.geoPreview = null;
+    this.showPreview();
+    this.changed();
+  }
+
   /** Ends the session sending its edit. */
   async commit(): Promise<void> {
     if (this.ended) return;
     this.ended = true;
+    this.geoPreview = null;
     this.unwatch();
     this.finish(await this.send());
   }
@@ -141,6 +177,7 @@ export class TextEditSession {
   cancel(): void {
     if (this.ended) return;
     this.ended = true;
+    this.geoPreview = null;
     this.unwatch();
     this.store.setPreview(null);
     this.finish("cancelled");
@@ -194,7 +231,9 @@ export class TextEditSession {
    */
   private restorePreview(): void {
     if (this.ended || this.restoring) return;
-    if (this.store.getSnapshot().preview !== null || this.content === (this.isNew ? "" : this.original)) return;
+    const hasContentPreview = this.content !== (this.isNew ? "" : this.original);
+    const hasGeoPreview = this.geoPreview !== null && (!this.isNew || this.content !== "");
+    if (this.store.getSnapshot().preview !== null || (!hasContentPreview && !hasGeoPreview)) return;
     this.restoring = true;
     try {
       this.showPreview();
@@ -225,9 +264,14 @@ export class TextEditSession {
     if (this.isNew) {
       this.store.setPreview(this.content === "" ? null : this.commands(doc));
     } else {
-      this.store.setPreview(
-        this.content === this.original ? null : [{ type: "updateNode", id: this.id, patch: { content: this.content } }],
-      );
+      const patch: Record<string, unknown> = {};
+      if (this.content !== this.original) patch.content = this.content;
+      if (this.geoPreview) {
+        if (this.geoPreview.width !== undefined) patch.width = this.geoPreview.width;
+        if (this.geoPreview.height !== undefined) patch.height = this.geoPreview.height;
+        if (this.geoPreview.transform !== undefined) patch.transform = this.geoPreview.transform;
+      }
+      this.store.setPreview(Object.keys(patch).length === 0 ? null : [{ type: "updateNode", id: this.id, patch }]);
     }
   }
 
@@ -279,6 +323,8 @@ export type TextGeometry = {
   selection: Box[];
   /** A click inside it moves the caret; outside it ends the editing. */
   box: Box;
+  /** The resizable frame in local coordinates (null when an empty point text has zero size). */
+  frame: Box | null;
   /** The font is not available: the box is the node's frame and the caret an estimate. */
   missingFont: boolean;
 };
@@ -287,15 +333,16 @@ const MM_PER_PT = 25.4 / 72;
 /** Reach around the text that still counts as inside it, mm. */
 const INSIDE_PAD_MM = 1;
 
-type Computed = { caret: TextGeometry["caret"]; selection: Box[]; box: Box; missingFont: boolean };
+type Computed = { caret: TextGeometry["caret"]; selection: Box[]; box: Box; frame: Box | null; missingFont: boolean };
 
 function compute(node: TextNode, content: string, a: number, b: number, fonts: FontLibrary | null): Computed {
-  const frame: Box = { x: 0, y: 0, width: node.width, height: node.height };
+  const declared: Box = { x: 0, y: 0, width: node.width, height: node.height };
   try {
     if (fonts === null) throw new Error("no fonts");
     const caret = caretRect(node, content, fonts, b);
     const selection = a === b ? [] : selectionRects(node, content, fonts, a, b);
-    let box = frame;
+    let box = declared;
+    let frame: Box | null = declared;
     if (node.mode !== "box") {
       const { bounds } = layoutText(node, content, fonts);
       const x = Math.min(bounds.x, caret.x);
@@ -306,8 +353,9 @@ function compute(node: TextNode, content: string, a: number, b: number, fonts: F
         width: Math.max(bounds.x + bounds.width, caret.x, x + 2) - x + 2 * INSIDE_PAD_MM,
         height: Math.max(bounds.y + bounds.height, caret.top + caret.height) - y + 2 * INSIDE_PAD_MM,
       };
+      frame = bounds.width > 0 && bounds.height > 0 ? bounds : null;
     }
-    return { caret, selection, box, missingFont: false };
+    return { caret, selection, box, frame, missingFont: false };
   } catch {
     // Without the font the frame is the box and the caret an estimate at the end of the last line.
     const sizeMm = node.font.size * MM_PER_PT;
@@ -316,7 +364,8 @@ function compute(node: TextNode, content: string, a: number, b: number, fonts: F
     return {
       caret: { x: Math.min(node.width, last.length * sizeMm * 0.5), top: (lines.length - 1) * node.lineHeight * sizeMm, height: sizeMm },
       selection: [],
-      box: frame,
+      box: declared,
+      frame: declared.width > 0 && declared.height > 0 ? declared : null,
       missingFont: true,
     };
   }
@@ -395,6 +444,18 @@ export class TextEditing {
   }
 
   private readonly focusListeners = new Set<() => void>();
+  private escapeHandler: (() => boolean) | null = null;
+
+  /** Registers a handler tried on Escape before finishing the session (returns true if it consumed Esc). */
+  setEscapeHandler(fn: (() => boolean) | null): void {
+    this.escapeHandler = fn;
+  }
+
+  /** Handles Escape from the hidden text field: cancels an active handle drag first, else finishes editing. */
+  handleEscape(): void {
+    if (this.escapeHandler?.()) return;
+    void this.finish();
+  }
 
   /** Asks the field to take the focus back (a click on the canvas may have moved it). */
   requestFocus(): void {

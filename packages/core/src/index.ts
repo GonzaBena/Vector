@@ -31,5 +31,6 @@ export * from "./edit/transform";
 export * from "./edit/structure";
 export * from "./edit/path";
 export * from "./edit/corners";
+export * from "./edit/page";
 export * from "./edit/snap";
 export * from "./text/caret";

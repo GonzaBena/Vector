@@ -1,25 +1,46 @@
 import {
+  applyCommand,
   applyToPoint,
+  createLayer,
   createText,
   findNode,
   hitTest,
   indexAtPoint,
   invert,
   isEditable,
+  layoutText,
   newId,
+  resizeCommands,
+  rotateCommands,
+  selectionBox,
   type Box,
+  type Command,
+  type Guide,
+  type Handle,
+  type Matrix,
   type Point,
   type SceneNode,
   type TextNode,
   type VectorDocument,
 } from "@vector/core";
-import { BLINK_MS, TextEditSession, type TextEditing, type TextGeometry } from "../edit/text-edit";
+import { execEdit } from "../edit/run-edit";
+import { landedGuides } from "../edit/snapper";
+import { BLINK_MS, TextEditSession, type TextEditing, type TextGeometry, type TextGeometryPatch } from "../edit/text-edit";
+import { handleCursor, ROTATE_CURSOR } from "../view/cursors";
+import { degrees } from "../view/format";
+import { frameGeometry, handleAt, sizeLabel } from "../view/handles";
 import { pickTarget } from "./shape";
 import { HIT_PX } from "./select";
 import type { Overlay, Tool, ToolContext, ToolId, ToolPointer } from "./types";
 
-/** A drag shorter than this (mm, both axes) is a click: it makes a point text. */
-const CLICK_MM = 0.5;
+/** A drag shorter than this (screen px, both axes) is a click: it makes a point text. */
+const NEW_BOX_PX = 6;
+/** A handle drag shorter than this (screen px, both axes) is a click (does nothing). */
+const HANDLE_CLICK_PX = 3;
+/** Outward padding (screen px) for the edit-mode handle frame so handles never overlap letters or caret. */
+export const EDIT_FRAME_PAD_PX = 6;
+/** Shift snaps rotations to this step, degrees. */
+const ROTATE_STEP = 15;
 
 /** The font of a new text when none was used yet in this editor session. */
 const DEFAULT_FONT: TextNode["font"] = { family: "Noto Sans", weight: 400, style: "normal", size: 12 };
@@ -153,24 +174,169 @@ function textUnder(doc: VectorDocument, p: Point, ctx: ToolContext): string | nu
   }
 }
 
+/** (-180, 180] */
+const normalize = (deg: number) => {
+  const r = ((deg % 360) + 360) % 360;
+  return r > 180 ? r - 360 : r;
+};
+
+/** The page-aligned bounds of a frame. */
+function frameBounds(sel: { box: Box; matrix: Matrix }): Box {
+  const { box, matrix } = sel;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) {
+    const p = applyToPoint(matrix, { x: box.x + u * box.width, y: box.y + v * box.height });
+    xs.push(p.x);
+    ys.push(p.y);
+  }
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
+/** Measures `editedId` using its raw (uninterpolated) live content, falling back to `ctx.measureText` for others. */
+function rawMeasureFor(editedId: string, content: string, ctx: ToolContext): (n: TextNode) => Box {
+  return (n) => {
+    if (n.id !== editedId) return ctx.measureText(n);
+    if (n.mode === "box") return { x: 0, y: 0, width: n.width, height: n.height };
+    const fonts = ctx.text?.fonts;
+    if (fonts) {
+      try {
+        return layoutText(n, content, fonts).bounds;
+      } catch {
+        // fall through to ctx.measureText
+      }
+    }
+    return ctx.measureText({ ...n, content });
+  };
+}
+
+/** Minimal document containing a not-yet-created text node so core resize/rotate commands apply identically. */
+function virtualDocForNew(doc: VectorDocument, node: TextNode): VectorDocument {
+  const layer = createLayer("temp");
+  layer.children = [node];
+  return { ...doc, layers: [layer] };
+}
+
+/** Extracts the geometry fields (width, height, transform) from a single resize/rotate command list. */
+function extractGeometryPatch(commands: Command[]): TextGeometryPatch | null {
+  const cmd = commands[0];
+  if (!cmd || cmd.type !== "updateNode") return null;
+  const raw = cmd.patch as Record<string, unknown>;
+  const patch: TextGeometryPatch = {};
+  if (typeof raw.width === "number") patch.width = raw.width;
+  if (typeof raw.height === "number") patch.height = raw.height;
+  if (raw.transform && typeof raw.transform === "object") {
+    patch.transform = raw.transform as Partial<TextNode["transform"]>;
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+type HandlePress =
+  | {
+      kind: "resize";
+      id: string;
+      isNew: boolean;
+      handle: Handle;
+      anchor: Point;
+      from: Point;
+      startScreen: Point;
+      snapper: ReturnType<ToolContext["snapper"]>;
+      baseNode: TextNode;
+    }
+  | {
+      kind: "rotate";
+      id: string;
+      isNew: boolean;
+      center: Point;
+      rotation: number;
+      from: Point;
+      startScreen: Point;
+      baseNode: TextNode;
+    };
+
 type Press =
   | { kind: "caret"; anchor: number }
-  | { kind: "new"; from: Point; raw: Point; snapper: ReturnType<ToolContext["snapper"]> };
+  | { kind: "new"; from: Point; rawScreen: Point; snapper: ReturnType<ToolContext["snapper"]> }
+  | HandlePress;
+
+/** Computes the commands, geometry patch, measure label and guides for a handle drag while editing. */
+function computeHandleDrag(
+  doc: VectorDocument,
+  p: HandlePress,
+  e: ToolPointer,
+  ctx: ToolContext,
+): { commands: Command[]; patch: TextGeometryPatch | null; label: string | null; guides: Guide[] } {
+  const targetDoc = p.isNew ? virtualDocForNew(doc, p.baseNode) : doc;
+  const measure = rawMeasureFor(p.id, p.baseNode.content, ctx);
+  if (p.kind === "resize") {
+    const opts = { keepRatio: e.shift, fromCenter: e.alt, measureText: measure, scaleBoxText: e.ctrl };
+    let to = e.page;
+    let guides: Guide[] = [];
+    const h = { x: p.anchor.x + e.page.x - p.from.x, y: p.anchor.y + e.page.y - p.from.y };
+    const s = p.snapper.point(h, e);
+    to = { x: e.page.x + s.p.x - h.x, y: e.page.y + s.p.y - h.y };
+    guides = s.guides;
+    const commands = resizeCommands(targetDoc, [p.id], p.handle, p.from, to, opts);
+    const after = applyCommand(targetDoc, { type: "batch", commands }).doc;
+    const sel = selectionBox(after, [p.id], measure);
+    if (guides.length > 0) guides = sel ? landedGuides(guides, frameBounds(sel)) : [];
+    return {
+      commands,
+      patch: extractGeometryPatch(commands),
+      label: sel ? sizeLabel(sel) : null,
+      guides,
+    };
+  }
+  const angle = (pt: Point) => (Math.atan2(pt.y - p.center.y, pt.x - p.center.x) * 180) / Math.PI;
+  let deg = normalize(angle(e.page) - angle(p.from));
+  if (e.shift) deg = Math.round((p.rotation + deg) / ROTATE_STEP) * ROTATE_STEP - p.rotation;
+  const commands = deg === 0 ? [] : rotateCommands(targetDoc, [p.id], p.center, deg);
+  return {
+    commands,
+    patch: extractGeometryPatch(commands),
+    label: degrees(normalize(p.rotation + deg)),
+    guides: [],
+  };
+}
 
 /**
  * Texto (T). A click on empty space makes a point text with its top-left corner there; a drag
- * makes a box text of that size; a click on a text edits it. While editing, clicks and drags
- * inside the text move the caret and select; the typing goes to the `TextEditor` field. Esc, a
- * click outside the text or switching tools ends the editing (one edit, "Texto") and leaves the
- * text selected.
+ * makes a box text of that size; a click on a text edits it. While editing, the text's own frame
+ * and handles stay interactive (resize/rotate without leaving edit mode), and clicks/drags inside
+ * the text move the caret and select; typing goes to the `TextEditor` field. Esc cancels an active
+ * handle drag or ends the editing (one edit, "Texto") and leaves the text selected.
  */
 export function textTool(editing: TextEditing): Tool {
   let press: Press | null = null;
   let dragging = false;
+  let held: string | null = null;
 
   const reset = () => {
     press = null;
     dragging = false;
+    held = null;
+    editing.setEscapeHandler(null);
+  };
+
+  /** Cancels an active resize/rotate handle drag without ending the text editing session. */
+  const cancelHandleDrag = (ctx: ToolContext): boolean => {
+    if (press === null || (press.kind !== "resize" && press.kind !== "rotate")) return false;
+    const wasDragging = dragging;
+    reset();
+    if (wasDragging) editing.session?.setGeometryPreview(null);
+    ctx.setOverlay(null);
+    return true;
+  };
+
+  const reportLost = (ctx: ToolContext, doc: VectorDocument | null, id: string) => {
+    const gone = doc === null || findNode(doc, id) === null;
+    ctx.store.report({
+      kind: "error",
+      code: "NODE_GONE",
+      message: gone ? "El objeto ya no existe" : "El objeto se bloqueó",
+    });
   };
 
   const boxOf = (a: Point, b: Point): Box => ({
@@ -182,10 +348,23 @@ export function textTool(editing: TextEditing): Tool {
 
   return {
     id: "text",
-    cursor: "text",
-    // While editing the text has no frame of its own to grab.
+    get cursor() {
+      return held ?? "text";
+    },
+    // While editing, `overlay()` paints the edited text's own synchronized frame instead of CanvasView's.
     get frameless() {
       return editing.session !== null;
+    },
+
+    cursorAt(h, ctx) {
+      if (held !== null) return held;
+      if (h.screen === null || editing.session === null) return "text";
+      const g = editing.geometry(ctx.store.displayDocument);
+      if (g === null || g.frame === null) return "text";
+      const handle = handleAt(frameGeometry({ box: g.frame, matrix: g.matrix, padPx: EDIT_FRAME_PAD_PX }, ctx.viewport), h.screen);
+      if (handle === "rotate") return ROTATE_CURSOR;
+      if (handle !== null) return handleCursor(handle, g.matrix);
+      return "text";
     },
 
     overlay(ctx) {
@@ -193,7 +372,15 @@ export function textTool(editing: TextEditing): Tool {
       const s = editing.session;
       if (g === null || s === null) return null;
       const on = Math.floor((Date.now() - s.activity) / BLINK_MS) % 2 === 0;
-      const o: Overlay = { text: { matrix: g.matrix, caret: s.selStart === s.selEnd && on ? g.caret : null, selection: g.selection } };
+      const o: Overlay = {
+        text: {
+          matrix: g.matrix,
+          caret: s.selStart === s.selEnd && on ? g.caret : null,
+          selection: g.selection,
+          ...(g.node.mode === "box" ? { clip: { x: 0, y: 0, width: g.node.width, height: g.node.height } } : {}),
+        },
+        ...(g.frame !== null ? { selection: { box: g.frame, matrix: g.matrix, padPx: EDIT_FRAME_PAD_PX } } : {}),
+      };
       return o;
     },
 
@@ -204,6 +391,37 @@ export function textTool(editing: TextEditing): Tool {
       const s = editing.session;
       if (s !== null) {
         const g = editing.geometry(ctx.store.displayDocument);
+        if (g !== null && g.frame !== null) {
+          const fg = frameGeometry({ box: g.frame, matrix: g.matrix, padPx: EDIT_FRAME_PAD_PX }, ctx.viewport);
+          const handle = handleAt(fg, e.screen);
+          if (handle !== null) {
+            const baseNode = s.node;
+            if (handle === "rotate") {
+              const center = applyToPoint(g.matrix, { x: g.frame.x + g.frame.width / 2, y: g.frame.y + g.frame.height / 2 });
+              const rotation = normalize((Math.atan2(g.matrix[1], g.matrix[0]) * 180) / Math.PI);
+              press = { kind: "rotate", id: s.id, isNew: s.isNew, center, rotation, from: e.page, startScreen: e.screen, baseNode };
+              held = ROTATE_CURSOR;
+            } else {
+              // Snap anchor sits on the real (unpadded) edge so guides align with the actual text frame.
+              const realFg = frameGeometry({ box: g.frame, matrix: g.matrix }, ctx.viewport);
+              const at = realFg.handles.find((h) => h.handle === handle)!.at;
+              press = {
+                kind: "resize",
+                id: s.id,
+                isNew: s.isNew,
+                handle,
+                anchor: ctx.viewport.toPage(at),
+                from: e.page,
+                startScreen: e.screen,
+                snapper: ctx.snapper([s.id]),
+                baseNode,
+              };
+              held = handleCursor(handle, g.matrix);
+            }
+            editing.setEscapeHandler(() => cancelHandleDrag(ctx));
+            return;
+          }
+        }
         const local = g && toLocal(g, e.page);
         if (g && local && inside(g.box, local)) {
           const anchor = indexAt(g, s.content, local, ctx);
@@ -229,7 +447,7 @@ export function textTool(editing: TextEditing): Tool {
         return;
       }
       const snapper = ctx.snapper([]);
-      press = { kind: "new", from: snapper.point(e.page, e).p, raw: e.page, snapper };
+      press = { kind: "new", from: snapper.point(e.page, e).p, rawScreen: e.screen, snapper };
     },
 
     onPointerMove(e, ctx) {
@@ -241,7 +459,24 @@ export function textTool(editing: TextEditing): Tool {
         if (s && g && local) s.setSelection(press.anchor, indexAt(g, s.content, local, ctx));
         return;
       }
-      if (!dragging && Math.abs(e.page.x - press.raw.x) < CLICK_MM && Math.abs(e.page.y - press.raw.y) < CLICK_MM) return;
+      if (press.kind === "resize" || press.kind === "rotate") {
+        const s = editing.session;
+        if (s === null || s.id !== press.id) {
+          cancelHandleDrag(ctx);
+          return;
+        }
+        if (!dragging) {
+          if (Math.abs(e.screen.x - press.startScreen.x) < HANDLE_CLICK_PX && Math.abs(e.screen.y - press.startScreen.y) < HANDLE_CLICK_PX) return;
+          dragging = true;
+        }
+        const doc = ctx.store.getSnapshot().document;
+        if (doc === null) return;
+        const { patch, label, guides } = computeHandleDrag(doc, press, e, ctx);
+        s.setGeometryPreview(patch);
+        ctx.setOverlay({ ...(label === null ? {} : { label }), ...(guides.length > 0 ? { guides } : {}) });
+        return;
+      }
+      if (!dragging && Math.abs(e.screen.x - press.rawScreen.x) < NEW_BOX_PX && Math.abs(e.screen.y - press.rawScreen.y) < NEW_BOX_PX) return;
       dragging = true;
       ctx.setOverlay({ marquee: boxOf(press.from, press.snapper.point(e.page, e).p) });
     },
@@ -250,7 +485,39 @@ export function textTool(editing: TextEditing): Tool {
       const p = press;
       const wasDragging = dragging;
       reset();
-      if (p === null || p.kind !== "new") return;
+      if (p === null) return;
+      if (p.kind === "resize" || p.kind === "rotate") {
+        ctx.setOverlay(null);
+        const s = editing.session;
+        if (!wasDragging || s === null || s.id !== p.id) return;
+        const doc = ctx.store.getSnapshot().document;
+        if (doc === null) {
+          s.setGeometryPreview(null);
+          return;
+        }
+        if (p.isNew) {
+          const { patch } = computeHandleDrag(doc, p, e, ctx);
+          if (patch !== null) s.applyGeometry(patch);
+          else s.setGeometryPreview(null);
+          return;
+        }
+        const label = p.kind === "resize" ? "Escalar" : "Rotar";
+        void execEdit(
+          ctx.store,
+          (now) => {
+            if (!isEditable(now, p.id)) {
+              reportLost(ctx, now, p.id);
+              return [];
+            }
+            return computeHandleDrag(now, p, e, ctx).commands;
+          },
+          label,
+        ).finally(() => {
+          if (editing.session === s) s.setGeometryPreview(null);
+        });
+        return;
+      }
+      if (p.kind !== "new") return;
       ctx.setOverlay(null);
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
@@ -273,17 +540,21 @@ export function textTool(editing: TextEditing): Tool {
     },
 
     onPointerCancel(ctx) {
+      if (cancelHandleDrag(ctx)) return;
       reset();
       ctx.setOverlay(null);
     },
 
-    onKey(e) {
-      if (e.key !== "Escape" || editing.session === null) return false;
+    onKey(e, ctx) {
+      if (e.key !== "Escape") return false;
+      if (cancelHandleDrag(ctx)) return true;
+      if (editing.session === null) return false;
       void editing.finish();
       return true;
     },
 
     onDeactivate(ctx) {
+      cancelHandleDrag(ctx);
       reset();
       ctx.setOverlay(null);
       void editing.finish(true);

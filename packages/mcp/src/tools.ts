@@ -148,6 +148,20 @@ export function registerTools(server: McpServer, backend: Backend): void {
     "Mueve un nodo a la posición `index` de su padre actual o de `parentId`. Devuelve el resumen.",
     { path, id, parentId: z.string().optional(), index: z.unknown().optional().describe("Posición destino (entero, obligatorio).") },
   );
+  tool(
+    "resize_page",
+    "resizePage",
+    `Cambia el tamaño de la página/hoja del documento. ${mmNote} Con \`anchor\` se elige el punto fijo del contenido (nw, n, ne, w, center, e, sw, s, se; por defecto nw). Devuelve el resumen.`,
+    {
+      path,
+      width: z.unknown().optional().describe("Nuevo ancho de página en mm (número > 0, obligatorio)."),
+      height: z.unknown().optional().describe("Nuevo alto de página en mm (número > 0, obligatorio)."),
+      anchor: z
+        .string()
+        .optional()
+        .describe("Punto de anclaje del contenido: nw, n, ne, w, center, e, sw, s o se (por defecto nw)."),
+    },
+  );
 
   // ---------- variables ----------
   server.registerTool(

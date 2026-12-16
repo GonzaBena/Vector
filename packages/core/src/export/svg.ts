@@ -114,6 +114,11 @@ function renderNode(node: SceneNode, ctx: Ctx): string {
     default: {
       const outline = outlineOf(node, ctx);
       if (!outline) return "";
+      if (node.type === "text" && node.mode === "box") {
+        const id = `clip-text-${esc(node.id)}`;
+        ctx.defs.push(`<clipPath id="${id}"><rect width="${num(node.width)}" height="${num(node.height)}"/></clipPath>`);
+        return `<g${xformAttrs(node)} clip-path="url(#${id})"><path d="${toSvgPathData(outline)}"${styleAttrs(node.style)}/></g>`;
+      }
       return `<path d="${toSvgPathData(outline)}"${styleAttrs(node.style)}${xformAttrs(node)}/>`;
     }
   }

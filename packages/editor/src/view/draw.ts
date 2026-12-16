@@ -1,4 +1,4 @@
-import { applyToPoint, renderToContext, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type Subpath, type VectorDocument } from "@vector/core";
+import { applyToPoint, IDENTITY, renderToContext, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type Subpath, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
 import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
 import type { Viewport } from "./viewport";
@@ -333,6 +333,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
   if (overlay.closeTarget) drawCloseTarget(ctx, overlay.closeTarget, viewport);
   if (overlay.corners) drawCorners(ctx, overlay.corners, viewport);
   if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label);
+  if (overlay.artboard) drawArtboard(ctx, overlay.artboard, viewport);
   if (overlay.hint) drawHint(ctx, overlay.hint, viewport);
 }
 
@@ -380,6 +381,13 @@ function drawOverflow(ctx: CanvasRenderingContext2D, items: NonNullable<Overlay[
 /** The selection of the text being edited (translucent accent) and its caret (1 px accent line). */
 function drawTextEditing(ctx: CanvasRenderingContext2D, t: NonNullable<Overlay["text"]>, viewport: Viewport): void {
   ctx.save();
+  if (t.clip) {
+    const clip = screenCorners(t.clip, t.matrix, viewport);
+    ctx.beginPath();
+    clip.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.clip();
+  }
   ctx.fillStyle = "rgba(76, 141, 255, 0.3)";
   for (const r of t.selection) {
     const c = screenCorners(r, t.matrix, viewport);
@@ -572,19 +580,78 @@ function drawSelection(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: s
   ctx.stroke();
 
   if (label !== undefined) {
-    const xs = g.corners.map((p) => p.x);
-    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-    const top = Math.max(...g.corners.map((p) => p.y)) + LABEL_GAP;
-    ctx.font = LABEL_FONT;
-    const w = ctx.measureText(label).width + 2 * LABEL_PAD;
-    ctx.fillStyle = ACCENT;
-    ctx.beginPath();
-    ctx.roundRect(cx - w / 2, top, w, LABEL_H, 3);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label, cx, top + LABEL_H / 2);
+    drawSizePill(ctx, g, label);
+  }
+  ctx.restore();
+}
+
+function drawSizePill(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: string): void {
+  const xs = g.corners.map((p) => p.x);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const top = Math.max(...g.corners.map((p) => p.y)) + LABEL_GAP;
+  ctx.font = LABEL_FONT;
+  const w = ctx.measureText(label).width + 2 * LABEL_PAD;
+  ctx.fillStyle = ACCENT;
+  ctx.beginPath();
+  ctx.roundRect(cx - w / 2, top, w, LABEL_H, 3);
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, cx, top + LABEL_H / 2);
+}
+
+/** Artboard/page frame: dashed accent border, 8 resize handles (no rotation), title tag and optional live measures. */
+function drawArtboard(ctx: CanvasRenderingContext2D, ab: NonNullable<Overlay["artboard"]>, viewport: Viewport): void {
+  const g = frameGeometry({ box: ab.box, matrix: IDENTITY }, viewport);
+  const [nw, ne, se, sw] = g.corners;
+  const x = Math.round(nw.x) + 0.5;
+  const y = Math.round(nw.y) + 0.5;
+  const w = Math.round(se.x) - Math.round(nw.x);
+  const h = Math.round(se.y) - Math.round(nw.y);
+
+  ctx.save();
+  if (ab.label !== undefined) {
+    ctx.fillStyle = "rgba(76, 141, 255, 0.06)";
+    ctx.fillRect(nw.x, nw.y, se.x - nw.x, se.y - nw.y);
+  }
+  ctx.strokeStyle = ACCENT;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.stroke();
+
+  // Corner ticks / handles (solid stroke, white fill, 8 resize points).
+  ctx.setLineDash([]);
+  ctx.lineWidth = 1.25;
+  ctx.fillStyle = "#ffffff";
+  const half = HANDLE_PX / 2;
+  for (const hnd of g.handles) {
+    const hx = Math.round(hnd.at.x) - Math.floor(half);
+    const hy = Math.round(hnd.at.y) - Math.floor(half);
+    ctx.fillRect(hx, hy, HANDLE_PX, HANDLE_PX);
+    ctx.strokeRect(hx + 0.5, hy + 0.5, HANDLE_PX - 1, HANDLE_PX - 1);
+  }
+
+  // Title tag above top-left corner (clamped so it stays inside the viewport top edge).
+  ctx.font = LABEL_FONT;
+  const tw = ctx.measureText(ab.title).width + 2 * LABEL_PAD;
+  const tagX = nw.x;
+  const tagY = Math.max(4, Math.min(nw.y - LABEL_H - 6, sw.y));
+  ctx.fillStyle = ACCENT;
+  ctx.beginPath();
+  ctx.roundRect(tagX, tagY, tw, LABEL_H, 3);
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(ab.title, tagX + LABEL_PAD, tagY + LABEL_H / 2);
+
+  // Unused ne kept for clarity; draw live size pill under bottom edge while dragging.
+  void ne;
+  if (ab.label !== undefined) {
+    drawSizePill(ctx, g, ab.label);
   }
   ctx.restore();
 }

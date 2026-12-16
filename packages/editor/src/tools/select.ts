@@ -203,7 +203,7 @@ export function selectTool(options: SelectOptions = {}): Tool {
       case "move":
         return { ...moveDrag(doc, g.ids, from, e, ctx, snapper), label: null };
       case "resize": {
-        const opts = { keepRatio: e.shift, fromCenter: e.alt, measureText: ctx.measureText };
+        const opts = { keepRatio: e.shift, fromCenter: e.alt, measureText: ctx.measureText, scaleBoxText: e.ctrl };
         // The dragged handle's own point snaps; the resize follows from the snapped point.
         let to = e.page;
         let guides: Guide[] = [];

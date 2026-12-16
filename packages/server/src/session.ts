@@ -19,6 +19,7 @@ import {
   validateCommand,
   History,
   newId,
+  resizePageAnchorCommands,
   resolveDocument,
   summarizeDocument,
   type Asset,
@@ -64,6 +65,7 @@ const SESSION_OPS = new Set<string>([
   "deleteNode",
   "groupNodes",
   "reorderNode",
+  "resizePage",
   "addVariable",
   "setVariable",
   "bindVariable",
@@ -195,6 +197,8 @@ export class DocumentSession {
         return this.groupNodes(op);
       case "reorderNode":
         return this.reorderNode(op);
+      case "resizePage":
+        return this.resizePage(op);
       case "addVariable":
         return this.edit(op.op, [{ type: "addVariable", variable: op.variable as never }]);
       case "setVariable":
@@ -413,6 +417,12 @@ export class DocumentSession {
     if (!found) throw new VectorError("NODE_NOT_FOUND", op.id);
     const parentId = op.parentId ?? found.parent.id;
     return this.edit(op.op, [{ type: "moveNode", id: op.id, parentId, index: op.index }]);
+  }
+
+  private async resizePage(op: Of<"resizePage">): Promise<EditResult> {
+    const cmds = resizePageAnchorCommands(this.doc, op.width, op.height, op.anchor ?? "nw");
+    if (cmds.length === 0) return { summary: this.summary() };
+    return this.edit(op.op, cmds);
   }
 
   private bindVariable(op: Of<"bindVariable">): Promise<EditResult> {

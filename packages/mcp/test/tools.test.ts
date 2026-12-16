@@ -12,7 +12,7 @@ afterEach(runCleanups);
 const TOOLS = [
   "create_document", "open_document", "save_document", "new_from_template", "close_document",
   "get_document_summary", "get_node",
-  "create_node", "update_node", "delete_node", "group_nodes", "reorder_node",
+  "create_node", "update_node", "delete_node", "group_nodes", "reorder_node", "resize_page",
   "list_variables", "add_variable", "set_variable", "bind_variable",
   "undo", "redo", "render_preview", "export", "import_image", "import_pdf",
 ];
@@ -30,11 +30,11 @@ async function setup() {
 const rect = { type: "rect", width: 20, height: 20, transform: { x: 10, y: 10 } };
 
 describe("tools (local backend)", () => {
-  it("lists the 22 tools with Spanish descriptions mentioning mm", async () => {
+  it("lists the 23 tools with Spanish descriptions mentioning mm", async () => {
     const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts() })));
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS].sort());
-    expect(tools).toHaveLength(22);
+    expect(tools).toHaveLength(23);
     const create = tools.find((t) => t.name === "create_node")!;
     expect(create.description).toMatch(/mm/);
     expect(create.description).toMatch(/absolut/);
@@ -514,6 +514,27 @@ describe("plan 3c MCP tools", () => {
     const id = json(r).ids[0] as string;
     const node = json(await call(client, "get_node", { path, id })).node;
     expect(node.width).toBeCloseTo(0.2, 4);
+  });
+
+  it("resize_page updates page dimensions with anchor support and undoes cleanly", async () => {
+    const { path, client } = await setup();
+    const created = json(await call(client, "create_node", { path, node: rect }));
+    const id = created.ids[0] as string;
+
+    const resized = await call(client, "resize_page", { path, width: 200, height: 120, anchor: "center" });
+    expect(resized.isError).toBe(false);
+    expect(json(resized).summary.page).toEqual({ width: 200, height: 120 });
+    // Original page was 100x80; center anchor shifts objects by (+50, +20).
+    expect(json(await call(client, "get_node", { path, id })).node.transform).toMatchObject({ x: 60, y: 30 });
+
+    const undone = await call(client, "undo", { path });
+    expect(undone.isError).toBe(false);
+    expect(json(undone).summary.page).toEqual({ width: 100, height: 80 });
+    expect(json(await call(client, "get_node", { path, id })).node.transform).toMatchObject({ x: 10, y: 10 });
+
+    const bad = await call(client, "resize_page", { path, width: -10, height: 50 });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toMatch(/INVALID_OPERATION/);
   });
 });
 

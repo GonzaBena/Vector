@@ -25,7 +25,7 @@ describe("main.ts over stdio", () => {
     try {
       await client.connect(transport);
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(22);
+      expect(tools).toHaveLength(23);
     } finally {
       await client.close();
     }

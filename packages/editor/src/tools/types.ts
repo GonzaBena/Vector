@@ -5,12 +5,13 @@ import type { Selection } from "../edit/selection";
 import type { Snapper } from "../edit/snapper";
 import type { ContextMenuEntry } from "../ui/ContextMenu";
 import type { PreferencesData } from "../view/preferences";
+import type { Frame } from "../view/handles";
 import type { Viewport } from "../view/viewport";
 
 /** The toolbar's tools. */
-export type ToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "hand" | "zoom";
+export type ToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "artboard" | "hand" | "zoom";
 /** The tools that act on the canvas in 3a. */
-export type CanvasToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "hand" | "zoom";
+export type CanvasToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "artboard" | "hand" | "zoom";
 
 /**
  * What a tool draws over the document: a selection box (page mm) and the measures label shown
@@ -30,10 +31,14 @@ export type Overlay = {
   corners?: Point[];
   /** A notice drawn over the canvas (not tied to the selection). */
   hint?: string;
-  /** The text being edited: its caret (null while blinking off, or with a selection) and selection, in its local coordinates. */
-  text?: { matrix: Matrix; caret: { x: number; top: number; height: number } | null; selection: Box[] };
+  /** The text being edited: its caret (null while blinking off, or with a selection), selection, and optional box clip, in its local coordinates. */
+  text?: { matrix: Matrix; caret: { x: number; top: number; height: number } | null; selection: Box[]; clip?: Box };
   /** Texts that do not fit their box (their local frame is marked). Drawn whatever the tool. */
   overflow?: { matrix: Matrix; box: Box }[];
+  /** Selection frame drawn by a frameless tool itself (e.g., the text currently being edited). */
+  selection?: Frame;
+  /** Artboard/page frame shown while the Artboard tool is active (8 resize handles, no rotation). */
+  artboard?: { box: Box; title: string; label?: string };
 };
 
 export type ToolPointer = {

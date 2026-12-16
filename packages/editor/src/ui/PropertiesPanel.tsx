@@ -2,11 +2,15 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   defaultStyle,
   findNode,
+  fitPageToContentCommands,
   isEditable,
+  PAGE_ANCHORS,
+  resizePageAnchorCommands,
   type Color,
   type ColorMode,
   type Command,
   type ImageNode,
+  type PageAnchor,
   type RectNode,
   type SceneNode,
   type Stroke,
@@ -20,10 +24,12 @@ import { execGuardedEdit } from "../edit/run-edit";
 import { pendingGuards } from "../actions/registry";
 import type { Selection } from "../edit/selection";
 import { mmShort } from "../view/format";
+import { useOptionalView, type ViewState } from "../view/view-state";
 import { BindButton, bindState, BoundChip } from "./BindButton";
 import { ColorField, common, type ColorUpdate } from "./ColorField";
 import { Field } from "./Field";
 import { ImageSection } from "./ImageSection";
+import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
 import { TextSection } from "./TextSection";
 import type { FontSupport, MeasureText } from "../tools/types";
 import { measureFrame } from "../tools/types";
@@ -93,14 +99,23 @@ type Edits = ReturnType<typeof edits>;
  */
 export function PropertiesPanel({ selection, measure, fonts }: Props) {
   const store = useDocStore();
+  const view = useOptionalView();
+  const viewSnap = useSyncExternalStore(
+    view ? view.subscribe : NOOP_SUBSCRIBE,
+    () => (view ? view.getSnapshot() : null),
+  );
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   if (doc === null) return <div className="props" />;
   const nodes = ids.flatMap((id) => findNode(doc, id)?.node ?? []);
-  if (nodes.length === 0) return <DocumentProps doc={doc} store={store} />;
+  if (viewSnap?.tool === "artboard" || nodes.length === 0) {
+    return <DocumentProps doc={doc} store={store} view={view} tool={viewSnap?.tool ?? "select"} viewAnchor={viewSnap?.pageAnchor} measure={measure?.current ?? measureFrame} />;
+  }
   // Keyed by the selection: local state (the radius link, a slider drag) starts over with it.
   return <SelectionProps key={ids.join(" ")} doc={doc} nodes={nodes} edit={edits(store, ids)} measure={measure?.current ?? measureFrame} fonts={fonts?.current} />;
 }
+
+const NOOP_SUBSCRIBE = () => () => {};
 
 type SelectionPropsProps = { doc: VectorDocument; nodes: SceneNode[]; edit: Edits; measure: MeasureText; fonts: FontSupport | undefined };
 
@@ -352,11 +367,80 @@ function OpacityControls({ doc, nodes, edit }: { doc: VectorDocument; nodes: Sce
   );
 }
 
-function DocumentProps({ doc, store }: { doc: VectorDocument; store: DocStore }) {
+const ANCHOR_LABELS: Record<PageAnchor, string> = {
+  nw: "Arriba izquierda",
+  n: "Arriba centro",
+  ne: "Arriba derecha",
+  w: "Centro izquierda",
+  center: "Centro",
+  e: "Centro derecha",
+  sw: "Abajo izquierda",
+  s: "Abajo centro",
+  se: "Abajo derecha",
+};
+
+function DocumentProps({
+  doc,
+  store,
+  view,
+  tool,
+  viewAnchor,
+  measure,
+}: {
+  doc: VectorDocument;
+  store: DocStore;
+  view: ViewState | null;
+  tool: string;
+  viewAnchor: PageAnchor | undefined;
+  measure: MeasureText;
+}) {
   const [asking, setAsking] = useState<ColorMode | null>(null);
+  const [localAnchor, setLocalAnchor] = useState<PageAnchor>("nw");
+  const anchor = viewAnchor ?? localAnchor;
+  const setAnchor = (next: PageAnchor) => {
+    if (view) view.setPageAnchor(next);
+    else setLocalAnchor(next);
+  };
   const convert = (mode: ColorMode) => {
     setAsking(null);
     void convertColorMode(store, mode);
+  };
+  const commitSide = (axis: "width" | "height", text: string): boolean => {
+    const n = size.parse(text);
+    if (n === null || n <= 0) return false;
+    void execGuardedEdit(
+      store,
+      (d) => {
+        const width = axis === "width" ? n : d.page.width;
+        const height = axis === "height" ? n : d.page.height;
+        return resizePageAnchorCommands(d, width, height, anchor);
+      },
+      "Tamaño de página",
+    );
+    return true;
+  };
+  const applyPreset = (id: string) => {
+    const preset = PAGE_PRESETS.find((p) => p.id === id);
+    if (!preset) return;
+    void execGuardedEdit(
+      store,
+      (d) => resizePageAnchorCommands(d, preset.width, preset.height, anchor),
+      "Tamaño de página",
+    );
+  };
+  const flipPage = () => {
+    void execGuardedEdit(
+      store,
+      (d) => resizePageAnchorCommands(d, d.page.height, d.page.width, "center"),
+      "Orientación de página",
+    );
+  };
+  const fitContent = () => {
+    void execGuardedEdit(
+      store,
+      (d) => fitPageToContentCommands(d, { measureText: measure }),
+      "Ajustar página al contenido",
+    );
   };
   const modeButton = (mode: ColorMode, label: string) => (
     <button
@@ -379,6 +463,83 @@ function DocumentProps({ doc, store }: { doc: VectorDocument; store: DocStore })
         <div className="prop-row">
           <span>Página</span>
           <span className="prop-value">{`${mmShort(doc.page.width)} × ${mmShort(doc.page.height)} mm`}</span>
+        </div>
+        <div className="page-dims">
+          <label className="page-dim">
+            <span>Ancho</span>
+            <Field
+              label="Ancho de página"
+              number={size}
+              value={size.format(doc.page.width)}
+              onCommit={(t) => commitSide("width", t)}
+            />
+          </label>
+          <label className="page-dim">
+            <span>Alto</span>
+            <Field
+              label="Alto de página"
+              number={size}
+              value={size.format(doc.page.height)}
+              onCommit={(t) => commitSide("height", t)}
+            />
+          </label>
+        </div>
+        <div className="page-preset-row">
+          <select
+            className="vin"
+            aria-label="Formato de página"
+            value={matchingPresetId(doc.page)}
+            onChange={(e) => applyPreset(e.target.value)}
+          >
+            <option value="custom" disabled>
+              Personalizado
+            </option>
+            {PAGE_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Invertir orientación"
+            title="Invertir orientación"
+            disabled={Math.abs(doc.page.width - doc.page.height) < 1e-9}
+            onClick={flipPage}
+          >
+            ⇄
+          </button>
+        </div>
+        <div className="prop-row">
+          <span>Anclaje</span>
+          <div className="anchor-grid" role="group" aria-label="Anclaje de página">
+            {PAGE_ANCHORS.map((a) => (
+              <button
+                key={a}
+                type="button"
+                className={anchor === a ? "anchor-cell active" : "anchor-cell"}
+                aria-label={ANCHOR_LABELS[a]}
+                title={ANCHOR_LABELS[a]}
+                aria-pressed={anchor === a}
+                onClick={() => setAnchor(a)}
+              />
+            ))}
+          </div>
+        </div>
+        <div className="page-actions">
+          <button type="button" className="btn" onClick={fitContent}>
+            Ajustar al contenido
+          </button>
+          {view !== null && (
+            <button
+              type="button"
+              className={tool === "artboard" ? "btn pri" : "btn"}
+              onClick={() => view.setTool(tool === "artboard" ? "select" : "artboard")}
+            >
+              {tool === "artboard" ? "Listo" : "Editar hoja"}
+            </button>
+          )}
         </div>
         <div className="prop-row">
           <span>Modo de color</span>

@@ -822,4 +822,45 @@ describe("plan 3c: silent embedFonts, PNG 64MP cap and importPdf by bytes", () =
     expect(ref.transform.y + ref.height / 2).toBeCloseTo(60, 1);
     expect(s.file.assets.get(ref.asset)?.byteLength).toBe(bytes.byteLength);
   });
+
+  it("resizePage resizes the document page, applies anchor shift, supports undo, and validates inputs", async () => {
+    const s = session();
+    const created = await s.apply({
+      op: "createNode",
+      path: P,
+      node: { type: "rect", width: 20, height: 10, transform: { x: 10, y: 15 } },
+    });
+    const id = created.ids![0]!;
+    const beforeW = s.document.page.width;
+    const beforeH = s.document.page.height;
+
+    const resized = await s.apply(
+      parseOperation({ op: "resizePage", path: P, width: beforeW + 40, height: beforeH + 20, anchor: "center" }) as never,
+    );
+    expect((resized as { summary: { page: { width: number; height: number } } }).summary.page).toEqual({
+      width: beforeW + 40,
+      height: beforeH + 20,
+    });
+    expect(nodeIn(s, id)!.transform).toMatchObject({ x: 30, y: 25 });
+
+    // No-op resize does not advance version.
+    const v = s.version;
+    await s.apply(
+      parseOperation({ op: "resizePage", path: P, width: beforeW + 40, height: beforeH + 20, anchor: "nw" }) as never,
+    );
+    expect(s.version).toBe(v);
+
+    // Undo restores both page and node position.
+    await s.apply({ op: "undo", path: P });
+    expect(s.document.page).toEqual({ width: beforeW, height: beforeH });
+    expect(nodeIn(s, id)!.transform).toMatchObject({ x: 10, y: 15 });
+
+    // Rejects invalid dimensions or anchor.
+    expect(() => parseOperation({ op: "resizePage", path: P, width: 0, height: 50 })).toThrow(
+      expect.objectContaining({ code: "INVALID_OPERATION" }),
+    );
+    expect(() => parseOperation({ op: "resizePage", path: P, width: 50, height: 50, anchor: "middle" })).toThrow(
+      expect.objectContaining({ code: "INVALID_OPERATION" }),
+    );
+  });
 });

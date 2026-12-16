@@ -234,7 +234,7 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
             return { mode: "box", width: b.width, height: b.height };
           }))}
         {boxes.length > 0 &&
-          toggle<TextNode["overflow"]>([["shrink", "Reducir"], ["visible", "Visible"]], overflow, "Desborde", (o) =>
+          toggle<TextNode["overflow"]>([["shrink", "Reducir"], ["visible", "Recortar"]], overflow, "Desborde", (o) =>
             patch("Desborde", (t) => (t.mode !== "box" || t.overflow === o ? null : { overflow: o })))}
         <ContentField content={content ?? null}
           variables={doc.variables.filter((v) => v.type === "text" || v.type === "number").map((v) => v.name)}

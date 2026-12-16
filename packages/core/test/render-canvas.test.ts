@@ -293,7 +293,16 @@ describe("renderToContext", () => {
     const rec = render([createText({ content: "Hi", style: { fill: rgb(0, 0, 0), stroke: null } })]);
     expect(rec.calls()).not.toContain("fillText");
     expect(rec.callsOf("fill")).toHaveLength(1);
+    expect(rec.callsOf("clip")).toHaveLength(0);
     expect(rec.callsOf("bezierCurveTo").length + rec.callsOf("lineTo").length).toBeGreaterThan(0);
+  });
+
+  it("box text clips its outline to its container (0, 0, width, height)", () => {
+    const rec = render([createText({ mode: "box", width: 12, height: 6, overflow: "visible", content: "10", style: { fill: rgb(0, 0, 0), stroke: null } })]);
+    const c = rec.calls();
+    expect(c).toContain("clip");
+    expect(c.indexOf("clip")).toBeLessThan(c.indexOf("fill"));
+    expect(rec.callsOf("lineTo").slice(0, 3)).toEqual([[12, 0], [12, 6], [0, 6]]);
   });
 
   it("text without font → MISSING_FONT", () => {

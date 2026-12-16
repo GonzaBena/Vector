@@ -67,6 +67,17 @@ const TOOLS: (Tool | null)[] = [
   { id: "text", label: "Texto (T)", letter: "T", icon: svg(<path d="M5 6V4h14v2M12 4v16M9 20h6" />) },
   null,
   {
+    id: "artboard",
+    label: "Mesa de trabajo (Shift+O)",
+    letter: "⇧O",
+    icon: svg(
+      <>
+        <rect x="6" y="6" width="12" height="12" />
+        <path d="M6 2v4M18 2v4M2 6h4M2 18h4M18 6h4M18 18h4M6 18v4M18 18v4" />
+      </>,
+    ),
+  },
+  {
     id: "hand",
     label: "Mano (H o espacio)",
     letter: "H",

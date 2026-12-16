@@ -154,4 +154,11 @@ describe("bounds", () => {
     expect(nodeBounds(doc, t.id)).toBeNull();
     expect(nodeBounds(doc, t.id, () => ({ x: 0, y: 0, width: 20, height: 8 }))).toEqual({ x: 5, y: 5, width: 20, height: 8 });
   });
+  it("box text uses its declared frame", () => {
+    const t = createText({ mode: "box", width: 30, height: 12, transform: tr({ x: 5, y: 5 }) });
+    const doc = createDocument();
+    doc.layers[0]!.children.push(t);
+    expect(nodeBounds(doc, t.id)).toEqual({ x: 5, y: 5, width: 30, height: 12 });
+    expect(nodeBounds(doc, t.id, () => ({ x: -10, y: 0, width: 80, height: 40 }))).toEqual({ x: 5, y: 5, width: 30, height: 12 });
+  });
 });

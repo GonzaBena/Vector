@@ -2,9 +2,11 @@ import { useSyncExternalStore } from "react";
 import {
   applyToPoint,
   findNode,
+  fitPageToContentCommands,
   isEditable,
   moveCommands,
   resizeCommands,
+  resizePageAnchorCommands,
   rotateCommands,
   selectionBox,
   type Command,
@@ -15,10 +17,12 @@ import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { MeasureText } from "../tools/types";
+import { mmShort } from "../view/format";
 import { frameSize } from "../view/handles";
 import { useView, useViewSnapshot } from "../view/view-state";
 import { Field } from "./Field";
 import { angle, length, size, type NumberKind } from "./fields";
+import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
 
 type Props = { selection: Selection; measure: { current: MeasureText } };
 
@@ -85,13 +89,14 @@ const GEOMETRY: Geometry[] = [
 export function ContextBar({ selection, measure }: Props) {
   const store = useDocStore();
   const view = useView();
-  const { snap, tool, zoomMode } = useViewSnapshot();
+  const { snap, tool, zoomMode, pageAnchor } = useViewSnapshot();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   const scope = useSyncExternalStore(selection.onChange, () => selection.scope);
-  const scopeNode = doc !== null && scope !== null ? findNode(doc, scope)?.node : undefined;
-  const sel = doc !== null && ids.length > 0 ? selectionBox(doc, [...ids], measure.current) : null;
-  const only = doc !== null && ids.length === 1 ? findNode(doc, ids[0]!)?.node : undefined;
+  const editingArtboard = tool === "artboard" && doc !== null;
+  const scopeNode = !editingArtboard && doc !== null && scope !== null ? findNode(doc, scope)?.node : undefined;
+  const sel = !editingArtboard && doc !== null && ids.length > 0 ? selectionBox(doc, [...ids], measure.current) : null;
+  const only = !editingArtboard && doc !== null && ids.length === 1 ? findNode(doc, ids[0]!)?.node : undefined;
 
   const commit = (g: Geometry, text: string): boolean => {
     const n = g.kind.parse(text);
@@ -109,8 +114,114 @@ export function ContextBar({ selection, measure }: Props) {
     return true;
   };
 
+  const commitPageSide = (axis: "width" | "height", text: string): boolean => {
+    const n = size.parse(text);
+    if (n === null || n <= 0) return false;
+    void execGuardedEdit(
+      store,
+      (d) => {
+        const width = axis === "width" ? n : d.page.width;
+        const height = axis === "height" ? n : d.page.height;
+        return resizePageAnchorCommands(d, width, height, pageAnchor);
+      },
+      "Tamaño de página",
+    );
+    return true;
+  };
+
+  const applyPreset = (id: string) => {
+    const preset = PAGE_PRESETS.find((p) => p.id === id);
+    if (!preset) return;
+    void execGuardedEdit(
+      store,
+      (d) => resizePageAnchorCommands(d, preset.width, preset.height, pageAnchor),
+      "Tamaño de página",
+    );
+  };
+
+  const flipPage = () => {
+    void execGuardedEdit(
+      store,
+      (d) => resizePageAnchorCommands(d, d.page.height, d.page.width, "center"),
+      "Orientación de página",
+    );
+  };
+
+  const fitContent = () => {
+    void execGuardedEdit(
+      store,
+      (d) => fitPageToContentCommands(d, { measureText: measure.current }),
+      "Ajustar página al contenido",
+    );
+  };
+
   return (
     <div className="contextbar">
+      {editingArtboard && (
+        <>
+          <span className="what">Hoja</span>
+          <label>
+            An{" "}
+            <Field
+              label="Ancho de hoja"
+              number={size}
+              style={{ width: 74 }}
+              value={size.format(doc.page.width)}
+              onCommit={(t) => commitPageSide("width", t)}
+            />
+          </label>
+          <label>
+            Al{" "}
+            <Field
+              label="Alto de hoja"
+              number={size}
+              style={{ width: 74 }}
+              value={size.format(doc.page.height)}
+              onCommit={(t) => commitPageSide("height", t)}
+            />
+          </label>
+          <select
+            className="vin artboard-preset"
+            aria-label="Formato de página"
+            value={matchingPresetId(doc.page)}
+            onChange={(e) => applyPreset(e.target.value)}
+          >
+            <option value="custom" disabled>
+              Personalizado
+            </option>
+            {PAGE_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn ctx-btn"
+            aria-label="Invertir orientación"
+            title="Invertir orientación"
+            disabled={Math.abs(doc.page.width - doc.page.height) < EPS}
+            onClick={flipPage}
+          >
+            ⇄
+          </button>
+          <button type="button" className="btn ctx-btn" onClick={fitContent}>
+            Ajustar al contenido
+          </button>
+          <button type="button" className="btn pri ctx-btn" onClick={() => view.setTool("select")}>
+            Listo
+          </button>
+        </>
+      )}
+      {!editingArtboard && doc !== null && sel === null && (
+        <>
+          <span className="doc-label">Documento</span>
+          <span className="doc-size">{`${mmShort(doc.page.width)} × ${mmShort(doc.page.height)} mm`}</span>
+          <button type="button" className="btn ctx-btn" onClick={() => view.setTool("artboard")}>
+            Editar documento
+          </button>
+        </>
+      )}
       {scopeNode && <span className="scope">{scopeNode.name ? `Grupo «${scopeNode.name}» ›` : "Grupo ›"}</span>}
       {sel && <span className="what">{only ? what(only) : `${ids.length} objetos`}</span>}
       {sel &&

@@ -85,8 +85,13 @@ function boundsOf(doc: VectorDocument, node: SceneNode, measureText?: (n: TextNo
     return box;
   }
   if (node.type === "text") {
-    if (!measureText) return null;
-    const b = measureText(node);
+    const b =
+      node.mode === "box"
+        ? { x: 0, y: 0, width: node.width, height: node.height }
+        : measureText
+          ? measureText(node)
+          : null;
+    if (!b) return null;
     const pts = [
       { x: b.x, y: b.y }, { x: b.x + b.width, y: b.y },
       { x: b.x + b.width, y: b.y + b.height }, { x: b.x, y: b.y + b.height },

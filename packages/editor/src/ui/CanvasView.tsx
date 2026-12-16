@@ -25,6 +25,7 @@ import type { Selection } from "../edit/selection";
 import { Snapper } from "../edit/snapper";
 import { BLINK_MS, registerTextEditing, TextEditing, withRawText } from "../edit/text-edit";
 import { listFonts, uploadFont } from "../net/api";
+import { artboardTool } from "../tools/artboard";
 import { handTool } from "../tools/hand";
 import { nodesTool } from "../tools/nodes";
 import { penTool } from "../tools/pen";
@@ -246,7 +247,7 @@ function mountSurface(m: Mount): () => void {
       for (const issue of resolved.issues) {
         if (issue.kind !== "text_overflow") continue;
         const node = findNode(doc, issue.nodeId)?.node;
-        if (node?.type === "text") {
+        if (node?.type === "text" && node.mode === "box") {
           items.push({ id: node.id, matrix: nodeWorldMatrix(doc, node.id), box: { x: 0, y: 0, width: node.width, height: node.height } });
         }
       }
@@ -369,6 +370,7 @@ function mountSurface(m: Mount): () => void {
     line: shapeTool("line"),
     pen: penTool(),
     text: textTool(m.editing),
+    artboard: artboardTool(),
     hand,
     zoom: zoomTool(),
   };
@@ -454,6 +456,7 @@ function mountSurface(m: Mount): () => void {
     view.subscribe(updateCursor),
     // What is under the pointer changes when the selection, the document or the view does.
     m.selection.onChange(scheduleCursor),
+    m.editing.subscribe(scheduleCursor),
     store.subscribe(scheduleCursor),
     vp.onChange(scheduleCursor),
     () => cancelAnimationFrame(hoverFrame),

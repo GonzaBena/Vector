@@ -1,5 +1,5 @@
 import { nodeBounds, nodeWorldMatrix, type Box } from "../geometry/bounds";
-import { applyToPoint } from "../geometry/matrix";
+import { applyToPoint, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
 import type { GroupNode, Point, SceneNode, TextNode, VectorDocument } from "../model/types";
 import { findNode } from "../model/tree";
@@ -75,14 +75,21 @@ function distToOutline(lines: { pts: Poly; closed: boolean }[], p: Point): numbe
 }
 
 
-function textHit(doc: VectorDocument, node: TextNode, p: Point, measureText?: Measure): boolean {
-  const b = measureText ? measureText(node) : { x: 0, y: 0, width: node.width, height: node.height };
-  const world = nodeWorldMatrix(doc, node.id);
+function boxHit(world: Matrix, b: Box, p: Point): boolean {
   const corners: Poly = [
     { x: b.x, y: b.y }, { x: b.x + b.width, y: b.y },
     { x: b.x + b.width, y: b.y + b.height }, { x: b.x, y: b.y + b.height },
   ].map((c) => applyToPoint(world, c));
   return insideNonzero([corners], p);
+}
+
+function textHit(doc: VectorDocument, node: TextNode, p: Point, measureText?: Measure): boolean {
+  const world = nodeWorldMatrix(doc, node.id);
+  if (node.mode === "box") {
+    return boxHit(world, { x: 0, y: 0, width: node.width, height: node.height }, p);
+  }
+  const b = measureText ? measureText(node) : { x: 0, y: 0, width: node.width, height: node.height };
+  return boxHit(world, b, p);
 }
 
 function leafHit(doc: VectorDocument, node: Exclude<SceneNode, { type: "group" | "text" }>, p: Point, tol: number): boolean {

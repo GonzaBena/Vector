@@ -8,7 +8,13 @@ import { pageDeltaIn, parentMatrix, safeInvert, topmost } from "./common";
 
 export type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 type Measure = (n: TextNode) => Box;
-export type ResizeOptions = { keepRatio?: boolean; fromCenter?: boolean; measureText?: Measure };
+export type ResizeOptions = {
+  keepRatio?: boolean;
+  fromCenter?: boolean;
+  measureText?: Measure;
+  /** When true, resizing a box text scales transform.scaleX/scaleY instead of resizing width/height. */
+  scaleBoxText?: boolean;
+};
 
 // A scale factor of exactly 0 would make the node's matrix singular and impossible to edit again.
 const MIN_SCALE = 1e-6;
@@ -39,8 +45,13 @@ function contentBox(node: SceneNode, m: Matrix, measureText?: Measure): Box | nu
       return box;
     }
     case "text": {
-      // Same fallback as hit testing: without a measurer, the node's declared box.
-      const b = measureText ? measureText(node) : { x: 0, y: 0, width: node.width, height: node.height };
+      // Box texts use their declared frame; point texts use their measured layout (frame fallback).
+      const b =
+        node.mode === "box"
+          ? { x: 0, y: 0, width: node.width, height: node.height }
+          : measureText
+            ? measureText(node)
+            : { x: 0, y: 0, width: node.width, height: node.height };
       const corners = [
         { x: b.x, y: b.y }, { x: b.x + b.width, y: b.y },
         { x: b.x + b.width, y: b.y + b.height }, { x: b.x, y: b.y + b.height },
@@ -165,7 +176,13 @@ function resizeOne(doc: VectorDocument, f: Found, handle: Handle, from: Point, t
   if (!inv || !box) return [];
   const r = handleScale(box, handle, applyToPoint(inv, from), applyToPoint(inv, to), opts);
   const node = f.node;
-  if (node.type === "rect" || node.type === "ellipse" || node.type === "image" || node.type === "reference") {
+  const resizeFrame =
+    node.type === "rect" ||
+    node.type === "ellipse" ||
+    node.type === "image" ||
+    node.type === "reference" ||
+    (node.type === "text" && node.mode === "box" && !opts.scaleBoxText);
+  if (resizeFrame) {
     // Sizes taken directly (not as ratios), so a side clamped to 0 can grow again. The box starts
     // at local (0,0); its new min corner in the old local frame becomes the new origin.
     const o = applyToPoint(fromTransform(node.transform), {

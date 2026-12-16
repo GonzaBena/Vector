@@ -229,6 +229,12 @@ describe("exportPdf", () => {
     expect(content).not.toMatch(/\bBT\b/);
   });
 
+  it("box text clips to its container rect in PDF", async () => {
+    const t = createText({ mode: "box", width: 14, height: 7, overflow: "visible", content: "10", style: { fill: rgb(0, 0, 0), stroke: null } });
+    const content = await pageContent(await pdf([t], { fonts: lib }));
+    expect(content).toMatch(/0 0 m\s+14 0 l\s+14 7 l\s+0 7 l\s+h\s+W\s+n/);
+  });
+
   it("opacity multiplies through groups into one ExtGState", async () => {
     const g = createGroup([createRect({ opacity: 0.5, style: red })], { opacity: 0.5 });
     const bytes = await pdf([g]);

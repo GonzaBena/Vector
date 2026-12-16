@@ -231,6 +231,25 @@ describe("drawOverlay", () => {
     expect(names(ctx.calls)).not.toContain("stroke");
   });
 
+  it("clips the edited text's selection and caret when a clip box is given", () => {
+    const ctx = recordingContext();
+    drawOverlay(
+      ctx,
+      {
+        text: {
+          matrix: [1, 0, 0, 1, 0, 0],
+          caret: { x: 2, top: 1, height: 4 },
+          selection: [{ x: 0, y: 1, width: 2, height: 4 }],
+          clip: { x: 0, y: 0, width: 10, height: 5 },
+        },
+      },
+      viewport(1, 0, 0),
+    );
+    const callNames = names(ctx.calls);
+    expect(callNames).toContain("clip");
+    expect(callNames.indexOf("clip")).toBeLessThan(callNames.indexOf("fill"));
+  });
+
   it("marks an overflowing text with a #e05555 frame and a + at its bottom-right corner", () => {
     const ctx = recordingContext();
     drawOverlay(ctx, { overflow: [{ matrix: [1, 0, 0, 1, 0, 0], box: { x: 0, y: 0, width: 10, height: 5 } }] }, viewport(1, 0, 0));

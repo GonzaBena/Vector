@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import {
   BindingPropertySchema,
+  PAGE_ANCHORS,
   PointSchema,
   ColorModeSchema,
   CommandError,
@@ -172,6 +173,11 @@ export const EditOperationSchema = [
   op("deleteNode", { id }),
   op("groupNodes", { ids: z.array(id).min(1), clip: z.boolean().optional() }),
   op("reorderNode", { id, parentId: id.optional(), index: int.nonnegative() }),
+  op("resizePage", {
+    width: z.number().finite().positive(),
+    height: z.number().finite().positive(),
+    anchor: z.enum(PAGE_ANCHORS).optional(),
+  }),
   op("addVariable", { variable: z.record(z.string(), z.unknown()) }),
   op("setVariable", {
     name: z.string(),
@@ -341,6 +347,7 @@ export type OperationResultMap = {
   deleteNode: EditResult;
   groupNodes: EditResult;
   reorderNode: EditResult;
+  resizePage: EditResult;
   addVariable: EditResult;
   setVariable: EditResult;
   bindVariable: EditResult;

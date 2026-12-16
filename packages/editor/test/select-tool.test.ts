@@ -8,10 +8,12 @@ import {
   createDocument,
   createLine,
   createRect,
+  createText,
   findNode,
   type Command,
   type Point,
   type RectNode,
+  type TextNode,
   type VectorDocument,
 } from "@vector/core";
 import { registerEditActions } from "../src/actions/edit";
@@ -785,5 +787,35 @@ describe("select tool: entering groups", () => {
     registry.get("edit.selectAll")!.run(actx);
     expect(selection.scope).toBe(g.id);
     expect(selection.ids).toEqual([p.id, q.id]);
+  });
+
+  it("resizing a box text changes width/height by default, and Ctrl+drag scales scaleX/scaleY", async () => {
+    const { fake, ctx, at, selection } = setup();
+    const t = createText({ mode: "box", width: 20, height: 10, content: "Hola" });
+    fake.setDocument({ ...fake.doc, layers: [{ ...fake.doc.layers[0]!, children: [t] }] });
+    selection.set([t.id]);
+    const tool = selectTool();
+
+    // Default drag on SE corner (20, 10) -> (40, 25): resizes box width/height
+    tool.onPointerDown(at({ x: 20, y: 10 }), ctx);
+    tool.onPointerMove(at({ x: 40, y: 25 }), ctx);
+    tool.onPointerUp(at({ x: 40, y: 25 }), ctx);
+    await tick();
+    const afterResize = findNode(fake.doc, t.id)!.node as TextNode;
+    expect(afterResize.width).toBeCloseTo(40, 6);
+    expect(afterResize.height).toBeCloseTo(25, 6);
+    expect(afterResize.transform.scaleX).toBe(1);
+    expect(afterResize.transform.scaleY).toBe(1);
+
+    // Ctrl+drag on SE corner (40, 25) -> (80, 50): scales transform instead of changing width/height
+    tool.onPointerDown(at({ x: 40, y: 25 }, { ctrl: true }), ctx);
+    tool.onPointerMove(at({ x: 80, y: 50 }, { ctrl: true }), ctx);
+    tool.onPointerUp(at({ x: 80, y: 50 }, { ctrl: true }), ctx);
+    await tick();
+    const afterScale = findNode(fake.doc, t.id)!.node as TextNode;
+    expect(afterScale.width).toBeCloseTo(40, 6);
+    expect(afterScale.height).toBeCloseTo(25, 6);
+    expect(afterScale.transform.scaleX).toBeCloseTo(2, 6);
+    expect(afterScale.transform.scaleY).toBeCloseTo(2, 6);
   });
 });

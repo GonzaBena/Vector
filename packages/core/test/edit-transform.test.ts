@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { createDocument, createGroup, createLine, createPath, createRect } from "../src/model/factory";
-import type { LineNode, RectNode, SceneNode, VectorDocument } from "../src/model/types";
+import { createDocument, createGroup, createLine, createPath, createRect, createText } from "../src/model/factory";
+import type { LineNode, RectNode, SceneNode, TextNode, VectorDocument } from "../src/model/types";
 import { applyCommand } from "../src/commands/apply";
 import type { Command } from "../src/commands/types";
 import { findNode } from "../src/model/tree";
@@ -181,6 +181,42 @@ describe("resizeCommands, one node", () => {
     const out2 = run(doc2, resizeCommands(doc2, [p.id], "s", { x: 5, y: 5 }, { x: 5, y: 10 }, {}));
     expect(node(out2, p.id).transform).toMatchObject({ scaleX: 1, scaleY: 2 });
     expectBox(bounds(out2, p.id), 0, 0, 10, 10);
+  });
+  it("box text selectionBox uses its declared frame even when measureText overflows", () => {
+    const t = createText({ mode: "box", width: 20, height: 10, transform: tr({ x: 5, y: 7 }) });
+    const doc = docWith(t);
+    const bigGlyphs = () => ({ x: -10, y: 0, width: 40, height: 30 });
+    const s = selectionBox(doc, [t.id], bigGlyphs)!;
+    expect(s.box).toEqual({ x: 0, y: 0, width: 20, height: 10 });
+  });
+  it("box text resizes width/height (preserving scaleX/scaleY), and scaleBoxText scales transform instead", () => {
+    const t = createText({ mode: "box", width: 20, height: 10, transform: tr({ x: 10, y: 10, rotation: 30 }) });
+    const doc = docWith(t);
+    const W = nodeWorldMatrix(doc, t.id);
+    const nw = applyToPoint(W, { x: 0, y: 0 });
+    const se = applyToPoint(W, { x: 20, y: 10 });
+    const target = { x: se.x + 15, y: se.y + 8 };
+
+    const resized = run(doc, resizeCommands(doc, [t.id], "se", se, target, {}));
+    const nResized = node<TextNode>(resized, t.id);
+    expect(nResized.transform.scaleX).toBe(1);
+    expect(nResized.transform.scaleY).toBe(1);
+    expect(nResized.width).not.toBeCloseTo(20, 3);
+    near(applyToPoint(nodeWorldMatrix(resized, t.id), { x: 0, y: 0 }), nw);
+    near(applyToPoint(nodeWorldMatrix(resized, t.id), { x: nResized.width, y: nResized.height }), target);
+
+    const scaled = run(doc, resizeCommands(doc, [t.id], "se", se, target, { scaleBoxText: true }));
+    const nScaled = node<TextNode>(scaled, t.id);
+    expect(nScaled.width).toBe(20);
+    expect(nScaled.height).toBe(10);
+    expect(nScaled.transform.scaleX).not.toBeCloseTo(1, 3);
+  });
+  it("point text scales transform.scaleX/scaleY", () => {
+    const t = createText({ mode: "point", content: "Hi" });
+    const doc = docWith(t);
+    const measure = () => ({ x: 0, y: 0, width: 10, height: 5 });
+    const out = run(doc, resizeCommands(doc, [t.id], "se", { x: 10, y: 5 }, { x: 20, y: 15 }, { measureText: measure }));
+    expect(node<TextNode>(out, t.id).transform).toMatchObject({ scaleX: 2, scaleY: 3 });
   });
 });
 

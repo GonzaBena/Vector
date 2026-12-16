@@ -228,5 +228,12 @@ describe("exportSvg", () => {
       d.layers[0]!.visible = false;
       ok(d);
     });
+
+    it("box text is clipped to its container width/height in SVG", () => {
+      const t = createText({ id: "tb1", mode: "box", width: 15, height: 8, overflow: "visible", content: "10" });
+      const svg = exportSvg(docWith([t]), { assets: assets(), fonts: lib });
+      expect(svg).toContain('<clipPath id="clip-text-tb1"><rect width="15" height="8"/></clipPath>');
+      expect(svg).toContain('clip-path="url(#clip-text-tb1)"');
+    });
   });
 });

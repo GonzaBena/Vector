@@ -3,7 +3,7 @@ import { mmShort } from "./format";
 import type { Viewport } from "./viewport";
 
 /** A selection's box in its own frame and the matrix to the page (`selectionBox` without the angle). */
-export type Frame = { box: Box; matrix: Matrix };
+export type Frame = { box: Box; matrix: Matrix; /** Optional outward screen-px padding (used while editing text so handles never overlap letters). */ padPx?: number };
 
 /** Handle squares, CSS px. */
 export const HANDLE_PX = 7;
@@ -37,11 +37,21 @@ export type FrameGeometry = {
 
 /** Where a frame's outline, handles and rotation circle are on screen (constant size at any zoom). */
 export function frameGeometry(f: Frame, viewport: Viewport): FrameGeometry {
+  const m = f.matrix;
+  const pad = f.padPx ?? 0;
+  const k = viewport.pxPerMm();
+  const lenX = Math.hypot(m[0], m[1]) * k;
+  const lenY = Math.hypot(m[2], m[3]) * k;
+  const px = pad > 0 && lenX > 0 ? pad / lenX : 0;
+  const py = pad > 0 && lenY > 0 ? pad / lenY : 0;
+  const box: Box =
+    px === 0 && py === 0
+      ? f.box
+      : { x: f.box.x - px, y: f.box.y - py, width: f.box.width + 2 * px, height: f.box.height + 2 * py };
   const at = (u: number, v: number) =>
-    viewport.toScreen(applyToPoint(f.matrix, { x: f.box.x + u * f.box.width, y: f.box.y + v * f.box.height }));
+    viewport.toScreen(applyToPoint(m, { x: box.x + u * box.width, y: box.y + v * box.height }));
   const handles = HANDLES.map(([handle, u, v]) => ({ handle, at: at(u, v) }));
   const top = at(0.5, 0);
-  const m = f.matrix;
   // Up is against the box's y axis; a degenerate matrix falls back to the screen's up.
   const len = Math.hypot(m[2], m[3]);
   const up = len > 0 ? { x: -m[2] / len, y: -m[3] / len } : { x: 0, y: -1 };

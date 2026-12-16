@@ -1,5 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import type { Point } from "@vector/core";
+import type { PageAnchor, Point } from "@vector/core";
 import type { ToolId } from "../tools/types";
 import { Preferences, type PreferencesData } from "./preferences";
 import { Viewport } from "./viewport";
@@ -13,6 +13,8 @@ export type ViewSnapshot = {
   tool: ToolId;
   /** Direction for clicks with the Zoom tool (`in` = acercar, `out` = alejar). */
   zoomMode: ZoomMode;
+  /** Fixed anchor used when resizing the page numerically (defaults to top-left). */
+  pageAnchor: PageAnchor;
   /** Snap to the page and to objects while dragging. */
   snap: boolean;
   /** Snap to the grid (and draw it). */
@@ -64,6 +66,7 @@ export class ViewState {
       panel: true,
       tool: "select",
       zoomMode: "in",
+      pageAnchor: "nw",
       snap: true,
       grid: false,
       prefs: prefs.getSnapshot(),
@@ -91,6 +94,10 @@ export class ViewState {
     if (zoomMode !== this.snap.zoomMode) this.update({ zoomMode });
   }
 
+  setPageAnchor(pageAnchor: PageAnchor): void {
+    if (pageAnchor !== this.snap.pageAnchor) this.update({ pageAnchor });
+  }
+
   toggleRulers(): void {
     this.update({ rulers: !this.snap.rulers });
   }
@@ -114,6 +121,10 @@ export class ViewState {
 }
 
 export const ViewContext = createContext<ViewState | null>(null);
+
+export function useOptionalView(): ViewState | null {
+  return useContext(ViewContext);
+}
 
 export function useView(): ViewState {
   const view = useContext(ViewContext);

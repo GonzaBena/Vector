@@ -391,7 +391,8 @@ label:has(> input:disabled) {
 .contextbar .snap-toggle.off {
   opacity: 0.45;
 }
-.contextbar .what {
+.contextbar .what,
+.contextbar .doc-label {
   color: var(--text);
   font-weight: 500;
 }
@@ -403,6 +404,18 @@ label:has(> input:disabled) {
 .contextbar .zoom-mode .btn {
   height: 24px;
   padding: 0 8px;
+}
+.contextbar .ctx-btn {
+  height: 24px;
+  padding: 0 8px;
+}
+.contextbar .doc-size {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.contextbar .artboard-preset {
+  height: 24px;
+  width: 170px;
 }
 
 /* ---------- toolbar ---------- */
@@ -844,6 +857,64 @@ select.vin {
   gap: 6px;
 }
 .mode-buttons .btn {
+  justify-content: center;
+  height: 26px;
+}
+.page-dims {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.page-dim {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+.page-preset-row {
+  display: grid;
+  grid-template-columns: 1fr 30px;
+  gap: 6px;
+  align-items: center;
+}
+.page-preset-row .btn {
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+}
+.anchor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 14px);
+  grid-template-rows: repeat(3, 14px);
+  gap: 3px;
+  padding: 4px;
+  border: 1px solid var(--btn-border);
+  border-radius: 4px;
+  background: var(--input-bg);
+}
+.anchor-cell {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--btn-border);
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+}
+.anchor-cell:hover {
+  border-color: var(--text-2);
+}
+.anchor-cell.active {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.page-actions {
+  display: flex;
+  gap: 6px;
+}
+.page-actions .btn {
+  flex: 1;
   justify-content: center;
   height: 26px;
 }
