@@ -141,6 +141,13 @@ a:hover {
   color: var(--text-dim);
   pointer-events: none;
 }
+/* The unit and the prefix of a numeric field drag its value (see use-scrub). */
+.affix > [data-scrub] {
+  pointer-events: auto;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
 .affix > .unit {
   right: 6px;
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { keepAllowed, type NumberKind } from "./fields";
+import { useScrub } from "./use-scrub";
 
 type Props = {
   label: string;
@@ -70,20 +71,54 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
       setInvalid(false);
     } else if (number && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
-      const base = number.parse(draft.current ?? stepped.current?.text ?? value ?? "");
-      if (base === null) return;
-      const step = (e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : 1);
-      const next = Math.min(number.max, Math.max(number.min, base + step));
-      setDraft(null);
-      const text = number.format(next);
-      const was = stepped.current;
-      if (text !== (was?.text ?? value)) stepped.current = { text, on: was ? [...was.on, was.text] : [value] };
-      send(text);
+      stepBy((e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : 1));
     }
   };
 
+  /** Sends the value `n` steps from the current one (the draft, an earlier step still in flight, or `value`). */
+  const stepBy = (n: number) => {
+    if (!number) return;
+    const base = number.parse(draft.current ?? stepped.current?.text ?? value ?? "");
+    if (base === null) return;
+    const next = Math.min(number.max, Math.max(number.min, base + n));
+    setDraft(null);
+    sendStepped(number.format(next));
+  };
+
+  /** Sends `text` and remembers it as the last step, so a quick next step starts from it. */
+  const sendStepped = (text: string) => {
+    const was = stepped.current;
+    if (text !== (was?.text ?? value)) stepped.current = { text, on: was ? [...was.on, was.text] : [value] };
+    send(text);
+  };
+
+  // The wheel steps a focused numeric field; an unfocused one lets the panel scroll.
+  const wheel = useRef<(e: WheelEvent) => void>(() => {});
+  wheel.current = (e) => {
+    if (!number || document.activeElement !== ref.current || e.deltaY === 0) return;
+    e.preventDefault();
+    stepBy((e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 10 : 1));
+  };
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fn = (e: WheelEvent) => wheel.current(e);
+    el.addEventListener("wheel", fn, { passive: false });
+    return () => el.removeEventListener("wheel", fn);
+  }, []);
+
+  const scrub = useScrub({
+    enabled: number !== undefined,
+    start: () => (number ? number.parse(draft.current ?? stepped.current?.text ?? value ?? "") : null),
+    min: number?.min ?? 0,
+    max: number?.max ?? 0,
+    format: number?.format ?? String,
+    preview: setShown,
+    commit: sendStepped,
+  });
+
   return (
-    <Affix unit={number?.unit} prefix={prefix} style={style}>
+    <Affix unit={number?.unit} prefix={prefix} style={style} scrub={scrub}>
       <input
         ref={ref}
         className={className}
@@ -107,8 +142,22 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
  * A field with its unit after the value and an optional label before it, both inside the field's
  * box, grey and outside the input's text. Without either, just the field.
  */
-export function Affix({ unit, prefix, style, children }: { unit?: string; prefix?: string; style?: CSSProperties; children: ReactNode }) {
+export function Affix({
+  unit,
+  prefix,
+  style,
+  scrub,
+  children,
+}: {
+  unit?: string;
+  prefix?: string;
+  style?: CSSProperties;
+  /** The handlers that make the unit and the prefix a drag handle for the value (see `useScrub`). */
+  scrub?: object;
+  children: ReactNode;
+}) {
   if (unit === undefined && prefix === undefined) return <span className="affix" style={style}>{children}</span>;
+  const dragHandle = scrub !== undefined && "onPointerDown" in scrub ? "" : undefined;
   return (
     <span
       className="affix"
@@ -116,9 +165,9 @@ export function Affix({ unit, prefix, style, children }: { unit?: string; prefix
       data-unit={unit !== undefined || undefined}
       data-prefix={prefix !== undefined || undefined}
     >
-      {prefix !== undefined && <span className="prefix">{prefix}</span>}
+      {prefix !== undefined && <span className="prefix" data-scrub={dragHandle} {...scrub}>{prefix}</span>}
       {children}
-      {unit !== undefined && <span className="unit">{unit}</span>}
+      {unit !== undefined && <span className="unit" data-scrub={dragHandle} {...scrub}>{unit}</span>}
     </span>
   );
 }
