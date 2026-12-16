@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { createServer } from "node:net";
 import { readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Workspace, startServer } from "@vector/server";
 import { AutoBackend, LocalBackend, HubBackend, connectBackend, requestTimeoutMs, type Backend } from "../src/backend";
 import { call, cleanups, connect, fonts, freePort, json, runCleanups, tmp } from "./helpers";
@@ -464,11 +465,61 @@ describe("AutoBackend switch", () => {
     await auto.close();
     await expect(auto.send({ op: "summary", path: "/tmp/x.vct" })).rejects.toMatchObject({ code: "HUB_UNAVAILABLE" });
   });
+
+  it("falls back to local when the hub stops (ECONNREFUSED) and uses hub discovery when VECTOR_PORT is unset", async () => {
+    const dir = await tmp();
+    const hubFile = join(dir, "hub.json");
+    const hubWs = new Workspace({ systemFonts: fonts() });
+    const hub = await startServer({ port: 0, workspace: hubWs });
+    const { writeHubDiscovery, removeHubDiscovery } = await import("@vector/server");
+    await writeHubDiscovery(hub.port, { file: hubFile });
+    const savedPort = process.env.VECTOR_PORT;
+    const savedHub = process.env.VECTOR_HUB_FILE;
+    delete process.env.VECTOR_PORT;
+    process.env.VECTOR_HUB_FILE = hubFile;
+    cleanups.push(async () => {
+      if (savedPort === undefined) delete process.env.VECTOR_PORT;
+      else process.env.VECTOR_PORT = savedPort;
+      if (savedHub === undefined) delete process.env.VECTOR_HUB_FILE;
+      else process.env.VECTOR_HUB_FILE = savedHub;
+      await removeHubDiscovery({ file: hubFile }).catch(() => undefined);
+    });
+
+    let fontLoads = 0;
+    const backend = await connectBackend({ loadFonts: async () => (fontLoads++, fonts()), log: () => undefined });
+    cleanups.push(() => backend.close());
+    expect(backend.kind).toBe("hub");
+    expect(fontLoads).toBe(0);
+
+    const p = join(dir, "doc.vct");
+    await backend.send({ op: "create", path: p, name: "Doc", width: 50, height: 50, colorMode: "rgb" });
+    expect(hubWs.isOpen(p)).toBe(true);
+
+    // Stop the hub: the next call detects ECONNREFUSED, loads fonts lazily, and falls back to local.
+    await hub.close();
+    const sum = await backend.send({ op: "summary", path: p });
+    expect(backend.kind).toBe("local");
+    expect(fontLoads).toBe(1);
+    expect((sum as { summary: { name: string } }).summary.name).toBe("Doc");
+  });
+});
+
+describe("plan 3c MCP tools", () => {
+  it("import_image accepts maxWidth and caps default width", async () => {
+    const { path, client } = await setup();
+    const imgPath = fileURLToPath(new URL("../../core/test/fixtures/images/red-4x2.png", import.meta.url));
+    // 4x2 px at 300 dpi is ~0.338 mm; passing maxWidth: 0.2 caps it to 0.2 mm.
+    const r = await call(client, "import_image", { path, imagePath: imgPath, maxWidth: 0.2 });
+    expect(r.isError).toBe(false);
+    const id = json(r).ids[0] as string;
+    const node = json(await call(client, "get_node", { path, id })).node;
+    expect(node.width).toBeCloseTo(0.2, 4);
+  });
 });
 
 describe("hint mapping", () => {
-  it("adds hints for BUSY and HUB_UNAVAILABLE and passes hub codes through", async () => {
-    const mk = (code: "BUSY" | "HUB_UNAVAILABLE" | "FILE_EXISTS"): Backend => ({
+  it("adds hints for BUSY, FILE_LOCKED and HUB_UNAVAILABLE and passes hub codes through", async () => {
+    const mk = (code: "BUSY" | "HUB_UNAVAILABLE" | "FILE_EXISTS" | "FILE_LOCKED"): Backend => ({
       kind: "local",
       send: async () => {
         const { VectorError } = await import("@vector/server");
@@ -480,6 +531,9 @@ describe("hint mapping", () => {
     const busy = await call(await connect(mk("BUSY")), "get_document_summary", { path });
     expect(busy.text).toMatch(/^BUSY: detalle/);
     expect(busy.text).toMatch(/reintent/);
+    const locked = await call(await connect(mk("FILE_LOCKED")), "get_document_summary", { path });
+    expect(locked.text).toMatch(/^FILE_LOCKED: detalle/);
+    expect(locked.text).toMatch(/otro proceso|vector serve/);
     const hub = await call(await connect(mk("HUB_UNAVAILABLE")), "get_document_summary", { path });
     expect(hub.text).toMatch(/^HUB_UNAVAILABLE: detalle/);
     expect(hub.text).toContain("pnpm vector serve");

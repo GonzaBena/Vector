@@ -21,6 +21,7 @@ export type VectorErrorCode =
   | "FILE_NOT_FOUND"
   | "FILE_EXISTS"
   | "FILE_CHANGED"
+  | "FILE_LOCKED"
   | "NOT_OPEN"
   | "INVALID_VCT"
   | "INVALID_IMAGE"
@@ -272,8 +273,8 @@ export function parseOperation(input: unknown): Operation {
   );
 }
 
-/** Endings an export must never write over: documents, their autosaves and temporary files. */
-const PROTECTED_SUFFIXES = [".vct", ".autosave", ".discarded", ".tmp"];
+/** Endings an export must never write over: documents, their autosaves, locks and temporary files. */
+const PROTECTED_SUFFIXES = [".vct", ".autosave", ".discarded", ".lock", ".tmp"];
 
 /**
  * An export writes `outPath` blindly, so it must not be a document (possibly open in the editor),

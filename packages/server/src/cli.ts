@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hubDiscoveryPath, removeHubDiscovery, writeHubDiscovery } from "./discovery";
 import { SystemFonts } from "./fonts/system";
 import { startServer } from "./hub";
 import { Workspace } from "./workspace";
@@ -66,11 +67,13 @@ export async function main(argv: string[]): Promise<void> {
   }
   const workspace = new Workspace({ systemFonts });
   const editorDir = args.editorDir ?? defaultEditorDir();
+  const hubFile = hubDiscoveryPath();
   let server: Awaited<ReturnType<typeof startServer>>;
   try {
     server = await startServer({
       port: args.port,
       workspace,
+      hubFile,
       ...(editorDir === undefined ? {} : { editorDir }),
     });
   } catch (e) {
@@ -80,6 +83,7 @@ export async function main(argv: string[]): Promise<void> {
     }
     fail(message(e));
   }
+  await writeHubDiscovery(server.port, { file: hubFile }).catch(() => undefined);
 
   process.stdout.write(`Vector en ${server.url}\n`);
 
@@ -91,13 +95,16 @@ export async function main(argv: string[]): Promise<void> {
       process.exit(1);
     }
     stopping = true;
-    server.close().then(
-      () => process.exit(0),
-      (e: unknown) => {
-        process.stderr.write(`error al cerrar: ${e instanceof Error ? e.message : String(e)}\n`);
-        process.exit(1);
-      },
-    );
+    server
+      .close()
+      .finally(() => removeHubDiscovery({ file: hubFile }))
+      .then(
+        () => process.exit(0),
+        (e: unknown) => {
+          process.stderr.write(`error al cerrar: ${e instanceof Error ? e.message : String(e)}\n`);
+          process.exit(1);
+        },
+      );
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);

@@ -8,6 +8,8 @@ const HINTS: Partial<Record<VectorError["code"], string>> = {
     "Hay cambios sin guardar de una sesión anterior: reintentá con recover:true para recuperarlos o recover:false para descartarlos (se guardan como .autosave.discarded).",
   FILE_CHANGED:
     "Otro proceso guardó este archivo. Cerralo y volvé a abrirlo para ver su versión, o reintentá con force:true para sobrescribirla.",
+  FILE_LOCKED:
+    "Otro proceso tiene abierto este documento. Cerralo en ese proceso o usá `pnpm vector serve` para que el editor y el MCP compartan la sesión.",
   BUSY: "El documento está ocupado con otra operación: reintentá en unos instantes.",
   HUB_UNKNOWN:
     "Hay algo en el puerto que no es Vector, o el hub no responde: revisá que `vector serve` esté corriendo y el puerto (VECTOR_PORT).",
@@ -225,7 +227,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
   tool(
     "import_image",
     "importImage",
-    `Importa una imagen (ruta absoluta) como nodo. \`x\`, \`y\` y \`width\` en mm. Devuelve ids y resumen.`,
+    `Importa una imagen (ruta absoluta) como nodo. \`x\`, \`y\`, \`width\` y \`maxWidth\` en mm. Devuelve ids y resumen.`,
     {
       path,
       imagePath: z.string().describe("Ruta absoluta de la imagen."),
@@ -233,6 +235,7 @@ export function registerTools(server: McpServer, backend: Backend): void {
       x: z.unknown().optional().describe("Posición x en mm."),
       y: z.unknown().optional().describe("Posición y en mm."),
       width: z.unknown().optional().describe("Ancho en mm (número > 0)."),
+      maxWidth: z.unknown().optional().describe("Ancho máximo por defecto en mm si no se indica `width` (número > 0)."),
     },
   );
   tool(

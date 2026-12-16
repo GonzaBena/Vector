@@ -1,5 +1,6 @@
 import { WebSocket } from "ws";
 import {
+  readHubDiscovery,
   SystemFonts,
   VectorError,
   Workspace,
@@ -207,8 +208,16 @@ async function detectHub(port: number, opts: ProbeOptions): Promise<"hub" | "non
   );
 }
 
-/** Local workspace that moves to the hub, for good, as soon as a Vector hub appears. */
+/**
+ * Moves between an in-process Workspace and the local Vector hub:
+ * - In local mode, switches to the hub as soon as one appears (closing local sessions, keeping autosaves).
+ * - In hub mode, if the hub stops (HUB_UNAVAILABLE confirmed as ECONNREFUSED), falls back safely to
+ *   a local Workspace (protected by cross-process `.lock` and `FILE_CHANGED`). Timeouts while the
+ *   hub is still up never fall back (no split brain).
+ */
 export class AutoBackend implements Backend {
+  private local: LocalBackend | undefined;
+  private localInit: Promise<LocalBackend> | undefined;
   private current: Backend;
   private switching: Promise<void> | undefined;
   private inflight = 0;
@@ -217,12 +226,20 @@ export class AutoBackend implements Backend {
   private ambiguous: { until: number; message: string } | undefined;
 
   constructor(
-    private readonly local: LocalBackend,
+    private readonly localSource: LocalBackend | (() => Promise<LocalBackend>),
     private readonly port: number,
     private readonly log: (m: string) => void,
     private readonly probe: ProbeOptions = {},
+    initial?: HubBackend,
   ) {
-    this.current = local;
+    if (localSource instanceof LocalBackend) this.local = localSource;
+    if (initial !== undefined) {
+      this.current = initial;
+    } else if (this.local !== undefined) {
+      this.current = this.local;
+    } else {
+      throw new Error("AutoBackend requires a LocalBackend or an initial HubBackend");
+    }
   }
 
   get kind(): "hub" | "local" {
@@ -233,7 +250,20 @@ export class AutoBackend implements Backend {
     return this.inflight === 0 ? Promise.resolve() : new Promise((r) => this.drainWaiters.push(r));
   }
 
-  private async maybeSwitch(): Promise<void> {
+  private async ensureLocal(): Promise<LocalBackend> {
+    if (this.local !== undefined) return this.local;
+    if (this.localSource instanceof LocalBackend) return (this.local = this.localSource);
+    this.localInit ??= this.localSource().then(
+      (b) => (this.local = b),
+      (e) => {
+        this.localInit = undefined;
+        throw e;
+      },
+    );
+    return this.localInit;
+  }
+
+  private async maybeSwitchToHub(): Promise<void> {
     if (this.ambiguous && Date.now() < this.ambiguous.until) {
       throw new VectorError("HUB_UNKNOWN", this.ambiguous.message);
     }
@@ -251,24 +281,60 @@ export class AutoBackend implements Backend {
     // registers a session after closeAll (it would be orphaned, autosaving behind the hub's back).
     await this.drained();
     // Autosaves are kept: unsaved local edits will surface as RECOVERY_AVAILABLE through the hub.
-    await this.local.close();
-    if (this.local.openPaths().length > 0) await this.local.close();
+    if (this.local !== undefined) {
+      await this.local.close();
+      if (this.local.openPaths().length > 0) await this.local.close();
+    }
     this.current = new HubBackend(`ws://127.0.0.1:${this.port}/hub`);
     this.log(`vector-mcp: apareció el hub en el puerto ${this.port}; cambiando a él`);
+  }
+
+  private async maybeFallbackToLocal(): Promise<boolean> {
+    let found: "hub" | "none";
+    try {
+      found = await detectHub(this.port, this.probe);
+    } catch {
+      return false;
+    }
+    if (found !== "none") return false;
+    const prev = this.current;
+    const local = await this.ensureLocal();
+    if (this.closed) return false;
+    this.current = local;
+    await prev.close().catch(() => undefined);
+    this.log(`vector-mcp: el hub en el puerto ${this.port} se detuvo; pasando a workspace local`);
+    return true;
   }
 
   async send(op: Operation): Promise<OperationResult> {
     if (this.closed) throw new VectorError("HUB_UNAVAILABLE", "el backend está cerrado");
     if (this.current.kind === "local") {
-      this.switching ??= this.maybeSwitch().finally(() => {
+      this.switching ??= this.maybeSwitchToHub().finally(() => {
         this.switching = undefined;
       });
       await this.switching;
     }
-    if (this.current !== this.local) return this.current.send(op);
+    if (this.current.kind === "hub") {
+      try {
+        return await this.current.send(op);
+      } catch (e) {
+        if (!(e instanceof VectorError) || e.code !== "HUB_UNAVAILABLE" || this.closed) throw e;
+        let fellBack = false;
+        this.switching ??= this.maybeFallbackToLocal()
+          .then((ok) => {
+            fellBack = ok;
+          })
+          .finally(() => {
+            this.switching = undefined;
+          });
+        await this.switching;
+        if (!fellBack && this.kind !== "local") throw e;
+      }
+    }
+    const local = await this.ensureLocal();
     this.inflight++;
     try {
-      return await this.local.send(op);
+      return await local.send(op);
     } finally {
       if (--this.inflight === 0) this.drainWaiters.splice(0).forEach((r) => r());
     }
@@ -278,24 +344,29 @@ export class AutoBackend implements Backend {
     this.closed = true;
     await this.switching?.catch(() => undefined);
     await this.current.close();
+    if (this.local !== undefined && this.local !== this.current) await this.local.close();
   }
 }
 
 /**
  * Uses the hub when one answers `/health` (name "vector"); otherwise an in-process Workspace that
- * switches to the hub if one shows up later. System fonts are scanned (slowly) only in local
- * mode, once per process. Throws when something that is not Vector holds the port.
+ * switches to the hub if one shows up later (and falls back to local if the hub stops). System
+ * fonts are scanned (slowly) only when entering local mode, once per process. When neither `port`
+ * nor `VECTOR_PORT` is given, consults the hub discovery file before defaulting to 7431.
  */
 export async function connectBackend(
   opts: ProbeOptions & { port?: number; loadFonts?: () => Promise<SystemFonts>; log?: (m: string) => void } = {},
 ): Promise<Backend> {
   const log = opts.log ?? ((m: string) => process.stderr.write(`${m}\n`));
-  const port = opts.port ?? (process.env.VECTOR_PORT ? Number(process.env.VECTOR_PORT) : DEFAULT_PORT);
+  const discovered = opts.port === undefined && !process.env.VECTOR_PORT ? await readHubDiscovery() : null;
+  const port = opts.port ?? (process.env.VECTOR_PORT ? Number(process.env.VECTOR_PORT) : (discovered?.port ?? DEFAULT_PORT));
+  const loadFonts = opts.loadFonts ?? (() => SystemFonts.load());
+  const makeLocal = async () => new LocalBackend(new Workspace({ systemFonts: await loadFonts(), log }));
   if ((await detectHub(port, opts)) === "hub") {
     log(`vector-mcp: usando el hub en el puerto ${port}`);
-    return new HubBackend(`ws://127.0.0.1:${port}/hub`);
+    return new AutoBackend(makeLocal, port, log, opts, new HubBackend(`ws://127.0.0.1:${port}/hub`));
   }
-  const systemFonts = await (opts.loadFonts ?? (() => SystemFonts.load()))();
+  const local = await makeLocal();
   log("vector-mcp: no hay hub; usando un workspace local");
-  return new AutoBackend(new LocalBackend(new Workspace({ systemFonts, log })), port, log, opts);
+  return new AutoBackend(local, port, log, opts);
 }

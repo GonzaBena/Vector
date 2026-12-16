@@ -35,6 +35,7 @@ const ERROR_TEXT: Record<string, string> = {
   FILE_NOT_FOUND: "No se encontró el archivo",
   FILE_EXISTS: "Ya existe un archivo con ese nombre",
   FILE_CHANGED: "El archivo cambió en disco",
+  FILE_LOCKED: "El documento está abierto en otro proceso",
   NOT_OPEN: "El documento ya no está abierto en el servidor",
   INVALID_VCT: "El archivo no es un documento .vct válido",
   INVALID_PATH: "La ruta no es válida",
@@ -48,7 +49,7 @@ const ERROR_TEXT: Record<string, string> = {
 };
 const FALLBACK = "No se pudo completar la operación";
 /** Codes whose detail (a path, the system's reason) helps: shown after the text. */
-const WITH_DETAIL = new Set(["FILE_NOT_FOUND", "FILE_EXISTS", "FILE_CHANGED", "INVALID_VCT", "INVALID_PATH", "WRITE_FAILED"]);
+const WITH_DETAIL = new Set(["FILE_NOT_FOUND", "FILE_EXISTS", "FILE_CHANGED", "FILE_LOCKED", "INVALID_VCT", "INVALID_PATH", "WRITE_FAILED"]);
 
 function text(n: Notice): string {
   switch (n.kind) {

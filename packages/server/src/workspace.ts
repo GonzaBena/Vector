@@ -1,4 +1,5 @@
 import { createDocument, newFromTemplate, readVct, writeVct, type VctFile } from "@vector/core";
+import { acquireDocLock, releaseDocLock, type LockOptions } from "./doc-lock";
 import type { SystemFonts } from "./fonts/system";
 import { canonicalPath } from "./paths";
 import { isEexist, isEnoent, nodeFsFacade, type DiskStamp, removeIfExists, uniqueTmp, writeAtomic, writeExclusive, type FsFacade } from "./fs";
@@ -28,6 +29,10 @@ export type WorkspaceDeps = {
   fs?: FsFacade;
   /** Where autosave failures are reported. Defaults to stderr. */
   log?: (message: string) => void;
+  /** Override process PID used for cross-process `.lock` files (for tests). */
+  pid?: number;
+  /** Override liveness check for `.lock` files (for tests). */
+  isPidAlive?: (pid: number) => boolean;
 };
 
 export type OperationSource = "mcp" | "editor";
@@ -293,6 +298,26 @@ export class Workspace {
     return { summary: await this.summary(entry), recoveredAvailable };
   }
 
+  private get lockOpts(): LockOptions {
+    return {
+      ...(this.deps.pid !== undefined ? { pid: this.deps.pid } : {}),
+      ...(this.deps.isPidAlive !== undefined ? { isAlive: this.deps.isPidAlive } : {}),
+    };
+  }
+
+  private async lockDoc(path: string): Promise<void> {
+    try {
+      await acquireDocLock(path, this.lockOpts);
+    } catch (e) {
+      if (e instanceof VectorError) throw e;
+      throw writeFailed(`${path}.lock`, e);
+    }
+  }
+
+  private unlockDoc(path: string): Promise<void> {
+    return releaseDocLock(path, this.lockOpts).catch(() => undefined);
+  }
+
   /**
    * Opens `path` from disk. When `<path>.autosave` is at least as new as the file:
    * - "implicit" (an op other than open, or open without `recover`): RECOVERY_AVAILABLE, nothing
@@ -317,46 +342,52 @@ export class Workspace {
     }
     const mtime = disk.mtimeMs;
 
-    const auto = autosavePath(path);
-    let autoMtime: number | undefined;
+    await this.lockDoc(path);
     try {
-      autoMtime = (await this.fs.stat(auto)).mtimeMs;
-    } catch {
-      // no (readable) autosave
-    }
-    // >=: an autosave written in the same mtime tick as the file must not be lost.
-    const recoveredAvailable = autoMtime !== undefined && autoMtime >= mtime;
-    if (recoveredAvailable && mode === "implicit") {
-      throw new VectorError(
-        "RECOVERY_AVAILABLE",
-        `${path} has unsaved changes from ${new Date(autoMtime!).toISOString()}; call open with recover: true to restore them or recover: false to discard`,
-      );
-    }
-    const recovered = recoveredAvailable && mode === "recover";
-    let file: VctFile;
-    if (recovered) {
-      // The main file only has to exist: a corrupt .vct with a good autosave is still recoverable.
+      const auto = autosavePath(path);
+      let autoMtime: number | undefined;
       try {
-        file = readVct(await this.fs.readFile(auto));
-      } catch (e) {
-        const detail = toVectorError(e).detail ?? "unreadable";
-        throw new VectorError("INVALID_VCT", `${auto}: ${detail}; open with recover: false to discard it`);
+        autoMtime = (await this.fs.stat(auto)).mtimeMs;
+      } catch {
+        // no (readable) autosave
       }
-    } else {
-      let bytes: Uint8Array;
-      try {
-        bytes = await this.fs.readFile(path);
-      } catch (e) {
-        throw notFound(e);
+      // >=: an autosave written in the same mtime tick as the file must not be lost.
+      const recoveredAvailable = autoMtime !== undefined && autoMtime >= mtime;
+      if (recoveredAvailable && mode === "implicit") {
+        throw new VectorError(
+          "RECOVERY_AVAILABLE",
+          `${path} has unsaved changes from ${new Date(autoMtime!).toISOString()}; call open with recover: true to restore them or recover: false to discard`,
+        );
       }
-      file = readVct(bytes);
-      // Discard only once the file on disk is known to be readable.
-      if (recoveredAvailable) await this.discardAutosave(path);
-    }
+      const recovered = recoveredAvailable && mode === "recover";
+      let file: VctFile;
+      if (recovered) {
+        // The main file only has to exist: a corrupt .vct with a good autosave is still recoverable.
+        try {
+          file = readVct(await this.fs.readFile(auto));
+        } catch (e) {
+          const detail = toVectorError(e).detail ?? "unreadable";
+          throw new VectorError("INVALID_VCT", `${auto}: ${detail}; open with recover: false to discard it`);
+        }
+      } else {
+        let bytes: Uint8Array;
+        try {
+          bytes = await this.fs.readFile(path);
+        } catch (e) {
+          throw notFound(e);
+        }
+        file = readVct(bytes);
+        // Discard only once the file on disk is known to be readable.
+        if (recoveredAvailable) await this.discardAutosave(path);
+      }
 
-    const entry = this.register(path, file, disk);
-    if (recovered) entry.session.markDirty();
-    return { entry, recoveredAvailable };
+      const entry = this.register(path, file, disk);
+      if (recovered) entry.session.markDirty();
+      return { entry, recoveredAvailable };
+    } catch (e) {
+      await this.unlockDoc(path);
+      throw e;
+    }
   }
 
   /**
@@ -457,17 +488,23 @@ export class Workspace {
 
   private async writeAndOpen(path: string, file: VctFile): Promise<OpenResult> {
     const { bytes, preview } = await this.encode(file);
-    // An orphaned autosave would otherwise be offered as this new document's unsaved changes.
-    await this.discardAutosave(path);
-    let disk: DiskStamp | undefined;
+    await this.lockDoc(path);
     try {
-      disk = await writeExclusive(this.fs, path, bytes);
+      // An orphaned autosave would otherwise be offered as this new document's unsaved changes.
+      await this.discardAutosave(path);
+      let disk: DiskStamp | undefined;
+      try {
+        disk = await writeExclusive(this.fs, path, bytes);
+      } catch (e) {
+        if (isEexist(e)) throw new VectorError("FILE_EXISTS", path);
+        throw writeFailed(path, e);
+      }
+      const entry = this.register(path, { ...file, preview }, disk);
+      return { summary: await this.summary(entry), recoveredAvailable: false };
     } catch (e) {
-      if (isEexist(e)) throw new VectorError("FILE_EXISTS", path);
-      throw writeFailed(path, e);
+      await this.unlockDoc(path);
+      throw e;
     }
-    const entry = this.register(path, { ...file, preview }, disk);
-    return { summary: await this.summary(entry), recoveredAvailable: false };
   }
 
   // ---------- save ----------
@@ -492,6 +529,7 @@ export class Workspace {
     return this.tracked(entry, async () => {
       await entry.session.embedFontsUnlocked();
       const { bytes } = await this.encode(entry.session.file);
+      if (!sameFile) await this.lockDoc(target);
       let disk: DiskStamp | undefined;
       try {
         disk =
@@ -499,6 +537,7 @@ export class Workspace {
             ? await writeAtomic(this.fs, target, bytes, uniqueTmp(target))
             : await writeExclusive(this.fs, target, bytes);
       } catch (e) {
+        if (!sameFile) await this.unlockDoc(target);
         if (e instanceof VectorError) throw e;
         if (!sameFile && op.overwrite !== true && isEexist(e)) throw new VectorError("FILE_EXISTS", target);
         throw writeFailed(target, e);
@@ -511,10 +550,12 @@ export class Workspace {
       await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);
       entry.session.markSaved();
       if (target !== entry.path) {
-        this.sessions.delete(entry.path);
-        this.warned.delete(entry.path);
+        const oldPath = entry.path;
+        this.sessions.delete(oldPath);
+        this.warned.delete(oldPath);
         entry.path = target;
         this.sessions.set(target, entry);
+        await this.unlockDoc(oldPath);
       }
       return { path: target, bytes: bytes.byteLength };
     });
@@ -558,6 +599,7 @@ export class Workspace {
     this.warned.delete(op.path);
     this.openers.delete(op.path);
     if (op.discard === true) await this.discardAutosave(op.path);
+    await this.unlockDoc(op.path);
     return { path: op.path };
   }
 }

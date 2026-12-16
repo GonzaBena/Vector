@@ -125,7 +125,7 @@ describe("create", () => {
     expect(tmps).toHaveLength(1);
     expect(tmps[0]).not.toBe(`${p}.tmp`);
     expect(tmps[0]!.startsWith(`${p}.${process.pid}.`)).toBe(true);
-    expect(await readdir(dir)).toEqual(["a.vct"]);
+    expect((await readdir(dir)).sort()).toEqual(["a.vct", "a.vct.lock"]);
   });
 
   it("falls back to check + rename where link is unsupported (EPERM)", async () => {
@@ -137,9 +137,9 @@ describe("create", () => {
     const w = workspace({ link: eperm });
     await w.handle(createOp(p));
     expect(readVct(new Uint8Array(await readFile(p))).document.layers).toHaveLength(1);
-    expect(await readdir(dir)).toEqual(["a.vct"]);
+    expect((await readdir(dir)).sort()).toEqual(["a.vct", "a.vct.lock"]);
     await rejects(workspace({ link: eperm }).handle(createOp(p)), "FILE_EXISTS");
-    expect(await readdir(dir)).toEqual(["a.vct"]);
+    expect((await readdir(dir)).sort()).toEqual(["a.vct", "a.vct.lock"]);
   });
 
   it("moves an orphaned autosave to .discarded before writing", async () => {
@@ -276,7 +276,7 @@ describe("save", () => {
     expect(await exists(`${p}.tmp`)).toBe(false);
     expect(await exists(`${p}.autosave`)).toBe(true);
     expect(w.isDirty(p)).toBe(true);
-    expect((await readdir(dir)).sort()).toEqual(["a.vct", "a.vct.autosave"]);
+    expect((await readdir(dir)).sort()).toEqual(["a.vct", "a.vct.autosave", "a.vct.lock"]);
   });
 
   it("saveAs writes the new file and later operations go to the new path", async () => {
