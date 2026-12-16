@@ -13,6 +13,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 | **Plan 3a — Editor visual, base** (`@vector/editor`) | Editor en el navegador servido por `vector serve`: abrir/crear/guardar, rectángulo, elipse, línea, seleccionar/mover/escalar/rotar, propiedades, capas, atajos, ediciones de Claude en vivo y deshacibles | ✅ Terminado (2026-12-14) |
 | **Plan 3b — Editor visual, resto** | Cuadrícula y snapping, entrar a grupos y máscaras de recorte, Nodos y Pluma, Texto, importar/exportar desde la UI, panel de Variables, cortar/copiar/pegar y soltar imágenes | ✅ Terminado (2026-12-15) |
 | **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando, pluma continua, soltar PDF, fuentes de usuario, lock entre procesos y pulido | ✅ Terminado (2026-12-15) |
+| **Plan 4 — Pulido de UI 2** | Paneles colapsables y redimensionables, menú Ventana, Alinear, color y miniatura de capas, menú Imagen, guías, texto escalable al escribir, inputs con rueda y arrastre | 🚧 En curso (`docs/superpowers/plans/2026-12-16-editor-ui-polish-2.md`) |
 | **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI | Sin plan |
 
 ## Plan 2 — qué entregó
@@ -20,7 +21,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 - `@vector/server`: `Workspace` (sesiones por archivo, deshacer/rehacer, autosave y recuperación),
   render a PNG, exportación PDF/SVG/PNG, importación de imágenes y de PDF como capa de referencia,
   y el hub local (HTTP + WebSocket `/hub`) que enruta las operaciones al editor o al `Workspace`.
-- `@vector/mcp`: 22 herramientas MCP (archivo, lectura, edición, variables, historial, render,
+- `@vector/mcp`: 22 herramientas MCP (23 desde `resize_page`, agregada después de 3c) (archivo, lectura, edición, variables, historial, render,
   export, importación) con backend local, backend hub y cambio automático entre ambos.
 - Prueba punta a punta (`packages/mcp/test/e2e-box.test.ts`): la IA arma una caja completa solo
   con herramientas MCP, con el backend local y a través del hub.
@@ -99,6 +100,11 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
   - **Fuentes y pendientes de 3b**: navegación por teclado en `FontPicker`, botón `"Cargar fuente (.ttf / .otf)…"`, banner no bloqueante con fuente de reemplazo cuando falta una familia en el lienzo, protección `beforeunload` con edición de texto activa, y `Editar › Pegar` con soporte a imágenes del portapapeles del sistema vía `navigator.clipboard.read()`.
   - **Pulido de UX**: swatches de relleno/trazo de la toolbar sincronizados con la selección (`color`, `none`, `mixed`), zoom-out confiable en Linux/Hyprland (`Alt`/`AltGraph`/`Shift` + toggle `Acercar (+)` / `Alejar (−)` en la barra de contexto), foco limpio solo con `:focus-visible`, y marcador rojo `+` de desborde visible solo cuando la caja está seleccionada o en edición.
 - **Verificación**: suite completa (`pnpm test`, `pnpm typecheck`, `pnpm editor:build`) y E2E ampliada (`packages/editor/e2e/editor.e2e.ts`, 3/3 en verde).
+
+## Entre 3c y Plan 4
+
+- **Mesa de trabajo y tamaño de página:** herramienta `artboard` y tamaños predefinidos (`ui/page-presets.ts`), comandos de core `edit/page.ts` (`resizePageRectCommands`, `resizePageAnchorCommands`, `fitPageToContentCommands`), operación `resizePage` del servidor y herramienta MCP `resize_page` (23 herramientas MCP en total).
+- **Texto:** mejoras de la herramienta Texto (`tools/text.ts`, `edit/text-edit.ts`) y del panel de propiedades.
 
 ## Para retomar
 
