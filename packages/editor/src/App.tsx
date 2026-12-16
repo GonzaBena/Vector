@@ -25,6 +25,7 @@ import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
 import { PanelResizer } from "./ui/PanelResizer";
 import { PanelSection } from "./ui/PanelSection";
+import { useSectionDrag } from "./ui/use-section-drag";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
@@ -90,6 +91,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   const panelWidth = clampWidth(layoutSnap.width, windowWidth);
+  const sectionDrag = useSectionDrag(view.layout);
   const selected = useSyncExternalStore(selection.onChange, () => selection.ids);
   const aiEdit = useLastAiEdit();
   const state: EditorState = useMemo(() => ({ doc, view: viewSnap, selection: selected }), [doc, viewSnap, selected]);
@@ -169,7 +171,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
                 ›
               </button>
             </div>
-            <div className="panel-sections">
+            <div className="panel-sections" {...sectionDrag}>
               {layoutSnap.order
                 .filter((id) => !layoutSnap.hidden.includes(id))
                 .map((id) => (

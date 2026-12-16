@@ -121,6 +121,15 @@ export class LayoutState {
     this.update({ collapsed: toggled(this.snap.collapsed, id) });
   }
 
+  /** Puts `id` at `index` of the order (clamped; the others keep their relative order). */
+  moveSection(id: SectionId, index: number): void {
+    const rest = this.snap.order.filter((x) => x !== id);
+    const at = Math.min(rest.length, Math.max(0, Math.round(index)));
+    const order = [...rest.slice(0, at), id, ...rest.slice(at)];
+    if (order.every((x, i) => x === this.snap.order[i])) return;
+    this.update({ order });
+  }
+
   /** Shows every section again, unfolded in the default order; the width stays. */
   resetSections(): void {
     this.update({ order: DEFAULTS.order, hidden: DEFAULTS.hidden, collapsed: DEFAULTS.collapsed });

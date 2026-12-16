@@ -94,6 +94,25 @@ describe("LayoutState", () => {
     expect(snap.collapsed).toEqual(["variables"]);
   });
 
+  it("moves a section to an index and keeps the order for the next session", () => {
+    const store = memoryStorage();
+    const layout = new LayoutState(store);
+    layout.moveSection("capas", 0);
+    expect(layout.getSnapshot().order).toEqual(["capas", "propiedades", "variables"]);
+    layout.moveSection("propiedades", 99);
+    expect(layout.getSnapshot().order).toEqual(["capas", "variables", "propiedades"]);
+    expect(new LayoutState(store).getSnapshot().order).toEqual(["capas", "variables", "propiedades"]);
+  });
+
+  it("does not notify when a section is already where it is sent", () => {
+    const layout = new LayoutState(memoryStorage());
+    const fn = vi.fn();
+    layout.subscribe(fn);
+    layout.moveSection("propiedades", 0);
+    layout.moveSection("capas", 2);
+    expect(fn).not.toHaveBeenCalled();
+  });
+
   it("restores the default sections but keeps the width", () => {
     const layout = new LayoutState(memoryStorage());
     layout.setWidth(400, 1600);
