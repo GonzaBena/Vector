@@ -24,6 +24,7 @@ import { EmptyState } from "./ui/EmptyState";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
 import { PanelResizer } from "./ui/PanelResizer";
+import { PanelSection } from "./ui/PanelSection";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
@@ -74,14 +75,13 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   const actions = useMemo(() => registry ?? defaultRegistry(flows, clipboard), [registry, flows, clipboard]);
   const { home } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const [selection] = useState(() => new Selection());
-  const [tab, setTab] = useState<"props" | "vars">("props");
   // The canvas publishes its text measurer here (it has the fonts); the context bar reads it.
   const [measure] = useState<{ current: MeasureText }>(() => ({ current: measureFrame }));
   // Likewise its font loader, for the properties panel.
   const [fonts] = useState<{ current: FontSupport | undefined }>(() => ({ current: undefined }));
   const doc = useDocSnapshot();
   const viewSnap = useSyncExternalStore(view.subscribe, view.getSnapshot);
-  const layoutSnap = useSyncExternalStore(view.layout.subscribe, view.layout.getSnapshot);
+  const layoutSnap = viewSnap.layout;
   // A smaller window than the one the width was saved in: the panel shrinks with it.
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   useEffect(() => {
@@ -164,25 +164,22 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
         {viewSnap.panel && (
           <aside className="side-panel" style={{ width: panelWidth }}>
             <PanelResizer layout={view.layout} width={panelWidth} />
-            <div className="tabs-row">
-              <div role="tablist" className="tabs">
-                <button type="button" role="tab" className="tab" aria-selected={tab === "props"} onClick={() => setTab("props")}>
-                  Propiedades
-                </button>
-                <button type="button" role="tab" className="tab" aria-selected={tab === "vars"} onClick={() => setTab("vars")}>
-                  Variables
-                </button>
-              </div>
+            <div className="panel-bar">
               <button type="button" className="panel-hide" aria-label="Ocultar panel" title="Ocultar panel (F7)" onClick={() => view.togglePanel()}>
                 ›
               </button>
             </div>
-            {tab === "props" ? (
-              <PropertiesPanel selection={selection} measure={measure} fonts={fonts} />
-            ) : (
-              <VariablesPanel flows={flows} selection={selection} />
-            )}
-            <LayersPanel selection={selection} registry={actions} />
+            <div className="panel-sections">
+              {layoutSnap.order
+                .filter((id) => !layoutSnap.hidden.includes(id))
+                .map((id) => (
+                  <PanelSection key={id} id={id} layout={view.layout} collapsed={layoutSnap.collapsed.includes(id)}>
+                    {id === "propiedades" && <PropertiesPanel selection={selection} measure={measure} fonts={fonts} />}
+                    {id === "variables" && <VariablesPanel flows={flows} selection={selection} />}
+                    {id === "capas" && <LayersPanel selection={selection} registry={actions} />}
+                  </PanelSection>
+                ))}
+            </div>
           </aside>
         )}
       </div>

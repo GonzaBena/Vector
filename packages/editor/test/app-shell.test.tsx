@@ -28,11 +28,11 @@ describe("App shell", () => {
     expect(opened).not.toHaveBeenCalled();
   });
 
-  it("shows the six menus", () => {
+  it("shows the seven menus", () => {
     renderApp();
     const nav = screen.getByRole("navigation", { name: "Menú principal" });
     const names = within(nav).getAllByRole("button").map((b) => b.textContent);
-    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Configuración", "Ayuda"]);
+    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Ventana", "Configuración", "Ayuda"]);
   });
 
   it("shows the tools with their letter", () => {
@@ -56,15 +56,15 @@ describe("App shell", () => {
     expect(within(tools).getByRole("button", { name: "Seleccionar (V)" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("shows the Propiedades and Variables tabs; Variables switches the panel", () => {
+  it("shows the Propiedades, Variables and Capas sections; Variables starts folded and unfolds", () => {
     renderApp();
-    const props = screen.getByRole("tab", { name: "Propiedades" });
-    const vars = screen.getByRole("tab", { name: "Variables" });
-    expect(props.getAttribute("aria-selected")).toBe("true");
-    expect((vars as HTMLButtonElement).disabled).toBe(false);
+    const props = screen.getByRole("button", { name: "Propiedades" });
+    const vars = screen.getByRole("button", { name: "Variables" });
+    expect(props.getAttribute("aria-expanded")).toBe("true");
+    expect(vars.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(vars);
-    expect(vars.getAttribute("aria-selected")).toBe("true");
-    expect(props.getAttribute("aria-selected")).toBe("false");
+    expect(vars.getAttribute("aria-expanded")).toBe("true");
+    expect(props.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("lays out the design regions", () => {

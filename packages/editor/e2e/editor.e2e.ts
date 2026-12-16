@@ -249,7 +249,7 @@ test("import, clip mask, text with variable, pen path, copy/paste, save and expo
     .toBe(true);
 
   // 4. Variables › + Variable: numero (texto, 07).
-  await page.getByRole("tab", { name: "Variables" }).click();
+  await page.getByRole("button", { name: "Variables", exact: true }).click();
   await page.getByRole("button", { name: "+ Variable" }).click();
   const form = page.getByRole("group", { name: "Nueva variable" });
   await form.getByRole("textbox", { name: "Nombre de la variable" }).fill("numero");

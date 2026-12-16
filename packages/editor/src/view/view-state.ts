@@ -1,7 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { PageAnchor, Point } from "@vector/core";
 import type { ToolId } from "../tools/types";
-import { LayoutState } from "./layout-state";
+import { LayoutState, type LayoutData } from "./layout-state";
 import { Preferences, type PreferencesData } from "./preferences";
 import { Viewport } from "./viewport";
 
@@ -22,6 +22,8 @@ export type ViewSnapshot = {
   grid: boolean;
   /** User preferences (nudge steps, grid spacing). */
   prefs: PreferencesData;
+  /** The side panel's width and sections. */
+  layout: LayoutData;
 };
 
 /**
@@ -74,7 +76,11 @@ export class ViewState {
       snap: true,
       grid: false,
       prefs: prefs.getSnapshot(),
+      layout: layout.getSnapshot(),
     };
+    this.layout.subscribe(() => {
+      this.update({ layout: this.layout.getSnapshot() });
+    });
     this.viewport.onChange(() => {
       if (this.viewport.zoom !== this.snap.zoom) this.update({ zoom: this.viewport.zoom });
     });

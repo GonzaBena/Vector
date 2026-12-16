@@ -125,7 +125,6 @@ export function VariablesPanel({ flows, selection }: Props) {
   return (
     <div className="props variables">
       <div className="layers-head">
-        <span className="prop-title">Variables</span>
         <button type="button" className="btn" aria-expanded={adding} onClick={() => setAdding(!adding)}>
           + Variable
         </button>

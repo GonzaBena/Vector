@@ -53,6 +53,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["object.hide", "Ocultar"],
     ["object.show", "Mostrar"],
   ],
+  ventana: [],
   configuracion: [
     ["settings.preferences", "Preferencias…", "Ctrl+,"],
     ["settings.shortcuts", "Atajos de teclado…"],
@@ -75,6 +76,7 @@ export const MENU_SEPARATORS: ReadonlySet<string> = new Set([
   "edit.selectAll",
   "view.rulers",
   "view.panel",
+  "window.reset",
   "settings.server",
 ]);
 

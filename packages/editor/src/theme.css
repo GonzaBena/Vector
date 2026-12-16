@@ -728,14 +728,10 @@ label:has(> input:disabled) {
   box-sizing: border-box;
 }
 
-.tabs-row {
+.panel-bar {
   display: flex;
-  align-items: stretch;
+  justify-content: flex-end;
   border-bottom: 1px solid var(--border-2);
-}
-.tabs {
-  flex: 1;
-  display: flex;
 }
 .panel-hide,
 .panel-tab {
@@ -747,6 +743,7 @@ label:has(> input:disabled) {
 }
 .panel-hide {
   width: 28px;
+  height: 22px;
 }
 .panel-hide:hover,
 .panel-tab:hover {
@@ -783,22 +780,39 @@ label:has(> input:disabled) {
   opacity: 0.55;
   outline: none;
 }
-.tab {
+/* The panel's sections: a folding header and its content, scrolling together. */
+.panel-sections {
   flex: 1;
-  height: 34px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.panel-section {
+  border-bottom: 1px solid var(--border-2);
+}
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
   border: 0;
-  border-bottom: 2px solid transparent;
   background: transparent;
-  color: var(--text-2);
-  font: 500 12px Inter, sans-serif;
-}
-.tab[aria-selected="true"] {
   color: var(--text);
-  font-weight: 600;
-  border-bottom-color: var(--accent);
+  font: 600 12px Inter, sans-serif;
+  text-align: left;
+  cursor: pointer;
 }
-.tab:disabled {
+.section-head:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.section-head .chev {
+  width: 10px;
   color: var(--text-dim);
+  font-size: 10px;
+}
+.panel-section .props {
+  border-bottom: 0;
 }
 
 .props {

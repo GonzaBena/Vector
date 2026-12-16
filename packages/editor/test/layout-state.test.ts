@@ -66,6 +66,43 @@ describe("LayoutState", () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it("starts with every section shown, in order, and only Variables folded", () => {
+    const snap = new LayoutState(memoryStorage()).getSnapshot();
+    expect(snap.order).toEqual(["propiedades", "variables", "capas"]);
+    expect(snap.hidden).toEqual([]);
+    expect(snap.collapsed).toEqual(["variables"]);
+  });
+
+  it("hides and folds sections, and keeps both for the next session", () => {
+    const store = memoryStorage();
+    const layout = new LayoutState(store);
+    layout.toggleHidden("capas");
+    layout.toggleCollapsed("variables");
+    layout.toggleCollapsed("propiedades");
+    const again = new LayoutState(store).getSnapshot();
+    expect(again.hidden).toEqual(["capas"]);
+    expect(again.collapsed).toEqual(["propiedades"]);
+    layout.toggleHidden("capas");
+    expect(layout.getSnapshot().hidden).toEqual([]);
+  });
+
+  it("drops unknown or repeated section ids from saved data and completes the order", () => {
+    const raw = JSON.stringify({ order: ["capas", "capas", "nada"], hidden: ["x", "variables", "variables"], collapsed: 7 });
+    const snap = new LayoutState(memoryStorage({ [LAYOUT_KEY]: raw })).getSnapshot();
+    expect(snap.order).toEqual(["capas", "propiedades", "variables"]);
+    expect(snap.hidden).toEqual(["variables"]);
+    expect(snap.collapsed).toEqual(["variables"]);
+  });
+
+  it("restores the default sections but keeps the width", () => {
+    const layout = new LayoutState(memoryStorage());
+    layout.setWidth(400, 1600);
+    layout.toggleHidden("capas");
+    layout.resetSections();
+    expect(layout.getSnapshot().hidden).toEqual([]);
+    expect(layout.getSnapshot().width).toBe(400);
+  });
+
   it("resets to the default width", () => {
     const layout = new LayoutState(memoryStorage());
     layout.setWidth(400, 1600);

@@ -1,3 +1,4 @@
+import { SECTION_IDS, SECTION_LABELS } from "../view/layout-state";
 import { zoomStep } from "../view/viewport";
 import type { ViewState } from "../view/view-state";
 import type { Action, ActionRegistry, EditorState } from "./registry";
@@ -104,4 +105,33 @@ export function registerViewActions(r: ActionRegistry): void {
     { id: "view.pan.altDown.far", label: "Desplazar abajo", shortcut: "Shift+Alt+ArrowDown", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(0, -160) },
   ];
   for (const a of actions) r.register(a);
+  registerWindowActions(r);
+}
+
+/** The Ventana menu: one checkable entry per panel section, and the reset. */
+function registerWindowActions(r: ActionRegistry): void {
+  for (const id of SECTION_IDS) {
+    r.register({
+      id: `window.${id}`,
+      label: SECTION_LABELS[id],
+      menu: "ventana",
+      enabled: () => true,
+      checked: (s) => !s.view.layout.hidden.includes(id),
+      run: ({ view }) => {
+        // A section brought back into a hidden panel has to be seen.
+        if (!view.getSnapshot().panel && view.getSnapshot().layout.hidden.includes(id)) view.togglePanel();
+        view.layout.toggleHidden(id);
+      },
+    });
+  }
+  r.register({
+    id: "window.reset",
+    label: "Restablecer disposición",
+    menu: "ventana",
+    enabled: () => true,
+    run: ({ view }) => {
+      view.layout.resetSections();
+      view.layout.resetWidth();
+    },
+  });
 }

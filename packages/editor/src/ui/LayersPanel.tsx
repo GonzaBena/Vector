@@ -513,7 +513,6 @@ export function LayersPanel({ selection, registry }: Props) {
   return (
     <>
       <div className="layers-head">
-        <span className="prop-title">Capas</span>
         <button type="button" className="btn" disabled={doc === null} onClick={addLayer}>
           + Capa
         </button>

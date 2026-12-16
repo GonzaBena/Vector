@@ -4,9 +4,33 @@ export const DEFAULT_PANEL_WIDTH = 300;
 export const MIN_PANEL_WIDTH = 200;
 export const MAX_PANEL_WIDTH = 480;
 
+/** The sections of the side panel, in their default order. */
+export const SECTION_IDS = ["propiedades", "variables", "capas"] as const;
+export type SectionId = (typeof SECTION_IDS)[number];
+
+export const SECTION_LABELS: Record<SectionId, string> = {
+  propiedades: "Propiedades",
+  variables: "Variables",
+  capas: "Capas",
+};
+
 export type LayoutData = {
   /** The side panel's width in px. */
   width: number;
+  /** The sections from top to bottom (hidden ones keep their place). */
+  order: readonly SectionId[];
+  /** Sections the Ventana menu has turned off. */
+  hidden: readonly SectionId[];
+  /** Sections folded to their header. */
+  collapsed: readonly SectionId[];
+};
+
+const DEFAULTS: LayoutData = {
+  width: DEFAULT_PANEL_WIDTH,
+  order: SECTION_IDS,
+  hidden: [],
+  // Variables used to be behind a tab: it starts folded so the panel looks as it did.
+  collapsed: ["variables"],
 };
 
 /**
@@ -17,6 +41,26 @@ export function clampWidth(px: number, windowWidth: number): number {
   if (!Number.isFinite(px)) return DEFAULT_PANEL_WIDTH;
   const max = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, Math.floor(windowWidth / 2)));
   return Math.round(Math.min(max, Math.max(MIN_PANEL_WIDTH, px)));
+}
+
+const isSection = (v: unknown): v is SectionId => (SECTION_IDS as readonly unknown[]).includes(v);
+
+/** The known section ids of `raw`, each once, in its order; `fallback` when `raw` is not a list. */
+function sections(raw: unknown, fallback: readonly SectionId[]): SectionId[] {
+  if (!Array.isArray(raw)) return [...fallback];
+  return [...new Set(raw.filter(isSection))];
+}
+
+function sanitize(raw: Record<string, unknown>): LayoutData {
+  const order = sections(raw.order, SECTION_IDS);
+  for (const id of SECTION_IDS) if (!order.includes(id)) order.push(id);
+  return {
+    // The window may be smaller than when it was saved: `App` clamps again to the current one.
+    width: typeof raw.width === "number" ? clampWidth(raw.width, Infinity) : DEFAULT_PANEL_WIDTH,
+    order,
+    hidden: sections(raw.hidden, DEFAULTS.hidden),
+    collapsed: sections(raw.collapsed, DEFAULTS.collapsed),
+  };
 }
 
 function storage(): Storage | null {
@@ -30,16 +74,17 @@ function storage(): Storage | null {
 function load(store: Storage | null): LayoutData {
   try {
     const raw = store?.getItem(LAYOUT_KEY);
-    if (!raw) return { width: DEFAULT_PANEL_WIDTH };
+    if (!raw) return DEFAULTS;
     const parsed = JSON.parse(raw) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { width: DEFAULT_PANEL_WIDTH };
-    const { width } = parsed as { width?: unknown };
-    // The window may be smaller than when it was saved: `App` clamps again to the current one.
-    return { width: typeof width === "number" ? clampWidth(width, Infinity) : DEFAULT_PANEL_WIDTH };
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return DEFAULTS;
+    return sanitize(parsed as Record<string, unknown>);
   } catch {
-    return { width: DEFAULT_PANEL_WIDTH };
+    return DEFAULTS;
   }
 }
+
+const toggled = (list: readonly SectionId[], id: SectionId): SectionId[] =>
+  list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 
 /**
  * How the editor lays out its panels, kept in `localStorage` (`vector.layout.v1`) like the
@@ -68,8 +113,27 @@ export class LayoutState {
     this.update({ width: DEFAULT_PANEL_WIDTH });
   }
 
-  private update(next: LayoutData): void {
-    if (next.width === this.snap.width) return;
+  toggleHidden(id: SectionId): void {
+    this.update({ hidden: toggled(this.snap.hidden, id) });
+  }
+
+  toggleCollapsed(id: SectionId): void {
+    this.update({ collapsed: toggled(this.snap.collapsed, id) });
+  }
+
+  /** Shows every section again, unfolded in the default order; the width stays. */
+  resetSections(): void {
+    this.update({ order: DEFAULTS.order, hidden: DEFAULTS.hidden, collapsed: DEFAULTS.collapsed });
+  }
+
+  private update(patch: Partial<LayoutData>): void {
+    const next = { ...this.snap, ...patch };
+    const same =
+      next.width === this.snap.width &&
+      next.order === this.snap.order &&
+      next.hidden === this.snap.hidden &&
+      next.collapsed === this.snap.collapsed;
+    if (same) return;
     this.snap = next;
     try {
       this.store?.setItem(LAYOUT_KEY, JSON.stringify(next));
