@@ -1887,23 +1887,6 @@ textarea.vin {
   gap: 10px;
   min-width: 300px;
 }
-.anchor-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 18px);
-  grid-template-rows: repeat(3, 18px);
-  gap: 3px;
-}
-.anchor {
-  padding: 0;
-  border: 1px solid var(--btn-border);
-  border-radius: 3px;
-  background: transparent;
-}
-.anchor.on {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-
 .info-dl {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -1978,4 +1961,16 @@ button:focus-visible {
 .mi.dan:not(:disabled):focus-visible {
   background: var(--danger);
   color: #fff;
+}
+
+/* Keyboard focus on the controls added with the panel sections and guides. */
+.anchor-cell:focus-visible,
+.panel-section > button:focus-visible,
+.align-row button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.ruler-top,
+.ruler-left {
+  touch-action: none;
 }

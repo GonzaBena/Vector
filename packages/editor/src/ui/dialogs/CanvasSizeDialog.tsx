@@ -100,7 +100,7 @@ export function CanvasSizeDialog({ flows, view }: { flows: FileFlows; view: View
                 aria-checked={anchor === a}
                 aria-label={ANCHOR_NAMES[a]}
                 title={ANCHOR_NAMES[a]}
-                className={anchor === a ? "anchor on" : "anchor"}
+                className={anchor === a ? "anchor-cell active" : "anchor-cell"}
                 onClick={() => setAnchor(a)}
               />
             ))}
