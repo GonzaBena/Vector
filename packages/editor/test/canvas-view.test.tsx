@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createRect } from "@vector/core";
+import { createRect, createText } from "@vector/core";
 import { App } from "../src/App";
 import type { FileApi } from "../src/net/api";
 import { ROTATE_CURSOR } from "../src/view/cursors";
@@ -525,5 +525,39 @@ describe("dropping files", () => {
     expect(api.pdfInfoBytes).not.toHaveBeenCalled();
     expect(hub.requests.some((r) => r.op === "importPdf")).toBe(false);
     expect(notices).toEqual([expect.objectContaining({ kind: "error", message: expect.stringMatching(/45 MB/) })]);
+  });
+});
+
+describe("missing fonts fallback and beforeunload text guard", () => {
+  it("renders a document with a missing font without fatal error and shows a non-blocking banner", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ code: "FONT_NOT_FOUND" }), { status: 404 }));
+    const { store, hub } = fakeStore();
+    hub.document.layers[0]!.children = [
+      createText({ content: "Hola", font: { family: "FuenteFantasma", weight: 400, style: "normal", size: 12 } }),
+    ];
+    render(<App store={store} api={idleApi} />);
+    await act(async () => {
+      await store.open(hub.path);
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await frame();
+    expect(screen.queryByText(/No se puede dibujar el documento/)).toBeNull();
+    const banner = await screen.findByText(/Falta la fuente «FuenteFantasma» · mostrando con reemplazo/);
+    expect(banner).toBeTruthy();
+    fetchMock.mockRestore();
+  });
+
+  it("beforeunload calls preventDefault while an uncommitted text edit has changes even on a clean document", async () => {
+    await openApp();
+    key({ key: "t" });
+    const canvas = screen.getByLabelText("Lienzo");
+    fireEvent.pointerDown(canvas, { clientX: 300, clientY: 300, button: 0, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { clientX: 300, clientY: 300, button: 0, pointerId: 1 });
+    const field = screen.getByLabelText("Editor de texto");
+    fireEvent.input(field, { target: { value: "Texto sin confirmar" } });
+
+    const ev = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
   });
 });

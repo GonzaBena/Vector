@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createDocument, createText, type TextNode, type VectorDocument } from "@vector/core";
 import type { DocStore } from "../src/doc/doc-store";
@@ -27,7 +27,14 @@ const FAMILIES = [
   { family: "Noto Serif", faces: [300, 400, 600].map((weight) => ({ weight, style: "normal" as const })).concat([{ weight: 400, style: "italic" as never }]) },
 ];
 
-function setup(nodes: TextNode[], ids = nodes.map((n) => n.id), assets: VectorDocument["assets"] = {}, families = FAMILIES, ensure = true) {
+function setup(
+  nodes: TextNode[],
+  ids = nodes.map((n) => n.id),
+  assets: VectorDocument["assets"] = {},
+  families = FAMILIES,
+  ensure = true,
+  extraFonts: Partial<FontSupport> = {},
+) {
   const doc = createDocument();
   doc.layers[0]!.children = nodes;
   doc.assets = assets;
@@ -39,6 +46,7 @@ function setup(nodes: TextNode[], ids = nodes.map((n) => n.id), assets: VectorDo
     current: {
       ensureFont: async (...a) => (ensured.push(a), ensure),
       listFonts: async () => families,
+      ...extraFonts,
     },
   };
   render(
@@ -287,5 +295,59 @@ describe("text section: faces and edit sessions", () => {
     await settle();
     expect(store.execs).toHaveLength(1);
     expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { content: "Cambiado" } }]);
+  });
+
+  it("FontPicker keyboard navigation: ArrowDown twice + Enter picks the 3rd family and updates aria-activedescendant", async () => {
+    const t = sans();
+    const families = [
+      ...FAMILIES,
+      { family: "Roboto", faces: [{ weight: 400, style: "normal" as const }] },
+    ];
+    const { store } = setup([t], undefined, {}, families);
+    await settle();
+    fireEvent.click(within(group("Fuente")).getByRole("button", { name: "Fuente" }));
+    const search = screen.getByRole("textbox", { name: "Buscar fuente" });
+    const opts = within(screen.getByRole("listbox", { name: "Fuentes" })).getAllByRole("option");
+    expect(opts.map((o) => o.textContent)).toEqual(["Noto Sans", "Noto Serif", "Roboto"]);
+    expect(search.getAttribute("aria-activedescendant")).toBe(opts[0]!.id);
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(search.getAttribute("aria-activedescendant")).toBe(opts[1]!.id);
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(search.getAttribute("aria-activedescendant")).toBe(opts[2]!.id);
+    fireEvent.keyDown(search, { key: "Enter" });
+    await settle();
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: t.id, patch: { font: { family: "Roboto", weight: 400, style: "normal", size: 12 } } },
+    ]);
+  });
+
+  it("FontPicker uploads a user .ttf font via uploadFont, refreshes listFonts and applies the uploaded family", async () => {
+    const t = sans();
+    let currentFamilies = [...FAMILIES];
+    const listFontsMock = vi.fn(async () => currentFamilies);
+    const uploadFontMock = vi.fn(async (name: string, _data: string) => {
+      currentFamilies = [...FAMILIES, { family: "Mi Fuente", faces: [{ weight: 400, style: "normal" as const }] }];
+      return { family: "Mi Fuente", weight: 400, style: "normal" as const, name };
+    });
+    const { store } = setup([t], undefined, {}, FAMILIES, true, {
+      listFonts: listFontsMock,
+      uploadFont: uploadFontMock,
+    });
+    await settle();
+    fireEvent.click(within(group("Fuente")).getByRole("button", { name: "Fuente" }));
+    expect(screen.getByRole("button", { name: /Cargar fuente/ })).toBeTruthy();
+    const input = screen.getByLabelText("Archivo de fuente") as HTMLInputElement;
+    const file = new File([new Uint8Array([0, 1, 2, 3])], "MiFuente.ttf", { type: "font/ttf" });
+    fireEvent.change(input, { target: { files: [file] } });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(uploadFontMock).toHaveBeenCalledWith("MiFuente.ttf", expect.any(String));
+    expect(listFontsMock).toHaveBeenCalledWith({ refresh: true });
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: t.id, patch: { font: { family: "Mi Fuente", weight: 400, style: "normal", size: 12 } } },
+    ]);
   });
 });

@@ -6,7 +6,6 @@ import {
   createRect,
   createReference,
   createText,
-  ExportError,
   FontLibrary,
   type SceneNode,
   type VectorDocument,
@@ -134,12 +133,12 @@ describe("drawScene", () => {
     createElement.mockRestore();
   });
 
-  it("text without its font: the page is drawn and the error is returned, nothing thrown", () => {
+  it("text without its font: draws the page and a dashed placeholder without returning a fatal error", () => {
     const ctx = recordingContext();
     const r = drawScene(ctx, docOf([createText({ content: "Hola" })]), viewport(1, 0, 0), noAssets());
-    expect(r).toBeInstanceOf(ExportError);
-    expect((r as ExportError).code).toBe("MISSING_FONT");
+    expect(r).toBeNull();
     expect(ctx.calls.filter((c) => c.name === "fillRect")).toHaveLength(2);
+    expect(ctx.calls.some((c) => c.name === "setLineDash")).toBe(true);
   });
 });
 

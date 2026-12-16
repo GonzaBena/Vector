@@ -18,6 +18,8 @@ export type SceneAssets = {
   images: ReadonlyMap<string, unknown>;
   references: ReadonlyMap<string, unknown>;
   fonts: FontLibrary;
+  /** Optional fallback font library used when a text's family is missing. */
+  fallbackFonts?: FontLibrary;
   /** Drawn for an image whose bytes are not there (yet). */
   missingImage: unknown;
 };
@@ -103,6 +105,8 @@ export function drawScene(
       references: new Map(assets.references),
       includeReferences: true,
       background: null,
+      allowMissingFonts: true,
+      ...(assets.fallbackFonts ? { fallbackFont: assets.fallbackFonts } : {}),
       layer: layerFactory(ctx),
     });
     return null;

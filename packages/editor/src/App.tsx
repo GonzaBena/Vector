@@ -13,6 +13,7 @@ import type { DocStore } from "./doc/doc-store";
 import { DocStoreContext, useDocSnapshot } from "./doc/store-context";
 import { Clipboard } from "./edit/clipboard";
 import { Selection } from "./edit/selection";
+import { hasPendingTextEdit } from "./edit/text-edit";
 import { serverApi, type FileApi } from "./net/api";
 import { measureFrame, type FontSupport, type MeasureText } from "./tools/types";
 import { CanvasView } from "./ui/CanvasView";
@@ -121,16 +122,17 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
     document.title = doc.path === null ? "Vector" : `${doc.dirty ? "• " : ""}${baseName(doc.path)} — Vector`;
   }, [doc.path, doc.dirty]);
 
-  // With unsaved changes the browser asks before leaving the page (Ctrl+W in a tab closes it).
+  // With unsaved changes (or an active uncommitted text edit) the browser asks before leaving the page.
   useEffect(() => {
-    if (doc.path === null || !doc.dirty) return;
+    if (doc.path === null) return;
     const onUnload = (e: BeforeUnloadEvent) => {
+      if (!store.getSnapshot().dirty && !hasPendingTextEdit()) return;
       e.preventDefault();
       e.returnValue = "";
     };
     window.addEventListener("beforeunload", onUnload);
     return () => window.removeEventListener("beforeunload", onUnload);
-  }, [doc.path, doc.dirty]);
+  }, [doc.path, store]);
 
   return (
     <div className="app">

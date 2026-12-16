@@ -1,6 +1,6 @@
 import type { Box, FontLibrary, Guide, Matrix, Point, Subpath, TextNode } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
-import type { FontFamily } from "../net/api";
+import type { FontFamily, UploadedFont } from "../net/api";
 import type { Selection } from "../edit/selection";
 import type { Snapper } from "../edit/snapper";
 import type { ContextMenuEntry } from "../ui/ContextMenu";
@@ -53,11 +53,12 @@ export type ToolPointer = {
 export type TextSupport = {
   fonts: FontLibrary;
   ensureFont(family: string, weight: number, style: "normal" | "italic"): Promise<boolean>;
-  listFonts(): Promise<FontFamily[]>;
+  listFonts(opts?: { refresh?: boolean }): Promise<FontFamily[]>;
+  uploadFont?(name: string, data: string): Promise<UploadedFont>;
 };
 
-/** What the properties panel needs of the fonts: the canvas's face loader and the server's list. */
-export type FontSupport = Pick<TextSupport, "ensureFont" | "listFonts">;
+/** What the properties panel needs of the fonts: the canvas's face loader, the server's list and user upload. */
+export type FontSupport = Pick<TextSupport, "ensureFont" | "listFonts" | "uploadFont">;
 
 /** The laid-out box of a text node in its local space. */
 export type MeasureText = (n: TextNode) => Box;

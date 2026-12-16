@@ -79,11 +79,31 @@ export function placeImages(
   });
 }
 
+/** Reads PNG/JPG images from the system clipboard via the async Clipboard API (silent empty fallback). */
+async function readSystemClipboardImages(): Promise<File[]> {
+  const clip = globalThis.navigator?.clipboard;
+  if (typeof clip?.read !== "function") return [];
+  try {
+    const items = await clip.read();
+    const files: File[] = [];
+    for (const item of items) {
+      const mime = item.types.find((t) => t === "image/png" || t === "image/jpeg");
+      if (mime === undefined) continue;
+      const blob = await item.getType(mime);
+      const ext = mime === "image/png" ? "png" : "jpg";
+      files.push(new File([blob], `pegado.${ext}`, { type: mime }));
+    }
+    return files;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Editar → Cortar, Copiar, Pegar, Pegar en el mismo lugar. From the keyboard they run from the
  * `copy`/`cut`/`paste` events (`installClipboardEvents`), not from keydown (`viaEvent`); the menu runs them here.
  */
-export function registerClipboardActions(r: ActionRegistry, clipboard: Clipboard): void {
+export function registerClipboardActions(r: ActionRegistry, clipboard: Clipboard, imageSize?: ImageSize): void {
   const actions: Action[] = [
     { id: "edit.cut", label: "Cortar", menu: "editar", shortcut: "Ctrl+X", viaEvent: true, enabled: hasSelection, run: (ctx) => cutSelection(ctx, clipboard) },
     { id: "edit.copy", label: "Copiar", menu: "editar", shortcut: "Ctrl+C", viaEvent: true, enabled: hasSelection, run: (ctx) => void copySelection(ctx, clipboard) },
@@ -93,8 +113,15 @@ export function registerClipboardActions(r: ActionRegistry, clipboard: Clipboard
       menu: "editar",
       shortcut: "Ctrl+V",
       viaEvent: true,
-      enabled: (s) => s.doc.document !== null && !clipboard.empty,
-      run: (ctx) => pasteInternal(ctx, clipboard, false),
+      enabled: (s) => s.doc.document !== null && (!clipboard.empty || typeof globalThis.navigator?.clipboard?.read === "function"),
+      run: async (ctx) => {
+        const images = await readSystemClipboardImages();
+        if (images.length > 0) {
+          await placeImages(ctx, images, "Pegar", undefined, imageSize);
+          return;
+        }
+        await pasteInternal(ctx, clipboard, false);
+      },
     },
     {
       id: "edit.pasteInPlace",

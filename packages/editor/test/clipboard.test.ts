@@ -329,3 +329,46 @@ describe("where new objects go", () => {
     expect(s.fake.ops.at(-1)).toMatchObject({ op: "importPdf", parentId: "bottom", label: "Importar" });
   });
 });
+
+describe("edit.paste from menu with navigator.clipboard.read", () => {
+  it("inserts an image/png blob from navigator.clipboard.read via placeImages", async () => {
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 20, height: 10, close() {} }));
+    const read = vi.fn(async () => [
+      {
+        types: ["image/png"],
+        getType: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }),
+      },
+    ]);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { read } });
+    try {
+      const s = setup();
+      expect(s.registry.get("edit.paste")!.enabled({ doc: s.fake.getSnapshot(), view: s.ctx.view.getSnapshot(), selection: [] })).toBe(true);
+      await s.run("edit.paste");
+      expect(read).toHaveBeenCalledTimes(1);
+      const op = s.fake.ops.at(-1)!;
+      expect(op).toMatchObject({ op: "pasteNodes", label: "Pegar" });
+      expect((op.assets as { mime: string }[])[0]!.mime).toBe("image/png");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls back silently to the internal clipboard when navigator.clipboard.read rejects", async () => {
+    const read = vi.fn(async () => {
+      throw new DOMException("NotAllowedError");
+    });
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { read } });
+    try {
+      const r = createRect({ name: "interno" });
+      const s = setup(() => [r]);
+      await s.clipboard.copy(s.fake.doc, "/tmp/caja.vct", [r.id]);
+      await s.run("edit.paste");
+      expect(read).toHaveBeenCalledTimes(1);
+      const op = s.fake.ops.at(-1)!;
+      expect(op).toMatchObject({ op: "pasteNodes", label: "Pegar" });
+      expect((op.nodes as { name?: string }[])[0]!.name).toBe("interno");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

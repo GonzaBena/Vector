@@ -1,5 +1,5 @@
 import { FontLibrary, type SceneNode, type TextNode, type VectorDocument } from "@vector/core";
-import { fetchAsset, fetchFont, fetchReference } from "../net/api";
+import { fetchAsset, fetchFont, fetchReference, listFonts, type FontFamily } from "../net/api";
 
 /** Raster resolution for reference pages at `zoom`: clamp(round(150 · zoom), 36, 300) dpi. */
 export function referenceDpi(zoom: number): number {
@@ -12,9 +12,12 @@ export type AssetDeps = {
   decode(data: Blob): Promise<ImageBitmap>;
   /** The bytes of a system font face (default: the server's `/api/fonts/file`). */
   fetchFont?(family: string, weight: number, style: "normal" | "italic"): Promise<Uint8Array>;
+  /** The system font families (default: the server's `/api/fonts`). */
+  listFonts?(): Promise<FontFamily[]>;
 };
 
 const DEFAULT_DEPS: AssetDeps = { fetchAsset, fetchReference, decode: (b) => createImageBitmap(b) };
+const FALLBACK_PREFERENCE = ["Noto Sans", "DejaVu Sans", "Liberation Sans", "Inter", "Arial", "Ubuntu"];
 
 /** Every text node of `nodes`, in any group. */
 function textNodes(nodes: readonly SceneNode[], out: TextNode[]): void {
@@ -47,11 +50,14 @@ export class AssetCache {
   /** Keyed `${assetId}#${page}`, as renderToContext expects. */
   readonly references = new Map<string, ImageBitmap>();
   readonly fonts = new FontLibrary();
+  /** Replacement system font library used when a document text's family is missing. */
+  readonly fallbackFonts = new FontLibrary();
   private readonly refInfo = new Map<string, RefEntry>();
   private readonly have = new Set<string>();
   private readonly failed = new Set<string>();
   private readonly pending = new Set<string>();
   private readonly system = new Map<string, Promise<boolean>>();
+  private fallbackJob: Promise<void> | null = null;
   private readonly listeners = new Set<() => void>();
   private disposed = false;
   private placeholder: unknown;
@@ -138,7 +144,54 @@ export class AssetCache {
   private async syncSystemFonts(doc: VectorDocument): Promise<void> {
     const texts: TextNode[] = [];
     for (const layer of doc.layers) textNodes(layer.children, texts);
-    await Promise.all(texts.map((t) => this.ensureSystemFont(t.font.family, t.font.weight, t.font.style)));
+    if (texts.length === 0) return;
+    const results = await Promise.all(texts.map((t) => this.ensureSystemFont(t.font.family, t.font.weight, t.font.style)));
+    if (this.disposed) return;
+    if (results.some((ok) => !ok)) {
+      await this.ensureFallbackFont();
+      if (!this.disposed) for (const fn of [...this.listeners]) fn();
+    }
+  }
+
+  /** Families used by text nodes in `doc` that are not loaded in `this.fonts`. */
+  missingFamilies(doc: VectorDocument): string[] {
+    const texts: TextNode[] = [];
+    for (const layer of doc.layers) textNodes(layer.children, texts);
+    const loaded = new Set(this.fonts.families().map((f) => f.toLowerCase()));
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const t of texts) {
+      const key = t.font.family.toLowerCase();
+      if (!loaded.has(key) && !seen.has(key)) {
+        seen.add(key);
+        out.push(t.font.family);
+      }
+    }
+    return out;
+  }
+
+  private ensureFallbackFont(): Promise<void> {
+    if (this.fallbackFonts.first() !== null) return Promise.resolve();
+    this.fallbackJob ??= (async () => {
+      const id = "system:fallback";
+      this.pending.add(id);
+      try {
+        const families = await (this.deps.listFonts ?? listFonts)();
+        if (this.disposed || families.length === 0) return;
+        const chosen =
+          FALLBACK_PREFERENCE.map((name) => families.find((f) => f.family.toLowerCase() === name.toLowerCase())).find(Boolean) ??
+          families[0]!;
+        const face = chosen.faces.find((f) => f.style === "normal" && f.weight === 400) ?? chosen.faces[0] ?? { weight: 400, style: "normal" as const };
+        const bytes = await (this.deps.fetchFont ?? fetchFont)(chosen.family, face.weight, face.style);
+        if (this.disposed) return;
+        this.fallbackFonts.add("fallback", bytes);
+      } catch {
+        // Fallback unavailable; renderToContext with allowMissingFonts draws a dashed frame placeholder.
+      } finally {
+        this.pending.delete(id);
+      }
+    })();
+    return this.fallbackJob;
   }
 
   private async loadSystemFont(id: string, family: string, weight: number, style: "normal" | "italic"): Promise<boolean> {

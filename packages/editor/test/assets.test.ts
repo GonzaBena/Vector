@@ -186,4 +186,17 @@ describe("AssetCache.ensureSystemFont", () => {
     expect(fetchFont).toHaveBeenCalledTimes(1);
     expect(cache.fonts.families()).toEqual(["Noto Sans"]);
   });
+
+  it("loads a fallback system font and reports missingFamilies when a text font is unavailable", async () => {
+    const fetchFont = vi.fn(async (family: string) => {
+      if (family === "Noto Sans") return FONT;
+      throw new Error("FONT_NOT_FOUND");
+    });
+    const listFonts = vi.fn(async () => [{ family: "Noto Sans", faces: [{ weight: 400, style: "normal" as const }] }]);
+    const cache = new AssetCache("/tmp/caja.vct", { ...deps(), fetchFont, listFonts });
+    const doc = docWith([], [createText({ content: "Hola", font: { family: "Inexistente", weight: 400, style: "normal", size: 12 } })]);
+    await cache.sync(doc);
+    expect(cache.missingFamilies(doc)).toEqual(["Inexistente"]);
+    expect(cache.fallbackFonts.first()).not.toBeNull();
+  });
 });

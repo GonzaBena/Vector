@@ -93,6 +93,11 @@ export class TextEditSession {
     return { ...this.base, content: this.content };
   }
 
+  /** True while the session is open and its content differs from what it started with. */
+  get hasChanges(): boolean {
+    return !this.ended && this.content !== this.original;
+  }
+
   /** Replaces the content and the selection (what the text field says after an input). */
   input(content: string, selStart: number, selEnd: number): void {
     if (this.ended) return;
@@ -384,6 +389,11 @@ export class TextEditing {
     return this.inFlight.size === 0 ? null : Promise.all([...this.inFlight]).then(() => undefined);
   };
 
+  /** True when a live text edit has uncommitted changes or a commit is still in flight. */
+  hasPendingEdit(): boolean {
+    return (this.current !== null && this.current.hasChanges) || this.inFlight.size > 0;
+  }
+
   private readonly focusListeners = new Set<() => void>();
 
   /** Asks the field to take the focus back (a click on the canvas may have moved it). */
@@ -420,6 +430,20 @@ export class TextEditing {
   private notify(): void {
     for (const fn of [...this.listeners]) fn();
   }
+}
+
+const activeTextEditors = new Set<TextEditing>();
+
+/** Registers a mounted canvas's `TextEditing` instance for unload protection; returns unregister. */
+export function registerTextEditing(editing: TextEditing): () => void {
+  activeTextEditors.add(editing);
+  return () => void activeTextEditors.delete(editing);
+}
+
+/** True when any mounted canvas has an uncommitted text edit with unsaved typing. */
+export function hasPendingTextEdit(): boolean {
+  for (const ed of activeTextEditors) if (ed.hasPendingEdit()) return true;
+  return false;
 }
 
 const PLACEHOLDER_RE = /\{\{([^{}]*)\}\}/g;

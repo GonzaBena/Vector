@@ -22,8 +22,8 @@ import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import type { Selection } from "../edit/selection";
 import { Snapper } from "../edit/snapper";
-import { BLINK_MS, TextEditing, withRawText } from "../edit/text-edit";
-import { listFonts } from "../net/api";
+import { BLINK_MS, registerTextEditing, TextEditing, withRawText } from "../edit/text-edit";
+import { listFonts, uploadFont } from "../net/api";
 import { handTool } from "../tools/hand";
 import { nodesTool } from "../tools/nodes";
 import { penTool } from "../tools/pen";
@@ -114,6 +114,7 @@ function Surface({
   const leftRef = useRef<HTMLCanvasElement>(null);
   const invalidateRef = useRef<(scene: boolean) => void>(() => {});
   const [problem, setProblem] = useState<string | null>(null);
+  const [missingFonts, setMissingFonts] = useState<string[]>([]);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   // The text being edited, shared by the Text tool, the drawing and the invisible field.
   const [editing] = useState(() => new TextEditing());
@@ -137,6 +138,7 @@ function Surface({
       leftRef,
       invalidateRef,
       setProblem,
+      setMissingFonts,
       setContextMenu,
     });
   }, [path, store, view, selection, registry, flows, measure, fonts, editing]);
@@ -171,6 +173,13 @@ function Surface({
         <canvas ref={sceneRef} aria-label="Lienzo" role="img" />
         <TextEditor editing={editing} viewport={view.viewport} store={store} />
       </div>
+      {missingFonts.length > 0 && (
+        <div className="canvas-banner" role="status">
+          {missingFonts.length === 1
+            ? `Falta la fuente «${missingFonts[0]}» · mostrando con reemplazo`
+            : `Faltan las fuentes ${missingFonts.map((f) => `«${f}»`).join(", ")} · mostrando con reemplazo`}
+        </div>
+      )}
       {problem !== null && (
         <div className="canvas-problem" role="status">
           No se puede dibujar el documento: {problem}
@@ -199,6 +208,7 @@ type Mount = {
   leftRef: { current: HTMLCanvasElement | null };
   invalidateRef: { current: (scene: boolean) => void };
   setProblem(p: string | null): void;
+  setMissingFonts(families: string[]): void;
   setContextMenu(m: ContextMenuState | null): void;
 };
 
@@ -218,6 +228,7 @@ function mountSurface(m: Mount): () => void {
   let fitted = false;
   let syncedZoom = vp.zoom;
   let problem: string | null = null;
+  let lastMissingKey = "";
   /** Texts that overflow their box, for the document they were computed for (and the fonts then). */
   let overflow: { doc: VectorDocument; fonts: number; items: NonNullable<Overlay["overflow"]> } | null = null;
   let fontsEpoch = 0;
@@ -226,7 +237,12 @@ function mountSurface(m: Mount): () => void {
     if (overflow && overflow.doc === doc && overflow.fonts === fontsEpoch) return overflow.items;
     const items: NonNullable<Overlay["overflow"]> = [];
     try {
-      for (const issue of resolveDocument(doc, cache.fonts).issues) {
+      const resolved = resolveDocument(
+        doc,
+        cache.fonts,
+        cache.fallbackFonts.first() !== null ? { fallbackFont: cache.fallbackFonts } : undefined,
+      );
+      for (const issue of resolved.issues) {
         if (issue.kind !== "text_overflow") continue;
         const node = findNode(doc, issue.nodeId)?.node;
         if (node?.type === "text") items.push({ matrix: nodeWorldMatrix(doc, node.id), box: { x: 0, y: 0, width: node.width, height: node.height } });
@@ -266,6 +282,12 @@ function mountSurface(m: Mount): () => void {
         // While fonts/images are arriving a failure is expected; say it only once they are in.
         const next = err && !cache.loading ? err.message : null;
         if (next !== problem) m.setProblem((problem = next));
+        const missing = !cache.loading ? cache.missingFamilies(doc) : [];
+        const missingKey = missing.join("\0");
+        if (missingKey !== lastMissingKey) {
+          lastMissingKey = missingKey;
+          m.setMissingFonts(missing);
+        }
       }
     }
     if (rulersDirty) {
@@ -362,8 +384,15 @@ function mountSurface(m: Mount): () => void {
   }
   if (m.measure) m.measure.current = measureText;
   let families: Promise<Awaited<ReturnType<typeof listFonts>>> | null = null;
-  const listFamilies = () => (families ??= listFonts().catch((e: unknown) => ((families = null), Promise.reject(e))));
-  const fontSupport: FontSupport = { ensureFont: (family, weight, style) => cache.ensureSystemFont(family, weight, style), listFonts: listFamilies };
+  const listFamilies = (opts?: { refresh?: boolean }) => {
+    if (opts?.refresh) families = null;
+    return (families ??= listFonts().catch((e: unknown) => ((families = null), Promise.reject(e))));
+  };
+  const fontSupport: FontSupport = {
+    ensureFont: (family, weight, style) => cache.ensureSystemFont(family, weight, style),
+    listFonts: listFamilies,
+    uploadFont,
+  };
   if (m.fonts) m.fonts.current = fontSupport;
   const ctx: ToolContext = {
     store,
@@ -488,6 +517,7 @@ function mountSurface(m: Mount): () => void {
   // Actions (shortcuts, menus) run after the text being typed is committed.
   actionGuards.add(m.editing.commitPending);
   offs.push(() => actionGuards.delete(m.editing.commitPending));
+  offs.push(registerTextEditing(m.editing));
   const onCancel = (e: PointerEvent) => {
     const tool = gesture;
     if (tool === null) return;

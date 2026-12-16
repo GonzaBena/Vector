@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { type SceneNode, type TextNode, type VectorDocument } from "@vector/core";
 import { pendingGuards } from "../actions/registry";
-import { listFonts, type FontFamily } from "../net/api";
+import { toBase64 } from "../edit/clipboard";
+import { listFonts, uploadFont, type FontFamily } from "../net/api";
 import { setLastFont } from "../tools/text";
 import type { FontSupport, MeasureText } from "../tools/types";
 import { common } from "./ColorField";
@@ -118,14 +119,31 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
     return { ...t.font, style: st, weight: same.length > 0 ? closest(same.map((f) => f.weight), weight) : weight };
   };
 
-  const pickFamily = (name: string) =>
+  const pickFamily = (name: string, pool: FontFamily[] = known) =>
     setFont("Fuente", (t) => {
-      const fs = facesOf(doc, known, name);
+      const fs = facesOf(doc, pool, name);
       if (fs.length === 0) return { family: name };
       const style = t.font.style === "italic" && fs.some((f) => f.style === "italic") ? "italic" : "normal";
       const same = fs.filter((f) => f.style === style);
       return { family: name, style, weight: closest(same.map((f) => f.weight), t.font.weight) };
     });
+
+  const handleUploadFont = async (file: File) => {
+    const bytes = typeof file.arrayBuffer === "function"
+      ? new Uint8Array(await file.arrayBuffer())
+      : new Uint8Array(await new Response(file).arrayBuffer());
+    const uploader = fonts?.uploadFont ?? uploadFont;
+    const uploaded = await uploader(file.name, toBase64(bytes));
+    const refreshed = await list({ refresh: true }).catch(() => known);
+    setSystem(refreshed);
+    setUnavailable((u) => {
+      if (!u.has(uploaded.family)) return u;
+      const next = new Set(u);
+      next.delete(uploaded.family);
+      return next;
+    });
+    pickFamily(uploaded.family, refreshed);
+  };
 
   const patch = (label: string, change: (t: TextNode) => Record<string, unknown> | null) =>
     void apply(label, (n) => {
@@ -159,7 +177,13 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
             {`Falta la fuente «${missing[0]}». Elegí otra.`}
           </div>
         )}
-        <FontPicker value={family ?? null} embedded={embedded} system={known.map((f) => f.family)} onPick={pickFamily} />
+        <FontPicker
+          value={family ?? null}
+          embedded={embedded}
+          system={known.map((f) => f.family)}
+          onPick={(name) => pickFamily(name)}
+          onUpload={handleUploadFont}
+        />
         <div className="stroke-row">
           <select className="vin" aria-label="Peso" value={weight === undefined ? "" : String(weight)}
             onChange={(e) => {

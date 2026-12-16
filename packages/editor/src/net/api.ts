@@ -103,6 +103,14 @@ export async function listFonts(): Promise<FontFamily[]> {
   return body.families;
 }
 
+/** A font face uploaded by the user (`POST /api/fonts/upload`). */
+export type UploadedFont = { family: string; weight: number; style: "normal" | "italic"; name: string };
+
+/** Uploads a `.ttf`/`.otf` font to the server's user fonts folder and registers it live. */
+export async function uploadFont(name: string, data: string): Promise<UploadedFont> {
+  return (await (await post("/api/fonts/upload", { name, data })).json()) as UploadedFont;
+}
+
 /** The bytes of the system face that best matches `family`, `weight` and `style` (404 `FONT_NOT_FOUND` if none). */
 export async function fetchFont(family: string, weight: number, style: "normal" | "italic"): Promise<Uint8Array> {
   return new Uint8Array(await (await get("/api/fonts/file", { family, weight, style })).arrayBuffer());
