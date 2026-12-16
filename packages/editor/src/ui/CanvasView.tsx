@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   findNode,
+  hitTest,
   interpolate,
+  isSelectable,
   layoutText,
   nodeWorldMatrix,
   resolveDocument,
@@ -11,7 +13,7 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { placeImages } from "../actions/clipboard";
-import { actionGuards, inTextField, pendingGuards } from "../actions/registry";
+import { actionGuards, inTextField, pendingGuards, type ActionRegistry } from "../actions/registry";
 import { imageMime } from "../edit/clipboard";
 import { AssetCache } from "../doc/assets";
 import type { DocStore } from "../doc/doc-store";
@@ -23,7 +25,7 @@ import { listFonts } from "../net/api";
 import { handTool } from "../tools/hand";
 import { nodesTool } from "../tools/nodes";
 import { penTool } from "../tools/pen";
-import { onDoubleClickNode, selectTool } from "../tools/select";
+import { HIT_PX, onDoubleClickNode, selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
 import { startTextEdit, textTool } from "../tools/text";
 import {
@@ -38,6 +40,12 @@ import {
   type ToolPointer,
 } from "../tools/types";
 import { zoomTool } from "../tools/zoom";
+import {
+  ContextMenu,
+  emptyCanvasContextItems,
+  objectContextItems,
+  type ContextMenuState,
+} from "./ContextMenu";
 import { modalOpen } from "./dialogs/Dialog";
 import { TextEditor } from "./TextEditor";
 import { drawGrid, drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
@@ -47,16 +55,22 @@ import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
  * `measure`: where the canvas publishes its text measurer (it has the document's fonts).
  * `empty`: what the area shows without a document (App passes Nuevo, Abrir and the recent list).
  */
-type Props = { selection: Selection; measure?: { current: MeasureText }; fonts?: { current: FontSupport | undefined }; empty?: ReactNode };
+type Props = {
+  selection: Selection;
+  registry?: ActionRegistry;
+  measure?: { current: MeasureText };
+  fonts?: { current: FontSupport | undefined };
+  empty?: ReactNode;
+};
 
 /** The canvas area's content: the document with its rulers, or the empty state. */
-export function CanvasView({ selection, measure, fonts, empty }: Props) {
+export function CanvasView({ selection, registry, measure, fonts, empty }: Props) {
   const { path, document } = useDocSnapshot();
   if (path === null || document === null) {
     return <div className="canvas-empty">{empty ?? "Abrí o creá un documento desde Archivo"}</div>;
   }
   // A new document gets a new surface: fresh assets, fitted page.
-  return <Surface key={path} path={path} selection={selection} measure={measure} fonts={fonts} />;
+  return <Surface key={path} path={path} selection={selection} registry={registry} measure={measure} fonts={fonts} />;
 }
 
 /** Sets a canvas' backing store to `w`×`h` CSS px at `dpr` (only when it changed: it clears it). */
@@ -73,7 +87,19 @@ function wheelPx(e: WheelEvent, page: number): [number, number] {
   return [e.deltaX * k, e.deltaY * k];
 }
 
-function Surface({ path, selection, measure, fonts }: { path: string; selection: Selection; measure: Props["measure"]; fonts: Props["fonts"] }) {
+function Surface({
+  path,
+  selection,
+  registry,
+  measure,
+  fonts,
+}: {
+  path: string;
+  selection: Selection;
+  registry: Props["registry"];
+  measure: Props["measure"];
+  fonts: Props["fonts"];
+}) {
   const store = useDocStore();
   const view = useView();
   const { rulers, tool, grid, prefs } = useViewSnapshot();
@@ -83,14 +109,31 @@ function Surface({ path, selection, measure, fonts }: { path: string; selection:
   const leftRef = useRef<HTMLCanvasElement>(null);
   const invalidateRef = useRef<(scene: boolean) => void>(() => {});
   const [problem, setProblem] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   // The text being edited, shared by the Text tool, the drawing and the invisible field.
   const [editing] = useState(() => new TextEditing());
 
   useEffect(() => {
     const host = hostRef.current!;
     const scene = sceneRef.current!;
-    return mountSurface({ path, store, view, selection, measure, fonts, editing, host, scene, topRef, leftRef, invalidateRef, setProblem });
-  }, [path, store, view, selection, measure, fonts, editing]);
+    return mountSurface({
+      path,
+      store,
+      view,
+      selection,
+      registry,
+      measure,
+      fonts,
+      editing,
+      host,
+      scene,
+      topRef,
+      leftRef,
+      invalidateRef,
+      setProblem,
+      setContextMenu,
+    });
+  }, [path, store, view, selection, registry, measure, fonts, editing]);
 
   // Hiding or showing the rulers moves the canvas by their size: keep the page where it was.
   const shownRulers = useRef(rulers);
@@ -127,6 +170,9 @@ function Surface({ path, selection, measure, fonts }: { path: string; selection:
           No se puede dibujar el documento: {problem}
         </div>
       )}
+      {contextMenu !== null && (
+        <ContextMenu x={contextMenu.x} y={contextMenu.y} items={contextMenu.items} onClose={() => setContextMenu(null)} />
+      )}
     </>
   );
 }
@@ -136,6 +182,7 @@ type Mount = {
   store: DocStore;
   view: ViewState;
   selection: Selection;
+  registry: Props["registry"];
   measure: Props["measure"];
   fonts: Props["fonts"];
   editing: TextEditing;
@@ -145,6 +192,7 @@ type Mount = {
   leftRef: { current: HTMLCanvasElement | null };
   invalidateRef: { current: (scene: boolean) => void };
   setProblem(p: string | null): void;
+  setContextMenu(m: ContextMenuState | null): void;
 };
 
 /**
@@ -446,6 +494,50 @@ function mountSurface(m: Mount): () => void {
     invalidate(false);
     hover.screen = null;
   };
+  const onContextMenu = (e: MouseEvent) => {
+    if (!m.registry) return;
+    const doc = store.getSnapshot().document;
+    if (doc === null) return;
+    e.preventDefault();
+    const r = scene.getBoundingClientRect();
+    const screen = { x: e.clientX - r.left, y: e.clientY - r.top };
+    const p: ToolPointer = {
+      screen,
+      page: vp.toPage(screen),
+      shift: e.shiftKey,
+      alt: e.altKey,
+      ctrl: e.ctrlKey || e.metaKey,
+      button: e.button,
+    };
+    const actx = { store, view, selection: m.selection };
+    const toolItems = activeTool()?.contextItems?.(p, ctx) ?? null;
+    if (toolItems && toolItems.length > 0) {
+      const state = { doc: store.getSnapshot(), view: view.getSnapshot(), selection: m.selection.ids };
+      m.setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        items: [...toolItems, { kind: "separator" }, ...objectContextItems(m.registry, state, actx)],
+      });
+      return;
+    }
+    const hit = hitTest(
+      doc,
+      p.page,
+      HIT_PX / vp.pxPerMm(),
+      measureText,
+      m.selection.scope !== null ? { scope: m.selection.scope } : {},
+    );
+    if (hit !== null) {
+      if (!m.selection.ids.includes(hit) && isSelectable(doc, hit)) m.selection.set([hit]);
+      const state = { doc: store.getSnapshot(), view: view.getSnapshot(), selection: m.selection.ids };
+      m.setContextMenu({ x: e.clientX, y: e.clientY, items: objectContextItems(m.registry, state, actx) });
+    } else {
+      const state = { doc: store.getSnapshot(), view: view.getSnapshot(), selection: m.selection.ids };
+      m.setContextMenu({ x: e.clientX, y: e.clientY, items: emptyCanvasContextItems(m.registry, state, actx) });
+    }
+  };
+  scene.addEventListener("contextmenu", onContextMenu);
+  offs.push(() => scene.removeEventListener("contextmenu", onContextMenu));
   scene.addEventListener("pointerdown", onDown);
   scene.addEventListener("pointermove", onMove);
   scene.addEventListener("pointerup", onUp);

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import {
   createLayer,
   findNode,
@@ -8,13 +8,23 @@ import {
   type SceneNode,
   type VectorDocument,
 } from "@vector/core";
+import type { ActionRegistry } from "../actions/registry";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
+import { ViewContext } from "../view/view-state";
+import {
+  actionEntry,
+  ContextMenu,
+  orderSubmenu,
+  type ContextMenuEntry,
+  type ContextMenuItem,
+  type ContextMenuState,
+} from "./ContextMenu";
 import { Dialog } from "./dialogs/Dialog";
 import { Field } from "./Field";
 
-type Props = { selection: Selection };
+type Props = { selection: Selection; registry?: ActionRegistry };
 
 /** What the panel shows at the right of an object (and as its name when it has none). */
 export function kindLabel(node: SceneNode): string {
@@ -61,8 +71,9 @@ type RowData = {
  * (groups start folded), the eye and the lock toggle visibility and locking, a click selects (Shift
  * adds), a double click renames, and "+ Capa" adds a layer above the active one.
  */
-export function LayersPanel({ selection }: Props) {
+export function LayersPanel({ selection, registry }: Props) {
   const store = useDocStore();
+  const view = useContext(ViewContext);
   const doc = useDocSnapshot().document;
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   const picked = useSyncExternalStore(selection.onChange, () => selection.pickedLayer);
@@ -70,6 +81,7 @@ export function LayersPanel({ selection }: Props) {
   const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   const flip = (id: string) =>
     setFlipped((s) => {
@@ -176,6 +188,58 @@ export function LayersPanel({ selection }: Props) {
     else setConfirm(layer.id);
   };
 
+  const openRowMenu = (row: RowData, e: MouseEvent) => {
+    if (doc === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (row.layer !== null) {
+      const layer = row.layer;
+      selection.clear();
+      selection.chooseLayer(layer.id);
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        items: [
+          { id: "layer.rename", label: "Renombrar", run: () => setRenaming(layer.id) },
+          { id: "layer.new", label: "Nueva capa", run: addLayer },
+          { kind: "separator" },
+          { id: "layer.visible", label: layer.visible ? "Ocultar" : "Mostrar", run: () => toggle(row, "visible") },
+          { id: "layer.locked", label: layer.locked ? "Desbloquear" : "Bloquear", run: () => toggle(row, "locked") },
+          { kind: "separator" },
+          { id: "layer.delete", label: "Eliminar capa", disabled: layer.locked, danger: true, run: () => askDelete(layer) },
+        ],
+      });
+      return;
+    }
+    const node = row.node!;
+    if (isEditable(doc, node.id) && !selection.ids.includes(node.id)) selection.set([node.id]);
+    const actx = view !== null ? { store, view, selection } : null;
+    const state = view !== null ? { doc: store.getSnapshot(), view: view.getSnapshot(), selection: selection.ids } : null;
+    const pick = (actionIds: string[]) =>
+      registry === undefined || actx === null || state === null
+        ? []
+        : actionIds
+            .map((id) => actionEntry(registry, id, state, actx))
+            .filter((x): x is ContextMenuItem => x !== null);
+    const items: ContextMenuEntry[] = [
+      { id: "node.rename", label: "Renombrar", run: () => setRenaming(node.id) },
+      ...pick(["edit.duplicate", "edit.delete"]),
+    ];
+    if (registry !== undefined && actx !== null && state !== null) {
+      items.push(
+        { kind: "separator" },
+        ...pick(["object.group", "object.ungroup", "object.clip", "object.releaseClip"]),
+        orderSubmenu(registry, state, actx),
+      );
+    }
+    items.push(
+      { kind: "separator" },
+      { id: "node.visible", label: node.visible ? "Ocultar" : "Mostrar", run: () => toggle(row, "visible") },
+      { id: "node.locked", label: node.locked ? "Desbloquear" : "Bloquear", run: () => toggle(row, "locked") },
+    );
+    setContextMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
   const confirming = doc?.layers.find((l) => l.id === confirm) ?? null;
 
   return (
@@ -207,6 +271,7 @@ export function LayersPanel({ selection }: Props) {
               style={{ paddingLeft: 6 + 16 * row.depth }}
               onClick={(e) => select(row, e)}
               onDoubleClick={() => setRenaming(row.id)}
+              onContextMenu={(e) => openRowMenu(row, e)}
             >
               {container && (
                 <button type="button" className="twisty" aria-label={open ? "Plegar" : "Desplegar"} onClick={stop(() => flip(row.id))}>
@@ -267,6 +332,9 @@ export function LayersPanel({ selection }: Props) {
               : `${confirming.children.length} objetos. Se eliminan con la capa.`}
           </p>
         </Dialog>
+      )}
+      {contextMenu !== null && (
+        <ContextMenu x={contextMenu.x} y={contextMenu.y} items={contextMenu.items} onClose={() => setContextMenu(null)} />
       )}
     </>
   );

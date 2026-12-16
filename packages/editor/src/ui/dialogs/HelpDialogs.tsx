@@ -17,12 +17,22 @@ export function ShortcutsDialog({ flows, registry }: { flows: FileFlows; registr
   const extra: [string, string][] = [
     ["Mano temporal", "espacio sostenido"],
     [`Mover ${formatLength(prefs.nudgeMm)} mm / ${formatLength(prefs.nudgeShiftMm)} mm`, "flechas / Shift+flechas"],
+    ["Desplazar lienzo", "RePág / AvPág, Alt+flechas (o flechas sin selección)"],
+    ["Desplazar horizontal", "Shift+RePág / Shift+AvPág"],
   ];
   const groups = MENUS.map((m) => ({
     label: m.label,
     actions: registry.list(m.id).filter((a) => a.shortcut !== undefined),
   })).filter((g) => g.actions.length > 0);
-  const tools = registry.all().filter((a) => a.menu === undefined && a.shortcut !== undefined);
+  const tools = registry
+    .all()
+    .filter(
+      (a) =>
+        a.menu === undefined &&
+        a.shortcut !== undefined &&
+        !a.id.startsWith("edit.nudge.") &&
+        !a.id.startsWith("view.pan."),
+    );
   const row = (key: string, label: string, shortcut: string, later?: boolean) => (
     <tr key={key}>
       <td>

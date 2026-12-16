@@ -88,6 +88,19 @@ export function registerViewActions(r: ActionRegistry): void {
     { id: "tool.text", label: "Texto", shortcut: "T", enabled: () => true, run: ({ view }) => view.setTool("text") },
     { id: "tool.hand", label: "Mano", shortcut: "H", enabled: () => true, run: ({ view }) => view.setTool("hand") },
     { id: "tool.zoom", label: "Zoom", shortcut: "Z", enabled: () => true, run: ({ view }) => view.setTool("zoom") },
+    // Keyboard canvas panning (PageUp/PageDown ±120 px; Alt+Arrows ±40 px; Shift+Alt+Arrows ±160 px).
+    { id: "view.pan.pageUp", label: "Desplazar arriba", shortcut: "PageUp", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(0, 120) },
+    { id: "view.pan.pageDown", label: "Desplazar abajo", shortcut: "PageDown", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(0, -120) },
+    { id: "view.pan.pageLeft", label: "Desplazar izquierda", shortcut: "Shift+PageUp", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(120, 0) },
+    { id: "view.pan.pageRight", label: "Desplazar derecha", shortcut: "Shift+PageDown", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(-120, 0) },
+    { id: "view.pan.altLeft", label: "Desplazar izquierda", shortcut: "Alt+ArrowLeft", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(40, 0) },
+    { id: "view.pan.altRight", label: "Desplazar derecha", shortcut: "Alt+ArrowRight", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(-40, 0) },
+    { id: "view.pan.altUp", label: "Desplazar arriba", shortcut: "Alt+ArrowUp", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(0, 40) },
+    { id: "view.pan.altDown", label: "Desplazar abajo", shortcut: "Alt+ArrowDown", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(0, -40) },
+    { id: "view.pan.altLeft.far", label: "Desplazar izquierda", shortcut: "Shift+Alt+ArrowLeft", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(160, 0) },
+    { id: "view.pan.altRight.far", label: "Desplazar derecha", shortcut: "Shift+Alt+ArrowRight", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(-160, 0) },
+    { id: "view.pan.altUp.far", label: "Desplazar arriba", shortcut: "Shift+Alt+ArrowUp", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(0, 160) },
+    { id: "view.pan.altDown.far", label: "Desplazar abajo", shortcut: "Shift+Alt+ArrowDown", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(0, -160) },
   ];
   for (const a of actions) r.register(a);
 }

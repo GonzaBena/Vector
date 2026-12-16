@@ -557,6 +557,42 @@ export function nodesTool(): Tool {
       }
       return false;
     },
+
+    contextItems(e, ctx) {
+      const doc = ctx.store.getSnapshot().document;
+      if (doc === null) return null;
+      prune(doc, ctx);
+      const tol = HIT_PX / ctx.viewport.pxPerMm();
+      // Right-clicking directly on a node selects it if it wasn't already selected.
+      for (const id of ids) {
+        const hit = pathHit(doc, id, e.page, tol);
+        if (hit?.kind === "node") {
+          const sel: Sel = { id, ref: hit.ref };
+          if (!nodes.some((n) => sameNode(n, sel))) {
+            nodes = [sel];
+            ctx.setOverlay(null);
+          }
+          break;
+        }
+      }
+      if (nodes.length === 0) return null;
+      const targets = byObject();
+      const setKind = (kind: "corner" | "smooth") => {
+        const build = (d: VectorDocument) => [...targets].flatMap(([id, refs]) => setNodeKindCommands(d, id, refs, kind));
+        void execEdit(ctx.store, build, "Tipo de nodo");
+      };
+      const del = () => {
+        const build = (d: VectorDocument) => [...targets].flatMap(([id, refs]) => deleteNodesCommands(d, id, refs));
+        nodes = [];
+        ctx.setOverlay(null);
+        void execEdit(ctx.store, build, "Eliminar nodos");
+      };
+      return [
+        { id: "nodes.corner", label: "Convertir nodo a esquina", run: () => setKind("corner") },
+        { id: "nodes.smooth", label: "Convertir nodo a suave", run: () => setKind("smooth") },
+        { id: "nodes.delete", label: "Eliminar nodo", shortcut: "Supr", danger: true, run: del },
+      ];
+    },
   };
 }
 

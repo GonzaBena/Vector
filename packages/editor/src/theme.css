@@ -1649,3 +1649,20 @@ textarea.vin {
   color: var(--text-soft);
   overflow: auto;
 }
+
+/* ---------- Plan 3c: Context menu ---------- */
+
+.context-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 210px;
+}
+
+.mi.dan:not(:disabled) {
+  color: #f28b7d;
+}
+.mi.dan:not(:disabled):hover,
+.mi.dan:not(:disabled):focus-visible {
+  background: var(--danger);
+  color: #fff;
+}

@@ -100,8 +100,14 @@ export function registerEditActions(r: ActionRegistry): void {
         id: `edit.nudge.${key}${prefix === "" ? "" : ".far"}`,
         label: "Mover",
         shortcut: `${prefix}${key}`,
-        enabled: hasSelection,
+        enabled: hasDoc,
         run: ({ store, selection, view }) => {
+          // With nothing selected, arrow keys pan the canvas (40 px / 160 px with Shift).
+          if (selection.ids.length === 0) {
+            const px = far ? 160 : 40;
+            view.viewport.panBy(-x * px, -y * px);
+            return;
+          }
           const prefs = view.getSnapshot().prefs;
           const step = far ? prefs.nudgeShiftMm : prefs.nudgeMm;
           return execEdit(store, (doc) => moveCommands(doc, live(doc, selection), x * step, y * step), "Mover").then(

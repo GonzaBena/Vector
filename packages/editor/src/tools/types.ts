@@ -3,6 +3,7 @@ import type { DocStore } from "../doc/doc-store";
 import type { FontFamily } from "../net/api";
 import type { Selection } from "../edit/selection";
 import type { Snapper } from "../edit/snapper";
+import type { ContextMenuEntry } from "../ui/ContextMenu";
 import type { PreferencesData } from "../view/preferences";
 import type { Viewport } from "../view/viewport";
 
@@ -117,4 +118,6 @@ export interface Tool {
   overlay?(ctx: ToolContext): Overlay | null;
   /** The canvas draws no selection frame while this tool is active. */
   readonly frameless?: boolean;
+  /** Optional tool-specific items shown at the top of the canvas context menu (right-click). */
+  contextItems?(p: ToolPointer, ctx: ToolContext): ContextMenuEntry[] | null;
 }
