@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { createRect } from "@vector/core";
 import { App } from "../src/App";
 import { fakeStore, idleApi } from "./fake-hub";
 
@@ -88,5 +89,47 @@ describe("App shell", () => {
     expect(prefs.textContent).not.toContain("3c");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("syncs Toolbar fill/stroke swatches with selection (color, none, mixed)", async () => {
+    const { store, hub } = fakeStore();
+    const r1 = createRect({
+      name: "rojo",
+      style: {
+        fill: { space: "rgb", r: 255, g: 0, b: 0, a: 1 },
+        stroke: { color: { space: "rgb", r: 0, g: 0, b: 255, a: 1 }, width: 1, cap: "butt", join: "miter", dash: [] },
+      },
+    });
+    const r2 = createRect({
+      name: "sin-relleno",
+      style: { fill: null, stroke: null },
+    });
+    hub.document.layers[0]!.children = [r1, r2];
+    render(<App store={store} api={idleApi} />);
+    await act(async () => {
+      await store.open(hub.path);
+    });
+
+    const swatches = screen.getByRole("img", { name: "Relleno y trazo" });
+    const fillEl = swatches.querySelector(".fill") as HTMLElement;
+    const strokeEl = swatches.querySelector(".stroke") as HTMLElement;
+
+    // Select r1 -> red fill, blue stroke.
+    const layers = screen.getByRole("tree", { name: "Capas" });
+    fireEvent.click(within(layers).getByText("rojo"));
+    expect(fillEl.style.background).toMatch(/rgb\(255,\s*0,\s*0\)|#ff0000/i);
+    expect(strokeEl.style.borderColor).toMatch(/rgb\(0,\s*0,\s*255\)|#0000ff/i);
+    expect(fillEl.classList.contains("none")).toBe(false);
+    expect(fillEl.classList.contains("mixed")).toBe(false);
+
+    // Select r2 -> fill none & stroke none.
+    fireEvent.click(within(layers).getByText("sin-relleno"));
+    expect(fillEl.classList.contains("none")).toBe(true);
+    expect(strokeEl.classList.contains("none")).toBe(true);
+
+    // Multi-select r1 + r2 -> mixed fill & mixed stroke.
+    fireEvent.click(within(layers).getByText("rojo"), { shiftKey: true });
+    expect(fillEl.classList.contains("mixed")).toBe(true);
+    expect(strokeEl.classList.contains("mixed")).toBe(true);
   });
 });

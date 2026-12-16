@@ -42,7 +42,6 @@ export function PreferencesDialog({ flows, view }: Props) {
     <Dialog
       title="Preferencias"
       onCancel={() => flows.dismiss()}
-      onDefault={() => flows.dismiss()}
       footer={
         <>
           <button type="button" className="btn" onClick={() => view.prefs.reset()}>

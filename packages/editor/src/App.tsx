@@ -27,7 +27,7 @@ import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
 import { Toasts, useLastAiEdit } from "./ui/Toasts";
-import { Toolbar } from "./ui/Toolbar";
+import { selectionSwatches, Toolbar } from "./ui/Toolbar";
 import { ViewContext, ViewState } from "./view/view-state";
 
 /**
@@ -82,6 +82,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   const selected = useSyncExternalStore(selection.onChange, () => selection.ids);
   const aiEdit = useLastAiEdit();
   const state: EditorState = useMemo(() => ({ doc, view: viewSnap, selection: selected }), [doc, viewSnap, selected]);
+  const swatches = useMemo(() => selectionSwatches(doc.document, selected), [doc.document, selected]);
   const ctx: ActionContext = useMemo(() => ({ store, view, selection }), [store, view, selection]);
 
   // Every new document (an edit, an undo, an MCP edit, another file) drops from the selection
@@ -139,7 +140,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
       <MenuBar registry={actions} state={state} ctx={ctx} aiEdit={aiEdit} home={home} />
       <ContextBar selection={selection} measure={measure} />
       <div className="app-body">
-        <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} />
+        <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} fill={swatches.fill} stroke={swatches.stroke} />
         <main className="canvas-area">
           <CanvasView selection={selection} registry={actions} flows={flows} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
           <Toasts />

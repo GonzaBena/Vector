@@ -1,10 +1,14 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRect, createText } from "@vector/core";
 import { App } from "../src/App";
 import type { FileApi } from "../src/net/api";
 import { ROTATE_CURSOR } from "../src/view/cursors";
+import { OVERFLOW_COLOR } from "../src/view/draw";
 import { fakeStore, idleApi } from "./fake-hub";
+import { recordingContext } from "./recording-ctx";
 
 /** jsdom has no canvas, layout or ResizeObserver: give the canvas a recording context and a size. */
 class FakeResizeObserver {
@@ -559,5 +563,75 @@ describe("missing fonts fallback and beforeunload text guard", () => {
     const ev = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(true);
+  });
+});
+
+describe("zoom mode toggle and selective overflow overlay", () => {
+  it("shows Acercar/Alejar buttons in ContextBar for Zoom tool; Alejar sets zoom-out cursor and zooms out on click", async () => {
+    await openApp();
+    const canvas = screen.getByLabelText("Lienzo");
+    key({ key: "z", code: "KeyZ" });
+    const zoomInBtn = screen.getByRole("button", { name: "Acercar (+)" });
+    const zoomOutBtn = screen.getByRole("button", { name: "Alejar (−)" });
+    expect(zoomInBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(zoomOutBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(canvas.style.cursor).toBe("zoom-in");
+
+    fireEvent.click(zoomOutBtn);
+    expect(zoomOutBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(canvas.style.cursor).toBe("zoom-out");
+
+    const before = screen.getByRole("contentinfo").textContent!;
+    fireEvent.pointerDown(canvas, { clientX: 500, clientY: 400, button: 0, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { clientX: 500, clientY: 400, button: 0, pointerId: 1 });
+    const after = screen.getByRole("contentinfo").textContent!;
+    const pct = (s: string) => Number(/(\d+)\s*%/.exec(s)![1]);
+    expect(pct(after)).toBeLessThan(pct(before));
+  });
+
+  it("draws the red overflow overlay only when the overflowing text box is selected", async () => {
+    const fontBytes = new Uint8Array(readFileSync(resolve(import.meta.dirname, "../../core/test/fixtures/fonts/NotoSans-Regular.ttf")));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : String(input);
+      if (url.includes("/api/doc/asset")) return new Response(fontBytes, { status: 200 });
+      return new Response(JSON.stringify({ families: [{ family: "Noto Sans", faces: [{ weight: 400, style: "normal" }] }] }), { status: 200 });
+    });
+    const ctx = recordingContext();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => ctx as unknown as CanvasRenderingContext2D);
+    try {
+      const { store, hub } = fakeStore();
+      hub.document.assets = {
+        f1: { id: "f1", kind: "font", mime: "font/ttf", path: "assets/f1.ttf", name: "NotoSans.ttf", family: "Noto Sans", weight: 400, style: "normal" },
+      };
+      const text = createText({
+        name: "caja-texto",
+        mode: "box",
+        width: 8,
+        height: 4,
+        overflow: "visible",
+        content: "Este texto es mucho más largo que la caja y desborda",
+        font: { family: "Noto Sans", weight: 400, style: "normal", size: 12 },
+      });
+      hub.document.layers[0]!.children = [text];
+      render(<App store={store} api={idleApi} />);
+      await act(async () => {
+        await store.open(hub.path);
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      await frame();
+      // Unselected: red overflow marker must NOT be drawn.
+      ctx.calls.length = 0;
+      key({ key: "Escape", code: "Escape" });
+      await frame();
+      expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === OVERFLOW_COLOR)).toBe(false);
+
+      // Selected: red overflow marker IS drawn.
+      ctx.calls.length = 0;
+      key({ key: "a", code: "KeyA", ctrlKey: true });
+      await frame();
+      expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === OVERFLOW_COLOR)).toBe(true);
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 });

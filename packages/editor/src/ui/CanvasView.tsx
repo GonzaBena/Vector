@@ -9,6 +9,7 @@ import {
   resolveDocument,
   selectionBox,
   type Box,
+  type Matrix,
   type TextNode,
   type VectorDocument,
 } from "@vector/core";
@@ -230,12 +231,12 @@ function mountSurface(m: Mount): () => void {
   let problem: string | null = null;
   let lastMissingKey = "";
   /** Texts that overflow their box, for the document they were computed for (and the fonts then). */
-  let overflow: { doc: VectorDocument; fonts: number; items: NonNullable<Overlay["overflow"]> } | null = null;
+  let overflow: { doc: VectorDocument; fonts: number; items: { id: string; matrix: Matrix; box: Box }[] } | null = null;
   let fontsEpoch = 0;
 
-  const overflowOf = (doc: VectorDocument): NonNullable<Overlay["overflow"]> => {
+  const overflowOf = (doc: VectorDocument): { id: string; matrix: Matrix; box: Box }[] => {
     if (overflow && overflow.doc === doc && overflow.fonts === fontsEpoch) return overflow.items;
-    const items: NonNullable<Overlay["overflow"]> = [];
+    const items: { id: string; matrix: Matrix; box: Box }[] = [];
     try {
       const resolved = resolveDocument(
         doc,
@@ -245,7 +246,9 @@ function mountSurface(m: Mount): () => void {
       for (const issue of resolved.issues) {
         if (issue.kind !== "text_overflow") continue;
         const node = findNode(doc, issue.nodeId)?.node;
-        if (node?.type === "text") items.push({ matrix: nodeWorldMatrix(doc, node.id), box: { x: 0, y: 0, width: node.width, height: node.height } });
+        if (node?.type === "text") {
+          items.push({ id: node.id, matrix: nodeWorldMatrix(doc, node.id), box: { x: 0, y: 0, width: node.width, height: node.height } });
+        }
       }
     } catch {
       // a document that cannot be resolved is the scene's problem, not the marker's
@@ -273,9 +276,12 @@ function mountSurface(m: Mount): () => void {
         const scoped = m.selection.scope !== null ? selectionBox(doc, [m.selection.scope], measureText) : null;
         const tool = activeTool();
         const shownFrame = frame && !tool?.frameless ? frame : null;
+        const activeOverflowIds = new Set(ids);
+        if (editedText !== null) activeOverflowIds.add(editedText.id);
+        const visibleOverflow = overflowOf(doc).filter((item) => activeOverflowIds.has(item.id));
         drawOverlay(
           g,
-          { overflow: overflowOf(doc), ...tool?.overlay?.(ctx), ...overlay, ...(shownFrame ? { selection: shownFrame } : {}), ...(scoped ? { scope: scoped } : {}) },
+          { overflow: visibleOverflow, ...tool?.overlay?.(ctx), ...overlay, ...(shownFrame ? { selection: shownFrame } : {}), ...(scoped ? { scope: scoped } : {}) },
           vp,
           dpr,
         );
@@ -368,8 +374,8 @@ function mountSurface(m: Mount): () => void {
   };
   let gesture: Tool | null = null;
   let spaceHeld = false;
-  /** Where the pointer is and whether Alt is held: what the hover cursor depends on. */
-  const hover: Hover = { screen: null, alt: false };
+  /** Where the pointer is and modifier states: what the hover cursor depends on. */
+  const hover: Hover = { screen: null, alt: false, shift: false };
   let hoverFrame = 0;
 
   function measureText(n: TextNode): Box {
@@ -409,6 +415,7 @@ function mountSurface(m: Mount): () => void {
     },
     setTool: (id) => view.setTool(id),
     prefs: () => view.getSnapshot().prefs,
+    zoomMode: () => view.getSnapshot().zoomMode,
     snapper: (exclude) => {
       const doc = store.getSnapshot().document;
       if (doc === null) throw new Error("snapper without a document");
@@ -468,13 +475,18 @@ function mountSurface(m: Mount): () => void {
     clicks.y = e.clientY;
   };
 
+  const isAlt = (e: { altKey: boolean; getModifierState?: (key: string) => boolean }): boolean =>
+    e.altKey || (typeof e.getModifierState === "function" && e.getModifierState("AltGraph"));
+
   /** The event as the tools see it; it also moves the hover point. */
   const pointer = (e: PointerEvent): ToolPointer => {
     const r = scene.getBoundingClientRect();
     const screen = { x: e.clientX - r.left, y: e.clientY - r.top };
+    const alt = isAlt(e);
     hover.screen = screen;
-    hover.alt = e.altKey;
-    return { screen, page: vp.toPage(screen), shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey, button: e.button, detail: clicks.count };
+    hover.alt = alt;
+    hover.shift = e.shiftKey;
+    return { screen, page: vp.toPage(screen), shift: e.shiftKey, alt, ctrl: e.ctrlKey || e.metaKey, button: e.button, detail: clicks.count };
   };
 
   const onDown = (e: PointerEvent) => {
@@ -635,9 +647,20 @@ function mountSurface(m: Mount): () => void {
   // Keys go to the tool before the shortcuts (capture phase): a tool that uses one prevents its
   // default, and App's shortcut handler skips prevented events. Space held = temporary hand.
   const onAlt = (e: KeyboardEvent) => {
-    if (e.key !== "Alt" || hover.alt === (e.type === "keydown")) return;
-    hover.alt = e.type === "keydown";
-    updateCursor();
+    const down = e.type === "keydown";
+    let changed = false;
+    if (e.key === "Alt" || e.key === "AltGraph") {
+      if (hover.alt !== down) {
+        hover.alt = down;
+        changed = true;
+      }
+    } else if (e.key === "Shift") {
+      if (hover.shift !== down) {
+        hover.shift = down;
+        changed = true;
+      }
+    }
+    if (changed) updateCursor();
   };
   const onKeyDown = (e: KeyboardEvent) => {
     onAlt(e);
@@ -667,6 +690,7 @@ function mountSurface(m: Mount): () => void {
   const onBlur = () => {
     spaceHeld = false;
     hover.alt = false;
+    hover.shift = false;
     updateCursor();
   };
   window.addEventListener("keydown", onKeyDown, true);

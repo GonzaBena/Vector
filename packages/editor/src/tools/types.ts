@@ -81,10 +81,12 @@ export type ToolContext = {
   setTool?(id: ToolId): void;
   /** User preferences (nudge steps, grid). */
   prefs?(): PreferencesData;
+  /** Current Zoom tool click mode (`in` or `out`). */
+  zoomMode?(): "in" | "out";
 };
 
-/** Where the pointer is over the canvas (CSS px; null: not over it) and whether Alt is held. */
-export type Hover = { screen: Point | null; alt: boolean };
+/** Where the pointer is over the canvas (CSS px; null: not over it) and modifier states. */
+export type Hover = { screen: Point | null; alt: boolean; shift?: boolean };
 
 /**
  * A canvas tool. The canvas sends the pointer events of a gesture (down, moves, up) to the tool

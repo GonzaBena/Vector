@@ -14,7 +14,18 @@ import { copyFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
-import { readVct, type GroupNode, type PathNode, type RectNode, type SceneNode, type TextNode, type VectorDocument } from "@vector/core";
+import {
+  createDocument,
+  exportPdf,
+  FontLibrary,
+  readVct,
+  type GroupNode,
+  type PathNode,
+  type RectNode,
+  type SceneNode,
+  type TextNode,
+  type VectorDocument,
+} from "@vector/core";
 import { cleanup, McpClient, serve, tmp, type Server } from "../test/hub-support";
 
 const editorRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -307,4 +318,130 @@ test("import, clip mask, text with variable, pen path, copy/paste, save and expo
   expect(info.pageCount).toBe(1);
   expect(Math.abs(info.pages[0]!.width - saved.page.width)).toBeLessThanOrEqual(MM);
   expect(Math.abs(info.pages[0]!.height - saved.page.height)).toBeLessThanOrEqual(MM);
+});
+
+test("3c polish: preferences, context menu, layer drag reorder, continue open pen path and drop PDF", async ({ page }) => {
+  const dir = await tmp();
+  const path = join(dir, "polish.vct");
+  await page.goto(server.url);
+
+  // Create a new document.
+  await page.getByRole("button", { name: "Nuevo…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Nuevo documento" });
+  await dialog.getByRole("textbox", { name: "Nombre", exact: true }).fill("polish");
+  await dialog.getByRole("textbox", { name: "Ancho", exact: true }).fill("297");
+  await dialog.getByRole("textbox", { name: "Alto", exact: true }).fill("210");
+  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).fill(dir);
+  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).press("Enter");
+  await expect(dialog.getByText(/Se crea .*polish\.vct/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Crear" }).click();
+  await expect(dialog).toBeHidden();
+  const mcp = await McpClient.connect(server);
+
+  // 1. Preferences (Ctrl+,): set arrow step to 2 mm and verify nudge moves by 2 mm.
+  await blur(page);
+  await page.keyboard.press("Control+,");
+  const prefsDlg = page.getByRole("dialog", { name: "Preferencias" });
+  await expect(prefsDlg).toBeVisible();
+  const nudge = prefsDlg.getByRole("textbox", { name: "Paso de flechas" });
+  await nudge.fill("2");
+  await nudge.press("Enter");
+  await prefsDlg.getByRole("button", { name: "Cerrar" }).click();
+  await expect(prefsDlg).toBeHidden();
+
+  // Draw a rectangle in the middle of the canvas.
+  const canvas = page.getByRole("img", { name: "Lienzo" });
+  const box = (await canvas.boundingBox())!;
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  await page.keyboard.press("m");
+  await page.mouse.move(cx - 80, cy - 50);
+  await page.mouse.down();
+  await page.mouse.move(cx + 80, cy + 50, { steps: 5 });
+  await page.mouse.up();
+  let rect!: RectNode;
+  await expect
+    .poll(async () => {
+      const found = layerNodes((await serverState(mcp, path)).document).find((n): n is RectNode => n.type === "rect");
+      if (found) rect = found;
+      return found !== undefined;
+    })
+    .toBe(true);
+
+  const layers = page.getByRole("tree", { name: "Capas" });
+  await expect(layers.getByRole("treeitem", { name: /rect/ })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("v");
+  await blur(page);
+  await page.keyboard.press("ArrowRight");
+  await expect
+    .poll(async () => {
+      const r = layerNodes((await serverState(mcp, path)).document).find((n) => n.id === rect.id);
+      return r ? Math.round((r.transform.x - rect.transform.x) * 100) / 100 : 0;
+    })
+    .toBe(2);
+
+  // 2. Canvas context menu: right-click on the rect and click Duplicar.
+  await page.mouse.click(cx, cy, { button: "right" });
+  const menu = page.getByRole("menu", { name: "Menú contextual" });
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: /Duplicar/ }).click();
+  await expect
+    .poll(async () => layerNodes((await serverState(mcp, path)).document).filter((n) => n.type === "rect").length)
+    .toBe(2);
+
+  // 3. Drag-and-drop reorder in LayersPanel: add Capa 2, then drag Capa 1 above Capa 2.
+  await page.getByRole("button", { name: "+ Capa" }).click();
+  const capa1 = layers.getByRole("treeitem").filter({ hasText: "Capa 1" }).first();
+  const capa2 = layers.getByRole("treeitem").filter({ hasText: "Capa 2" }).first();
+  await expect(capa2).toBeVisible();
+  const b1 = (await capa1.boundingBox())!;
+  const b2 = (await capa2.boundingBox())!;
+  await page.mouse.move(b1.x + 20, b1.y + b1.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b2.x + 20, b2.y + 4, { steps: 6 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await serverState(mcp, path)).document.layers.map((l) => l.name))
+    .toEqual(["Capa 2", "Capa 1"]);
+
+  // 4. Pen: draw a 2-point open path + Enter, then continue from its endpoint and close it.
+  await page.keyboard.press("p");
+  const p1 = [cx - 260, cy - 120] as const;
+  const p2 = [cx - 180, cy - 120] as const;
+  const p3 = [cx - 220, cy - 40] as const;
+  await page.mouse.click(p1[0], p1[1]);
+  await page.mouse.click(p2[0], p2[1]);
+  await page.keyboard.press("Enter");
+  let openPathId = "";
+  await expect
+    .poll(async () => {
+      const p = layerNodes((await serverState(mcp, path)).document).find((n): n is PathNode => n.type === "path");
+      if (p) openPathId = p.id;
+      return p !== undefined && p.subpaths[0]!.closed === false && p.subpaths[0]!.points.length === 2;
+    })
+    .toBe(true);
+
+  // Click last point p2 to continue, add p3, then click p1 to close.
+  await page.mouse.click(p2[0], p2[1]);
+  await page.mouse.click(p3[0], p3[1]);
+  await page.mouse.click(p1[0], p1[1]);
+  await expect
+    .poll(async () => {
+      const p = layerNodes((await serverState(mcp, path)).document).find((n): n is PathNode => n.id === openPathId);
+      return p !== undefined && p.subpaths[0]!.closed === true && p.subpaths[0]!.points.length === 3;
+    })
+    .toBe(true);
+
+  // 5. Drop a 1-page PDF onto the canvas: imports directly as a reference node.
+  const pdfBytes = Array.from(await exportPdf(createDocument({ width: 100, height: 80 }), { fonts: new FontLibrary(), assets: new Map() }));
+  await canvas.evaluate((el, bytes) => {
+    const file = new File([new Uint8Array(bytes)], "molde.pdf", { type: "application/pdf" });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    const ev = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: 400, clientY: 300 });
+    el.parentElement!.dispatchEvent(ev);
+  }, pdfBytes);
+  await expect
+    .poll(async () => layerNodes((await serverState(mcp, path)).document).some((n) => n.type === "reference" && n.name === "molde.pdf"))
+    .toBe(true);
 });

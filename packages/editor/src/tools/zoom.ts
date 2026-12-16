@@ -10,6 +10,7 @@ const CLICK_PX = 4;
  */
 export function zoomTool(): Tool {
   let start: Point | null = null;
+  let startAlt = false;
   let dragging = false;
 
   const box = (a: Point, b: Point, ctx: ToolContext) => {
@@ -20,6 +21,7 @@ export function zoomTool(): Tool {
 
   const cancel = (ctx: ToolContext) => {
     start = null;
+    startAlt = false;
     dragging = false;
     ctx.setOverlay(null);
   };
@@ -27,9 +29,10 @@ export function zoomTool(): Tool {
   return {
     id: "zoom",
     cursor: "zoom-in",
-    cursorAt: (h) => (h.alt ? "zoom-out" : "zoom-in"),
+    cursorAt: (h, ctx) => (ctx.zoomMode?.() === "out" || h.alt || h.shift ? "zoom-out" : "zoom-in"),
     onPointerDown(e) {
       start = e.screen;
+      startAlt = e.alt || e.shift;
       dragging = false;
     },
     onPointerMove(e, ctx) {
@@ -41,9 +44,12 @@ export function zoomTool(): Tool {
     onPointerUp(e, ctx) {
       if (start === null) return;
       const from = start;
+      const wasAlt = startAlt;
       start = null;
+      startAlt = false;
       if (!dragging) {
-        ctx.viewport.zoomAt(e.screen, e.alt ? 0.5 : 2);
+        const out = ctx.zoomMode?.() === "out" || wasAlt || e.alt || e.shift;
+        ctx.viewport.zoomAt(e.screen, out ? 0.5 : 2);
         return;
       }
       dragging = false;

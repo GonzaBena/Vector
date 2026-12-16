@@ -139,6 +139,30 @@ describe("zoom tool", () => {
     expect(viewport.zoom).toBe(1);
     expect(zoom.onKey!(new KeyboardEvent("keydown", { key: "Escape" }), ctx)).toBe(false);
   });
+
+  it("zooms out when alt was held on pointerdown (even if lost on pointerup), with shift, or in out mode", () => {
+    const { viewport, ctx, at } = setup(2, 0, 0);
+    const zoom = zoomTool();
+    const p = { x: 400, y: 300 };
+
+    // Alt held on pointerdown, released before pointerup (Linux/Hyprland quirk).
+    zoom.onPointerDown(at(p, { alt: true }), ctx);
+    zoom.onPointerUp(at(p, { alt: false }), ctx);
+    expect(viewport.zoom).toBe(1);
+
+    // Shift+click also zooms out.
+    zoom.onPointerDown(at(p, { shift: true }), ctx);
+    zoom.onPointerUp(at(p, { shift: true }), ctx);
+    expect(viewport.zoom).toBe(0.5);
+
+    // zoomMode === "out" zooms out on plain click and shows zoom-out cursor.
+    const outCtx: ToolContext = { ...ctx, zoomMode: () => "out" };
+    expect(zoom.cursorAt!({ screen: p, alt: false }, outCtx)).toBe("zoom-out");
+    viewport.zoom = 2;
+    zoom.onPointerDown(at(p), outCtx);
+    zoom.onPointerUp(at(p), outCtx);
+    expect(viewport.zoom).toBe(1);
+  });
 });
 
 describe("Selection (basic)", () => {

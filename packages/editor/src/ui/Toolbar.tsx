@@ -1,7 +1,43 @@
 import type { ReactNode } from "react";
+import { cmykToRgb, defaultStyle, findNode, toCssColor, type Color, type VectorDocument } from "@vector/core";
 import type { ToolId } from "../tools/types";
+import { common } from "./ColorField";
 
 type Tool = { id: ToolId; label: string; letter: string; icon: ReactNode; later?: boolean };
+
+export type SwatchValue = { kind: "color"; css: string } | { kind: "none" } | { kind: "mixed" };
+
+const cssOf = (c: Color): string => toCssColor(c.space === "cmyk" ? cmykToRgb(c) : c);
+
+/** Common fill & stroke swatches for the selection, or the document color mode's default style when none is selected. */
+export function selectionSwatches(
+  doc: VectorDocument | null,
+  ids: readonly string[],
+): { fill: SwatchValue; stroke: SwatchValue } {
+  const styled =
+    doc === null
+      ? []
+      : ids
+          .map((id) => findNode(doc, id)?.node)
+          .filter((n): n is NonNullable<typeof n> & { style: { fill: Color | null; stroke: { color: Color } | null } } =>
+            n !== undefined && "style" in n,
+          );
+  if (styled.length === 0) {
+    const def = defaultStyle("shape", doc?.colorMode ?? "rgb");
+    return {
+      fill: def.fill ? { kind: "color", css: cssOf(def.fill) } : { kind: "none" },
+      stroke: def.stroke ? { kind: "color", css: cssOf(def.stroke.color) } : { kind: "none" },
+    };
+  }
+  const commonFill = common(styled.map((n) => (n.style.fill ? cssOf(n.style.fill) : null)));
+  const commonStroke = common(styled.map((n) => (n.style.stroke ? cssOf(n.style.stroke.color) : null)));
+  const toSwatch = (v: string | null | undefined): SwatchValue =>
+    v === undefined ? { kind: "mixed" } : v === null ? { kind: "none" } : { kind: "color", css: v };
+  return { fill: toSwatch(commonFill), stroke: toSwatch(commonStroke) };
+}
+
+const swatchClass = (base: string, v: SwatchValue | undefined): string =>
+  [base, v?.kind === "none" && "none", v?.kind === "mixed" && "mixed"].filter(Boolean).join(" ");
 
 const svg = (children: ReactNode) => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -51,10 +87,10 @@ const TOOLS: (Tool | null)[] = [
   },
 ];
 
-type Props = { active: ToolId; onSelect?(id: ToolId): void };
+type Props = { active: ToolId; onSelect?(id: ToolId): void; fill?: SwatchValue; stroke?: SwatchValue };
 
-/** The tools column. 3c tools are shown disabled. */
-export function Toolbar({ active, onSelect }: Props) {
+/** The tools column with fill & stroke swatches synced to the current selection. */
+export function Toolbar({ active, onSelect, fill, stroke }: Props) {
   return (
     <nav aria-label="Herramientas" className="toolbar">
       {TOOLS.map((t, i) =>
@@ -77,8 +113,8 @@ export function Toolbar({ active, onSelect }: Props) {
         ),
       )}
       <div className="swatches" aria-label="Relleno y trazo" role="img">
-        <span className="fill" />
-        <span className="stroke" />
+        <span className={swatchClass("fill", fill)} style={fill?.kind === "color" ? { background: fill.css } : undefined} />
+        <span className={swatchClass("stroke", stroke)} style={stroke?.kind === "color" ? { borderColor: stroke.css } : undefined} />
       </div>
     </nav>
   );

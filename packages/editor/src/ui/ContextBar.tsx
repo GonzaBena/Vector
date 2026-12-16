@@ -85,7 +85,7 @@ const GEOMETRY: Geometry[] = [
 export function ContextBar({ selection, measure }: Props) {
   const store = useDocStore();
   const view = useView();
-  const { snap } = useViewSnapshot();
+  const { snap, tool, zoomMode } = useViewSnapshot();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   const scope = useSyncExternalStore(selection.onChange, () => selection.scope);
@@ -121,6 +121,26 @@ export function ContextBar({ selection, measure }: Props) {
             <Field label={g.label} number={g.kind} style={{ width: g.width }} value={g.kind.format(g.get(sel))} onCommit={(t) => commit(g, t)} />
           </label>
         ))}
+      {tool === "zoom" && (
+        <div className="zoom-mode" role="group" aria-label="Modo de zoom">
+          <button
+            type="button"
+            className={zoomMode === "in" ? "btn pri" : "btn"}
+            aria-pressed={zoomMode === "in"}
+            onClick={() => view.setZoomMode("in")}
+          >
+            Acercar (+)
+          </button>
+          <button
+            type="button"
+            className={zoomMode === "out" ? "btn pri" : "btn"}
+            aria-pressed={zoomMode === "out"}
+            onClick={() => view.setZoomMode("out")}
+          >
+            Alejar (−)
+          </button>
+        </div>
+      )}
       <span style={{ flex: 1 }} />
       <button type="button" className={snap ? "snap-toggle" : "snap-toggle off"} aria-pressed={snap} onClick={() => view.toggleSnap()}>
         Ajustar a: objetos · página

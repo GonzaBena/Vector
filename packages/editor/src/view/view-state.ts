@@ -4,11 +4,15 @@ import type { ToolId } from "../tools/types";
 import { Preferences, type PreferencesData } from "./preferences";
 import { Viewport } from "./viewport";
 
+export type ZoomMode = "in" | "out";
+
 export type ViewSnapshot = {
   zoom: number;
   rulers: boolean;
   panel: boolean;
   tool: ToolId;
+  /** Direction for clicks with the Zoom tool (`in` = acercar, `out` = alejar). */
+  zoomMode: ZoomMode;
   /** Snap to the page and to objects while dragging. */
   snap: boolean;
   /** Snap to the grid (and draw it). */
@@ -59,6 +63,7 @@ export class ViewState {
       rulers: true,
       panel: true,
       tool: "select",
+      zoomMode: "in",
       snap: true,
       grid: false,
       prefs: prefs.getSnapshot(),
@@ -80,6 +85,10 @@ export class ViewState {
 
   setTool(tool: ToolId): void {
     if (tool !== this.snap.tool) this.update({ tool });
+  }
+
+  setZoomMode(zoomMode: ZoomMode): void {
+    if (zoomMode !== this.snap.zoomMode) this.update({ zoomMode });
   }
 
   toggleRulers(): void {

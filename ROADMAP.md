@@ -12,7 +12,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 | **Plan 2 — Servidor + MCP** | Render a PNG; servidor local en Node (archivos, sirve el editor, puente WebSocket); servidor MCP para que la IA abra, edite y exporte; importar PDF como capa de referencia para calcar | ✅ Terminado (2026-12-14) |
 | **Plan 3a — Editor visual, base** (`@vector/editor`) | Editor en el navegador servido por `vector serve`: abrir/crear/guardar, rectángulo, elipse, línea, seleccionar/mover/escalar/rotar, propiedades, capas, atajos, ediciones de Claude en vivo y deshacibles | ✅ Terminado (2026-12-14) |
 | **Plan 3b — Editor visual, resto** | Cuadrícula y snapping, entrar a grupos y máscaras de recorte, Nodos y Pluma, Texto, importar/exportar desde la UI, panel de Variables, cortar/copiar/pegar y soltar imágenes | ✅ Terminado (2026-12-15) |
-| **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando y los pendientes de abajo | ⏭️ Siguiente — plan escrito ([`docs/superpowers/plans/2026-12-15-vector-editor-polish.md`](docs/superpowers/plans/2026-12-15-vector-editor-polish.md)) |
+| **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando, pluma continua, soltar PDF, fuentes de usuario, lock entre procesos y pulido | ✅ Terminado (2026-12-15) |
 | **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI | Sin plan |
 
 ## Plan 2 — qué entregó
@@ -85,50 +85,45 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
   - el selector de fuentes no se maneja con el teclado (flechas);
   - Editar › Pegar desde el menú no alcanza las imágenes del sistema (solo Ctrl+V).
 
+## Plan 3c — qué entregó
+
+- **`@vector/core`**: comando `moveLayer`, `reparentCommands` (reubica entre capas/grupos preservando posición en página), `History.applySilent`, render con fuente de reemplazo (`fallbackFont`/`allowMissingFonts`), invariantes en `DocumentSchema`, `walkVisibleNodes` y menores de la revisión del Plan 1.
+- **`@vector/server` y `@vector/mcp`**:
+  - `embedFonts` silencioso (no crea entrada de deshacer ni ensucia documentos limpios), tope de 64 MP en exportación PNG, `importPdf` desde bytes base64 (`pdfData`) + `POST /api/pdf/info`, subida de fuentes de usuario (`POST /api/fonts/upload` en `$XDG_DATA_HOME/vector/fonts/`), `GET /api/server/info`, y menores de la revisión del Plan 2 (`CropBox ∩ MediaBox`, `/UserUnit`, descartes de autosave con timestamp, reserva de memoria raster).
+  - Descubrimiento del hub (`hub.json` con verificación de PID), lock entre procesos (`<archivo>.vct.lock` atómico con `FILE_LOCKED`), fallback automático de `AutoBackend` a `LocalBackend` si el servidor se detiene (sin quedar trabado en `HUB_UNAVAILABLE`), y `maxWidth` en `import_image` MCP.
+- **`@vector/editor`**:
+  - **Configuración y Preferencias (`Ctrl+,`)**: paso de flechas y cuadrícula configurables (`localStorage`), menú `Configuración` definitivo (`Preferencias…`, `Atajos de teclado…`, `Modo de color`, `Servidor…`, `Claude…`) sin etiquetas `"3c"`.
+  - **Menús contextuales y navegación**: clic derecho en lienzo, Nodos y Capas; paneo por teclado (`PageUp`/`PageDown`, `Shift+PageUp/Down`, `Alt+Flechas` y flechas sin selección).
+  - **Panel de capas**: drag & drop de capas (`moveLayer`) y de objetos/multiselección entre capas y grupos (`reparentCommands`), desplegando automáticamente el destino.
+  - **Pluma y PDF**: continuar trazados abiertos desde cualquiera de sus extremos (`updateNode`), cursor y snap magnético con halo de cierre; soltar `.pdf` sobre el lienzo (importa directo si tiene 1 página o abre `DropPdfDialog` si es multipágina, tope 45 MB).
+  - **Fuentes y pendientes de 3b**: navegación por teclado en `FontPicker`, botón `"Cargar fuente (.ttf / .otf)…"`, banner no bloqueante con fuente de reemplazo cuando falta una familia en el lienzo, protección `beforeunload` con edición de texto activa, y `Editar › Pegar` con soporte a imágenes del portapapeles del sistema vía `navigator.clipboard.read()`.
+  - **Pulido de UX**: swatches de relleno/trazo de la toolbar sincronizados con la selección (`color`, `none`, `mixed`), zoom-out confiable en Linux/Hyprland (`Alt`/`AltGraph`/`Shift` + toggle `Acercar (+)` / `Alejar (−)` en la barra de contexto), foco limpio solo con `:focus-visible`, y marcador rojo `+` de desborde visible solo cuando la caja está seleccionada o en edición.
+- **Verificación**: suite completa (`pnpm test`, `pnpm typecheck`, `pnpm editor:build`) y E2E ampliada (`packages/editor/e2e/editor.e2e.ts`, 3/3 en verde).
+
 ## Para retomar
 
-- **Próximo paso:** ejecutar el plan 3c ([`docs/superpowers/plans/2026-12-15-vector-editor-polish.md`](docs/superpowers/plans/2026-12-15-vector-editor-polish.md)), tarea por tarea (Task 1 → Task 10).
-- **Siguiente: plan 3c.** Pendientes:
-  - Preferencias: paso de las flechas configurable, cuadrícula configurable (tamaño) y lo de
-    Configuración que se dejó afuera en 3a (otras unidades que no sean mm, idioma inglés, autosave en
-    la carpeta de la app y "pedir confirmación antes de cada edición de Claude", porque contradicen
-    decisiones del diseño o necesitan su propio diseño);
-  - menús contextuales (clic derecho) en el lienzo, en los objetos y en el panel de capas (pedido
-    del usuario), y atajos para desplazarse por el lienzo;
-  - reordenar capas y objetos arrastrando en el panel de capas;
-  - el lock del documento entre procesos (o un archivo de descubrimiento del hub): dos procesos
-    sin servidor solo se enteran al guardar, con `FILE_CHANGED`;
-  - la entrada de deshacer `embedFonts` que crean `save`/`export` (ensucia el historial y el
-    documento queda "sin guardar" si el guardado falla);
-  - soltar un PDF sobre el lienzo;
-  - continuar un trazado abierto con la pluma;
-  - fuentes cargadas por el usuario;
-  - de antes, siguen abiertos: volver a local ante `HUB_UNAVAILABLE`; el tope de 16384 px del export
-    PNG (~1 GiB de RAM); los menores diferidos de las revisiones finales del plan 2
-    ([`docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md`](docs/superpowers/reviews/2026-12-13-vector-server-mcp-final-review.md))
-    y del núcleo
-    ([`docs/superpowers/reviews/2026-12-13-vector-core-final-review.md`](docs/superpowers/reviews/2026-12-13-vector-core-final-review.md),
-    sección *Resolution*).
-- **Forma de trabajo:** el plan se ejecuta con subagentes, pero cada tarea arranca solo
-  cuando el usuario lo dice. Paquetes siempre con **pnpm**.
+- **Estado actual:** MVP completo (Planes 1, 2, 3a, 3b y 3c terminados).
+- **Próxima etapa sugerida (pulido avanzado de UI / después del MVP):**
+  - Layout y utilidades del editor: paneles colapsables/redimensionables, separar o reordenar Capas y Propiedades, menú `Ventana` (secciones configurables, Alinear / Pathfinder), menú `Imagen` (tamaño de lienzo e imagen), inputs numéricos con rueda/scrubbing, líneas guía editables, miniaturas y color de etiqueta en capas/grupos, escalar caja de texto mientras se escribe.
+  - Nodos: tiradores de esquina en trazados (opción B), en elipses, y convertir rectángulos con enlaces de tamaño.
+  - Después del MVP: PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI.
+- **Forma de trabajo:** cada tarea arranca solo cuando el usuario lo dice. Paquetes siempre con **pnpm**.
 
 ## Cómo usarlo
 
 - **Editor:** `pnpm editor:build && pnpm vector serve` y abrir `http://127.0.0.1:7431` en Chromium.
   Mientras se trabaja en el editor, `pnpm --filter @vector/editor dev` lo reconstruye solo.
 - **Servidor:** `pnpm vector serve [--port N]` (puerto por defecto 7431, o `VECTOR_PORT`). Sirve el
-  editor y el hub WebSocket.
+  editor y el hub WebSocket, y escribe `hub.json` para descubrimiento automático.
 - **MCP:** Claude Code toma `.mcp.json` solo al abrir el proyecto y pide aprobación la primera vez.
-- **Puerto propio:** si usás `--port N` o `VECTOR_PORT`, poné también
-  `"env": {"VECTOR_PORT": "N"}` en la entrada del servidor en `.mcp.json`. Si no, el MCP no encuentra
-  el servidor y trabaja directo sobre los archivos.
-- **Con o sin servidor:** el MCP funciona sin el servidor (edita los archivos directamente) y pasa
-  a usarlo si aparece uno. El cambio es de ida: si después el servidor se detiene, el MCP responde
-  `HUB_UNAVAILABLE` hasta que lo vuelvas a iniciar (mismo puerto) o reinicies el MCP (`/mcp`).
-- **Dos sesiones de Claude sobre el mismo archivo, sin servidor:** no se coordinan mientras editan,
-  pero al guardar se detecta `FILE_CHANGED` (otro proceso guardó el archivo) y no se pisa nada: se
-  cierra y se vuelve a abrir para ver la otra versión, o se guarda con `force:true` para
-  sobrescribirla. `saveAs` sobre un archivo existente falla con `FILE_EXISTS` salvo `overwrite:true`.
+- **Puerto propio:** si usás `--port N` o `VECTOR_PORT`, el MCP descubre el puerto automáticamente
+  desde `hub.json` (o podés fijar `"env": {"VECTOR_PORT": "N"}` en `.mcp.json`).
+- **Con o sin servidor:** el MCP funciona sin el servidor (edita los archivos directamente con
+  lock entre procesos `<archivo>.vct.lock`), pasa a usar el hub si aparece uno, y vuelve
+  automáticamente a modo local si el servidor se detiene.
+- **Dos sesiones simultáneas sin servidor:** el archivo `<archivo>.vct.lock` evita colisiones activas
+  (`FILE_LOCKED`), y al guardar se detecta `FILE_CHANGED` si el archivo cambió en disco. `saveAs`
+  sobre un archivo existente falla con `FILE_EXISTS` salvo `overwrite:true`.
 - **Autosave:** los cambios sin guardar se autoguardan en `<archivo>.autosave`; al abrir, si
   quedó uno, `open_document` falla con `RECOVERY_AVAILABLE` y se elige `recover:true` (recuperar) o
   `recover:false` (descartar).
