@@ -288,13 +288,21 @@ export function registerTools(
   tool(
     "export",
     "export",
-    "Exporta el documento a pdf, svg o png en `outPath` (ruta absoluta). La extensión de `outPath` debe coincidir con `format` (.pdf, .svg o .png); nunca puede ser un .vct, .autosave, .discarded ni .tmp (falla con INVALID_PATH).",
+    "Exporta el documento a pdf (PDF/X-4:2008 por defecto), svg o png en `outPath` (ruta absoluta). La extensión de `outPath` debe coincidir con `format` (.pdf, .svg o .png); nunca puede ser un .vct, .autosave, .discarded ni .tmp (falla con INVALID_PATH).",
     {
       path,
       format: z.string().describe("Formato: pdf, svg o png."),
       outPath: z.string().describe("Ruta absoluta del archivo de salida, con la extensión del formato (.pdf, .svg o .png)."),
-      dpi: z.unknown().optional().describe("Resolución en dpi (número > 0)."),
+      dpi: z.unknown().optional().describe("Resolución en dpi (número > 0, solo png)."),
       includeReferences: z.boolean().optional(),
+      pdfStandard: z
+        .enum(["pdf-x4", "standard"])
+        .optional()
+        .describe("Estándar PDF (solo pdf): pdf-x4 (PDF/X-4:2008, por defecto) o standard (PDF 1.7)."),
+      colorProfile: z
+        .enum(["swop-v2", "fogra39", "srgb"])
+        .optional()
+        .describe("Perfil ICC de salida para PDF/X-4 (solo pdf): swop-v2 (CMYK, por defecto), fogra39 (CMYK ISO Coated v2 300%) o srgb (RGB)."),
     },
   );
 

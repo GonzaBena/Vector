@@ -264,8 +264,41 @@ describe("exportar", () => {
     const confirm = await screen.findByRole("dialog", { name: "Ya existe «caja.pdf». ¿Reemplazarlo?" });
     fireEvent.click(within(confirm).getByRole("button", { name: "Reemplazar" }));
     await waitFor(() => expect(exportCalls({ request: spy })).toHaveLength(1));
-    expect(exportCalls({ request: spy })[0]).toMatchObject({ format: "pdf", outPath: "/tmp/caja.pdf" });
+    expect(exportCalls({ request: spy })[0]).toMatchObject({
+      format: "pdf",
+      outPath: "/tmp/caja.pdf",
+      pdfStandard: "pdf-x4",
+      colorProfile: "swop-v2",
+    });
     expect(exportCalls({ request: spy })[0]).not.toHaveProperty("dpi");
+  });
+
+  it("PDF options allow switching colorProfile (FOGRA39) or falling back to standard PDF", async () => {
+    const s = await renderExport({ tree: { "/tmp": [], [HOME]: [] } });
+    const spy = vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) =>
+      (op.op === "export" ? { outPath: "/tmp/caja.pdf", bytes: 420_000 } : { summary: {} }) as never,
+    );
+    await waitFor(() => expect((within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.change(within(s.d).getByLabelText("Perfil de color"), { target: { value: "fogra39" } });
+    fireEvent.click(within(s.d).getByRole("button", { name: "Exportar" }));
+    await waitFor(() => expect(exportCalls({ request: spy })).toHaveLength(1));
+    expect(exportCalls({ request: spy })[0]).toMatchObject({
+      format: "pdf",
+      pdfStandard: "pdf-x4",
+      colorProfile: "fogra39",
+    });
+
+    const s2 = await renderExport({ tree: { "/tmp": [], [HOME]: [] } });
+    const spy2 = vi.spyOn(s2.hub, "request").mockImplementation(async (op: Record<string, unknown>) =>
+      (op.op === "export" ? { outPath: "/tmp/caja.pdf", bytes: 120_000 } : { summary: {} }) as never,
+    );
+    await waitFor(() => expect((within(s2.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.change(within(s2.d).getByLabelText("Estándar"), { target: { value: "standard" } });
+    expect(within(s2.d).queryByLabelText("Perfil de color")).toBeNull();
+    fireEvent.click(within(s2.d).getByRole("button", { name: "Exportar" }));
+    await waitFor(() => expect(exportCalls({ request: spy2 })).toHaveLength(1));
+    expect(exportCalls({ request: spy2 })[0]).toMatchObject({ format: "pdf", pdfStandard: "standard" });
+    expect(exportCalls({ request: spy2 })[0]).not.toHaveProperty("colorProfile");
   });
 
   it("EXPORT_FAILED keeps the dialog open with the message", async () => {

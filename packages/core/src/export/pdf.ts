@@ -27,12 +27,12 @@ import {
   setStrokingCmykColor,
   setStrokingRgbColor,
   stroke,
-  type PDFDict,
+  PDFDict,
   PDFName,
   type PDFPage,
   type PDFRef,
 } from "pdf-lib";
-import type { Color } from "../color";
+import { cmykToRgb, rgbToCmyk, type Color } from "../color";
 import { applyToPoint, fromTransform, IDENTITY, invert, multiply, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
 import type { GroupNode, ImageNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
@@ -40,6 +40,19 @@ import type { TextLayout } from "../text/layout";
 import { hasActiveEffects } from "../render/effects";
 import { needsIsolation } from "../render/isolation";
 import { resolveDocument } from "../variables/resolve";
+import {
+  attachOutputIntent,
+  attachPdfX4Xmp,
+  embedIccProfile,
+  formatUuidFromHex,
+  formatXmpDate,
+  generatePdfIdHex,
+  patchPdfVersion16,
+  setPdfX4InfoAndId,
+  tagImageColorSpace,
+  type PdfColorSpaceKind,
+  type PdfIccProfile,
+} from "./pdf-x4";
 import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT, type EffectRaster, type ExportOptions } from "./svg";
 
 const PT_PER_MM = 72 / 25.4;
@@ -64,6 +77,16 @@ const REFERENCE_STROKE: Stroke = {
   dash: [2, 2],
 };
 
+type PdfX4State = {
+  targetSpace: PdfColorSpaceKind;
+  srgbProfile?: PdfIccProfile;
+  cmykProfile?: PdfIccProfile;
+  srgbRef?: PDFRef;
+  cmykRef?: PDFRef;
+  srgbCsName?: PDFName;
+  cmykCsName?: PDFName;
+};
+
 type Ctx = {
   opts: ExportOptions;
   doc: VectorDocument;
@@ -83,6 +106,8 @@ type Ctx = {
   gstates: Map<string, PDFName>;
   /** XObject resource name per asset id. */
   images: Map<string, PDFName>;
+  /** Present when exporting PDF/X-4:2008. */
+  pdfX4?: PdfX4State;
 };
 
 const isIdentity = (m: Matrix): boolean => m.every((v, i) => v === IDENTITY[i]);
@@ -135,7 +160,89 @@ function pushOpacity(ca: number, CA: number, ctx: Ctx): void {
   ctx.ops.push(setGraphicsState(name));
 }
 
+function ensureProfileRef(kind: "srgb" | "cmyk", ctx: Ctx): PDFRef | undefined {
+  const x4 = ctx.pdfX4;
+  if (!x4) return undefined;
+  if (kind === "srgb") {
+    if (!x4.srgbRef && x4.srgbProfile) x4.srgbRef = embedIccProfile(ctx.pdf, x4.srgbProfile);
+    return x4.srgbRef;
+  }
+  if (!x4.cmykRef && x4.cmykProfile) x4.cmykRef = embedIccProfile(ctx.pdf, x4.cmykProfile);
+  return x4.cmykRef;
+}
+
+function registerIccColorSpace(tag: string, profileRef: PDFRef, ctx: Ctx): PDFName {
+  const res = ctx.page.node.normalizedEntries().Resources;
+  let csDict = res.lookupMaybe(PDFName.of("ColorSpace"), PDFDict);
+  if (!csDict) {
+    csDict = ctx.pdf.context.obj({});
+    res.set(PDFName.of("ColorSpace"), csDict);
+  }
+  const name = PDFName.of(tag);
+  csDict.set(name, ctx.pdf.context.obj([PDFName.of("ICCBased"), profileRef]));
+  return name;
+}
+
+function ensureIccColorSpace(kind: "srgb" | "cmyk", ctx: Ctx): PDFName | null {
+  const x4 = ctx.pdfX4;
+  if (!x4) return null;
+  if (kind === "srgb") {
+    if (x4.srgbCsName) return x4.srgbCsName;
+    const ref = ensureProfileRef("srgb", ctx);
+    if (!ref) return null;
+    x4.srgbCsName = registerIccColorSpace("CSsRGB", ref, ctx);
+    return x4.srgbCsName;
+  }
+  if (x4.cmykCsName) return x4.cmykCsName;
+  const ref = ensureProfileRef("cmyk", ctx);
+  if (!ref) return null;
+  x4.cmykCsName = registerIccColorSpace("CScmyk", ref, ctx);
+  return x4.cmykCsName;
+}
+
+function pushIccColor(csName: PDFName, components: number[], stroking: boolean, ctx: Ctx): void {
+  const csOp = stroking ? PDFOperatorNames.StrokingColorspace : PDFOperatorNames.NonStrokingColorspace;
+  const colOp = stroking ? PDFOperatorNames.StrokingColorN : PDFOperatorNames.NonStrokingColorN;
+  ctx.ops.push(
+    PDFOperator.of(csOp, [csName]),
+    PDFOperator.of(colOp, components.map((v) => PDFNumber.of(v))),
+  );
+}
+
 function pushColor(c: Color, stroking: boolean, ctx: Ctx): void {
+  const x4 = ctx.pdfX4;
+  if (x4) {
+    if (x4.targetSpace === "cmyk") {
+      if (c.space === "cmyk") {
+        const set = stroking ? setStrokingCmykColor : setFillingCmykColor;
+        ctx.ops.push(set(c.c / 100, c.m / 100, c.y / 100, c.k / 100));
+      } else {
+        const csName = ensureIccColorSpace("srgb", ctx);
+        if (csName) {
+          pushIccColor(csName, [c.r / 255, c.g / 255, c.b / 255], stroking, ctx);
+        } else {
+          const k = rgbToCmyk(c);
+          const set = stroking ? setStrokingCmykColor : setFillingCmykColor;
+          ctx.ops.push(set(k.c / 100, k.m / 100, k.y / 100, k.k / 100));
+        }
+      }
+      return;
+    }
+    if (c.space === "rgb") {
+      const set = stroking ? setStrokingRgbColor : setFillingRgbColor;
+      ctx.ops.push(set(c.r / 255, c.g / 255, c.b / 255));
+    } else {
+      const csName = ensureIccColorSpace("cmyk", ctx);
+      if (csName) {
+        pushIccColor(csName, [c.c / 100, c.m / 100, c.y / 100, c.k / 100], stroking, ctx);
+      } else {
+        const r = cmykToRgb(c);
+        const set = stroking ? setStrokingRgbColor : setFillingRgbColor;
+        ctx.ops.push(set(r.r / 255, r.g / 255, r.b / 255));
+      }
+    }
+    return;
+  }
   if (c.space === "cmyk") {
     const set = stroking ? setStrokingCmykColor : setFillingCmykColor;
     ctx.ops.push(set(c.c / 100, c.m / 100, c.y / 100, c.k / 100));
@@ -183,6 +290,14 @@ async function imageName(node: ImageNode, ctx: Ctx): Promise<PDFName> {
   if (mime === "image/png") image = await ctx.pdf.embedPng(bytes);
   else if (mime === "image/jpeg") image = await ctx.pdf.embedJpg(bytes);
   else throw new ExportError("UNSUPPORTED_ASSET", `asset "${node.asset}" has unsupported mime "${mime ?? "unknown"}"`);
+  if (ctx.pdfX4) {
+    const srgb = ensureProfileRef("srgb", ctx);
+    const cmyk = ensureProfileRef("cmyk", ctx);
+    await tagImageColorSpace(ctx.pdf, image, ctx.pdfX4.targetSpace, {
+      ...(srgb ? { srgb } : {}),
+      ...(cmyk ? { cmyk } : {}),
+    });
+  }
   const name = ctx.page.node.newXObject("Im", image.ref);
   ctx.images.set(node.asset, name);
   return name;
@@ -192,6 +307,14 @@ async function drawEffectRaster(raster: EffectRaster, own: number, ctx: Ctx): Pr
   const { width, height, x, y } = raster.bounds;
   if (width <= 0 || height <= 0 || own <= 0) return;
   const img = await ctx.pdf.embedPng(raster.png);
+  if (ctx.pdfX4) {
+    const srgb = ensureProfileRef("srgb", ctx);
+    const cmyk = ensureProfileRef("cmyk", ctx);
+    await tagImageColorSpace(ctx.pdf, img, ctx.pdfX4.targetSpace, {
+      ...(srgb ? { srgb } : {}),
+      ...(cmyk ? { cmyk } : {}),
+    });
+  }
   const name = ctx.page.node.newXObject("Im", img.ref);
   ctx.ops.push(pushGraphicsState());
   pushOpacity(own, own, ctx);
@@ -323,14 +446,57 @@ async function renderGroup(g: GroupNode, ctx: Ctx, own: number): Promise<void> {
  * text_overflow) are not export errors: get them from `resolveDocument(doc, fonts).issues`.
  */
 export async function exportPdf(doc: VectorDocument, opts: ExportOptions): Promise<Uint8Array> {
+  const pdfOpts = opts.pdf;
+  const isX4 = pdfOpts?.standard === "pdf-x4";
+  if (isX4 && !pdfOpts?.outputIntent) {
+    throw new ExportError("INVALID_PDF_OPTIONS", "pdf-x4 export requires an outputIntent ICC profile");
+  }
   const { doc: resolved, layouts } = resolveDocument(doc, opts.fonts);
   assertTextLaidOut(resolved, layouts);
   const pdf = await PDFDocument.create();
+  const now = pdfOpts?.date ?? new Date();
   pdf.setTitle(resolved.name);
   pdf.setProducer("Vector");
   pdf.setCreator("Vector");
+  pdf.setCreationDate(now);
+  pdf.setModificationDate(now);
   const { width, height } = resolved.page;
-  const page = pdf.addPage([width * PT_PER_MM, height * PT_PER_MM]);
+  const widthPt = width * PT_PER_MM;
+  const heightPt = height * PT_PER_MM;
+  const page = pdf.addPage([widthPt, heightPt]);
+
+  let pdfX4: PdfX4State | undefined;
+  if (isX4 && pdfOpts?.outputIntent) {
+    const intent = pdfOpts.outputIntent;
+    const intentRef = embedIccProfile(pdf, intent);
+    attachOutputIntent(pdf, intent, intentRef);
+    page.setTrimBox(0, 0, widthPt, heightPt);
+    page.node.set(
+      PDFName.of("Group"),
+      pdf.context.obj({
+        Type: PDFName.of("Group"),
+        S: PDFName.of("Transparency"),
+        CS: PDFName.of(intent.space === "cmyk" ? "DeviceCMYK" : "DeviceRGB"),
+      }),
+    );
+    const idHex = generatePdfIdHex(`${resolved.id}|${resolved.name}|${formatXmpDate(now)}`);
+    setPdfX4InfoAndId(pdf, idHex);
+    attachPdfX4Xmp(pdf, {
+      title: resolved.name,
+      creator: "Vector",
+      producer: "Vector",
+      date: now,
+      documentId: formatUuidFromHex(generatePdfIdHex(`doc|${resolved.id}`)),
+      instanceId: formatUuidFromHex(idHex),
+    });
+    pdfX4 = {
+      targetSpace: intent.space,
+      ...(pdfOpts.srgbProfile ? { srgbProfile: pdfOpts.srgbProfile } : {}),
+      ...(pdfOpts.cmykProfile ? { cmykProfile: pdfOpts.cmykProfile } : {}),
+      ...(intent.space === "rgb" ? { srgbRef: intentRef } : { cmykRef: intentRef }),
+    };
+  }
+
   const ctx: Ctx = {
     opts,
     doc: resolved,
@@ -342,8 +508,9 @@ export async function exportPdf(doc: VectorDocument, opts: ExportOptions): Promi
     resources: null,
     gstates: new Map(),
     images: new Map(),
+    ...(pdfX4 ? { pdfX4 } : {}),
   };
-  pushMatrix([PT_PER_MM, 0, 0, -PT_PER_MM, 0, height * PT_PER_MM], ctx);
+  pushMatrix([PT_PER_MM, 0, 0, -PT_PER_MM, 0, heightPt], ctx);
   for (const layer of resolved.layers) {
     if (!layer.visible) continue;
     for (const n of layer.children) await renderNode(n, ctx, 1);
@@ -351,5 +518,6 @@ export async function exportPdf(doc: VectorDocument, opts: ExportOptions): Promi
   page.pushOperators(...ctx.ops);
   // pdf-lib puts the resource dict back inline whenever it adds a resource: point at the shared copy.
   if (ctx.resources) page.node.set(PDFName.of("Resources"), ctx.resources);
-  return pdf.save();
+  const bytes = await pdf.save();
+  return isX4 ? patchPdfVersion16(bytes) : bytes;
 }

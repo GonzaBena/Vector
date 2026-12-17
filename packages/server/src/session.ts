@@ -42,6 +42,7 @@ import { buildExpandedOutlinePath } from "./render/expand-outline";
 import { imageSize, sniffImage } from "./render/images";
 import { renderPng } from "./render/png";
 import { pdfInfo } from "./pdf/pdf";
+import { resolvePdfExportOptions } from "./pdf/icc";
 import { traceImageBytes } from "./trace/vtracer";
 import {
   toVectorError,
@@ -637,6 +638,7 @@ export class DocumentSession {
           fonts: fontLibraryFor(file),
           includeReferences,
           ...(effectRasters ? { effectRasters } : {}),
+          pdf: resolvePdfExportOptions(op.pdfStandard, op.colorProfile),
         });
         break;
       }

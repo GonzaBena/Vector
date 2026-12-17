@@ -16,6 +16,7 @@ import type { FontLibrary } from "../text/fonts";
 import type { TextLayout } from "../text/layout";
 import { encodeBase64 } from "../util/base64";
 import { resolveDocument } from "../variables/resolve";
+import type { PdfExportOptions } from "./pdf-x4";
 
 /** Pre-rasterized PNG for a node with live effects, with `bounds` in the node's parent coordinate space (mm). */
 export type EffectRaster = {
@@ -31,9 +32,11 @@ export type ExportOptions = {
   includeReferences?: boolean;
   /** Optional pre-rasterized effect layers keyed by `node.id` (provided by server exporters for exact parity). */
   effectRasters?: Map<string, EffectRaster>;
+  /** PDF-specific options (standard, ICC OutputIntent, timestamp). Ignored by SVG export. */
+  pdf?: PdfExportOptions;
 };
 
-export type ExportErrorCode = "MISSING_ASSET" | "UNSUPPORTED_ASSET" | "MISSING_FONT";
+export type ExportErrorCode = "MISSING_ASSET" | "UNSUPPORTED_ASSET" | "MISSING_FONT" | "INVALID_PDF_OPTIONS";
 
 export class ExportError extends Error {
   readonly code: ExportErrorCode;

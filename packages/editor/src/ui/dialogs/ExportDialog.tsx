@@ -9,6 +9,8 @@ import {
   pngPixels,
   withExt,
   type ExportFormat,
+  type PdfColorProfileOption,
+  type PdfStandardOption,
 } from "../../actions/import-export";
 import type { FileKind } from "../../net/api";
 import { Dialog } from "./Dialog";
@@ -29,6 +31,8 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
   const persisted = snap.persisted && docPath !== "";
   const page = snap.document?.page ?? { width: 0, height: 0 };
   const [format, setFormat] = useState<ExportFormat>("pdf");
+  const [pdfStandard, setPdfStandard] = useState<PdfStandardOption>("pdf-x4");
+  const [colorProfile, setColorProfile] = useState<PdfColorProfileOption>("swop-v2");
   const [dpiText, setDpiText] = useState("150");
   const [refs, setRefs] = useState(false);
   const [name, setName] = useState(() =>
@@ -72,6 +76,9 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
         format,
         outPath,
         ...(format === "png" ? { dpi } : {}),
+        ...(format === "pdf"
+          ? { pdfStandard, ...(pdfStandard === "pdf-x4" ? { colorProfile } : {}) }
+          : {}),
         includeReferences: refs,
       });
       // The document may have been replaced while exporting: then the dialog is not ours to close.
@@ -153,6 +160,40 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
               ))}
             </div>
           </div>
+
+          {format === "pdf" && (
+            <div className="dlg-card">
+              <div className="dlg-card-title">Estándar PDF</div>
+              <label className="lbl">
+                Estándar
+                <select
+                  className="vin"
+                  value={pdfStandard}
+                  onChange={(e) => setPdfStandard(e.target.value as PdfStandardOption)}
+                >
+                  <option value="pdf-x4">PDF/X-4:2008 (Imprenta)</option>
+                  <option value="standard">PDF estándar (1.7)</option>
+                </select>
+              </label>
+              {pdfStandard === "pdf-x4" && (
+                <>
+                  <label className="lbl">
+                    Perfil de color
+                    <select
+                      className="vin"
+                      value={colorProfile}
+                      onChange={(e) => setColorProfile(e.target.value as PdfColorProfileOption)}
+                    >
+                      <option value="swop-v2">CMYK — SWOP v2 (Por defecto)</option>
+                      <option value="fogra39">CMYK — FOGRA39 (ISO Coated v2)</option>
+                      <option value="srgb">RGB — sRGB</option>
+                    </select>
+                  </label>
+                  <span className="hint">Conserva transparencias vivas y perfil ICC para imprenta.</span>
+                </>
+              )}
+            </div>
+          )}
 
           {format === "png" && (
             <div className="dlg-card">

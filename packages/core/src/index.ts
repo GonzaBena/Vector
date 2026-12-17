@@ -27,6 +27,7 @@ export * from "./vct/migrations";
 export * from "./vct/vct";
 export { exportSvg, ExportError, type EffectRaster, type ExportErrorCode, type ExportOptions } from "./export/svg";
 export { exportPdf } from "./export/pdf";
+export type { PdfColorSpaceKind, PdfExportOptions, PdfIccProfile, PdfStandard } from "./export/pdf-x4";
 export type { Render2DContext } from "./render/context";
 export { renderToContext, type RenderLayer, type RenderOptions } from "./render/canvas";
 export * from "./render/effects";

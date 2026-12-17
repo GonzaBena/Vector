@@ -13,6 +13,8 @@ import type { FileFlows } from "./file";
 /** Importar… and Exportar…: the Archivo menu entries and what the dialogs send to the server. */
 
 export type ExportFormat = "pdf" | "svg" | "png";
+export type PdfStandardOption = "pdf-x4" | "standard";
+export type PdfColorProfileOption = "swop-v2" | "fogra39" | "srgb";
 
 export const IMPORT_DIR_KEY = "vector.importDir";
 export const exportDirKey = (docPath: string): string => `vector.exportDir:${docPath}`;

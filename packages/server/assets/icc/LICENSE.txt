@@ -1,0 +1,29 @@
+Bundled ICC color profiles for PDF/X-4:2008 export
+==================================================
+
+1. SWOP2006_Coated3v2.icc
+   - Source: International Color Consortium (ICC) Profile Registry
+     https://registry.color.org/profile-registry/profiles/SWOP2006_Coated3v2.icc
+   - Characterization: CGATS TR003 (SWOP Coated Grade #3)
+   - License / Copyright (from embedded cprt tag):
+     "Copyright X-Rite, Inc.. This profile is made available by IDEAlliance,
+     with permission of X-Rite, Inc., and may be used, embedded, exchanged,
+     and shared without restriction. It may not be altered, or sold without
+     written permission."
+
+2. ISOcoated_v2_300_bas.icc
+   - Source: basICColor / Scribus (icc-profiles-free)
+     https://github.com/scribusproject/scribus/blob/master/resources/profiles/ISOcoated_v2_300_bas.icc
+   - Characterization: FOGRA39 (ISO Coated v2 300%)
+   - License: The zlib/libpng License (OSI Approved)
+     Copyright (c) 2007-2010, basICColor GmbH.
+     Permission is granted to anyone to use this software for any purpose,
+     including commercial applications, and to alter it and redistribute it
+     freely, subject to the zlib/libpng license terms.
+
+3. sRGB-v2-magic.icc
+   - Source: SauceControl Compact-ICC-Profiles
+     https://github.com/saucecontrol/Compact-ICC-Profiles/blob/master/profiles/sRGB-v2-magic.icc
+   - Characterization: sRGB IEC61966-2.1 (ICC v2)
+   - License: CC0 1.0 Universal (Public Domain)
+     https://creativecommons.org/publicdomain/zero/1.0/
