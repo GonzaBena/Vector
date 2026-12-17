@@ -44,4 +44,17 @@ export function registerImageActions(r: ActionRegistry, flows: FileFlows): void 
     title: (s) => (selectedImageId(s) === null ? "Seleccioná una imagen para vectorizar" : undefined),
     run: () => flows.show({ kind: "imageTrace" }),
   });
+  r.register({
+    id: "image.pruneAssets",
+    label: "Eliminar imágenes sin usar",
+    menu: "imagen",
+    enabled: hasDoc,
+    run: async (ctx) => {
+      try {
+        await ctx.store.op({ op: "pruneAssets" });
+      } catch (e: unknown) {
+        ctx.store.reportError(e);
+      }
+    },
+  });
 }

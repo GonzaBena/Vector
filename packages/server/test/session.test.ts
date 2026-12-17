@@ -884,3 +884,44 @@ describe("plan 3c: silent embedFonts, PNG 64MP cap and importPdf by bytes", () =
     );
   });
 });
+
+describe("asset garbage collection", () => {
+  const imp = (s: DocumentSession) => s.apply({ op: "importImage", path: P, imagePath: imgFx("red-4x2.png") });
+
+  it("deleting the last image node drops its asset; undo/redo bring it back and forth", async () => {
+    const s = session();
+    const r = await imp(s);
+    const assetId = (nodeIn(s, r.ids![0]!) as { asset: string }).asset;
+    await s.apply({ op: "deleteNode", path: P, id: r.ids![0]! });
+    expect(s.file.document.assets[assetId]).toBeUndefined();
+    await s.apply({ op: "undo", path: P });
+    expect(s.file.document.assets[assetId]).toBeDefined();
+    expect(s.file.assets.get(assetId)?.byteLength).toBeGreaterThan(0);
+    await s.apply({ op: "redo", path: P });
+    expect(s.file.document.assets[assetId]).toBeUndefined();
+  });
+
+  it("keeps an asset another node still uses", async () => {
+    const s = session();
+    const a = await imp(s);
+    const assetId = (nodeIn(s, a.ids![0]!) as { asset: string }).asset;
+    const img = nodeIn(s, a.ids![0]!)!;
+    await s.apply({ op: "createNode", path: P, node: { ...img, id: "copy" } as never });
+    await s.apply({ op: "deleteNode", path: P, id: a.ids![0]! });
+    expect(s.file.document.assets[assetId]).toBeDefined();
+  });
+
+  it("pruneAssets removes unreferenced images (not fonts) in one undo step", async () => {
+    const s = session();
+    const a = await imp(s);
+    const assetId = (nodeIn(s, a.ids![0]!) as { asset: string }).asset;
+    const file = s.file;
+    const orphan = { ...file.document.assets[assetId]!, id: "orphan", path: "assets/orphan.png" };
+    const s2 = session({ document: { ...file.document, assets: { ...file.document.assets, orphan } }, assets: new Map([...file.assets, ["orphan", file.assets.get(assetId)!]]) });
+    const r = await s2.apply({ op: "pruneAssets", path: P });
+    expect(r.removed).toEqual(["orphan"]);
+    expect(s2.file.document.assets[assetId]).toBeDefined();
+    await s2.apply({ op: "undo", path: P });
+    expect(s2.file.document.assets.orphan).toBeDefined();
+  });
+});

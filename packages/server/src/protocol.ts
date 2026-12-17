@@ -185,6 +185,7 @@ export const EditOperationSchema = [
   }),
   op("updateNode", { id, patch: z.record(z.string(), z.unknown()) }),
   op("deleteNode", { id }),
+  op("pruneAssets", {}),
   op("groupNodes", { ids: z.array(id).min(1), clip: z.boolean().optional() }),
   op("reorderNode", { id, parentId: id.optional(), index: int.nonnegative() }),
   op("resizePage", {
@@ -396,6 +397,7 @@ export type OperationResultMap = {
   createNode: EditResult;
   updateNode: EditResult;
   deleteNode: EditResult;
+  pruneAssets: EditResult & { removed: string[] };
   groupNodes: EditResult;
   reorderNode: EditResult;
   resizePage: EditResult;

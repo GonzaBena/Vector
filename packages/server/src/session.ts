@@ -26,6 +26,7 @@ import {
   resolveDocument,
   resolveTraceOptions,
   summarizeDocument,
+  unusedAssetCommands,
   type Asset,
   type Command,
   type SceneNode,
@@ -73,6 +74,7 @@ const SESSION_OPS = new Set<string>([
   "createNode",
   "updateNode",
   "deleteNode",
+  "pruneAssets",
   "groupNodes",
   "reorderNode",
   "resizePage",
@@ -215,6 +217,8 @@ export class DocumentSession {
         return this.updateNode(op);
       case "deleteNode":
         return this.edit(op.op, [{ type: "deleteNode", id: op.id }]);
+      case "pruneAssets":
+        return this.pruneAssets();
       case "groupNodes":
         return this.groupNodes(op);
       case "reorderNode":
@@ -300,6 +304,10 @@ export class DocumentSession {
         for (const [id, b] of fonts.assets) newBytes.set(id, b);
       }
     }
+    // Garbage collection: assets this edit left without references leave the document in the
+    // same history entry (undo brings them back; their bytes stay in `this.bytes`).
+    const after = applyCommand(this.doc, { type: "batch", label, commands: all }).doc;
+    all = [...all, ...unusedAssetCommands(after, this.doc)];
     this.history.execute({ type: "batch", label, commands: all });
     for (const [id, b] of newBytes) this.bytes.set(id, b);
     this.isDirty = true;
@@ -307,6 +315,14 @@ export class DocumentSession {
     const out: EditResult = { summary: this.summary() };
     if (opts.ids) out.ids = opts.ids;
     return out;
+  }
+
+  /** Removes every image/pdf asset nothing references (one undo entry). Fonts are kept. */
+  private async pruneAssets(): Promise<EditResult & { removed: string[] }> {
+    const cmds = unusedAssetCommands(this.doc);
+    if (cmds.length === 0) return { summary: this.summary(), removed: [] };
+    const res = await this.edit("pruneAssets", cmds);
+    return { ...res, removed: cmds.map((c) => (c as { id: string }).id) };
   }
 
   /** Parent for a new node: the given one, else the first visible, unlocked layer (a "Capa 1" created in the batch if there is none). */

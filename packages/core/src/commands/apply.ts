@@ -309,14 +309,34 @@ function addAsset(doc: VectorDocument, cmd: Of<"addAsset">): ApplyResult {
   };
 }
 
-function assetInUse(doc: VectorDocument, id: string): boolean {
-  if (doc.variables.some((v) => v.type === "image" && v.value === id)) return true;
+/** Ids of the assets some image/reference node or image variable still points at. */
+export function usedAssetIds(doc: VectorDocument): Set<string> {
+  const used = new Set<string>();
+  for (const v of doc.variables) if (v.type === "image" && typeof v.value === "string") used.add(v.value);
   const stack: SceneNode[] = doc.layers.flatMap((l) => l.children);
   for (let n = stack.pop(); n; n = stack.pop()) {
-    if ((n.type === "image" || n.type === "reference") && n.asset === id) return true;
-    if (n.type === "group") stack.push(...n.children);
+    if (n.type === "image" || n.type === "reference") used.add(n.asset);
+    else if (n.type === "group") stack.push(...n.children);
   }
-  return false;
+  return used;
+}
+
+function assetInUse(doc: VectorDocument, id: string): boolean {
+  return usedAssetIds(doc).has(id);
+}
+
+/**
+ * `removeAsset` commands for the image/pdf assets that nothing uses. Fonts are never touched
+ * (text refers to them by family, not by id). With `onlyIfUsedIn`, only assets that were in
+ * use in that earlier document qualify: garbage collection after an edit, which must not
+ * sweep assets that were merely imported and not yet placed.
+ */
+export function unusedAssetCommands(doc: VectorDocument, onlyIfUsedIn?: VectorDocument): Command[] {
+  const used = usedAssetIds(doc);
+  const before = onlyIfUsedIn ? usedAssetIds(onlyIfUsedIn) : null;
+  return Object.values(doc.assets)
+    .filter((a) => a.kind !== "font" && !used.has(a.id) && (!before || before.has(a.id)))
+    .map((a) => ({ type: "removeAsset", id: a.id }));
 }
 
 function removeAsset(doc: VectorDocument, cmd: Of<"removeAsset">): ApplyResult {

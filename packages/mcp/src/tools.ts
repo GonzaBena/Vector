@@ -198,6 +198,12 @@ export function registerTools(
   );
   tool("delete_node", "deleteNode", "Elimina un nodo. Devuelve el resumen.", { path, id });
   tool(
+    "prune_assets",
+    "pruneAssets",
+    "Elimina del documento las imágenes y PDFs que ningún nodo ni variable usa (las fuentes no se tocan). Se puede deshacer con undo. Devuelve los ids eliminados (`removed`) y el resumen.",
+    { path },
+  );
+  tool(
     "group_nodes",
     "groupNodes",
     "Agrupa nodos en un grupo nuevo (con `clip` recorta al grupo). Devuelve el id del grupo y el resumen.",
