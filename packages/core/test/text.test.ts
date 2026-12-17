@@ -166,4 +166,124 @@ describe("layoutText", () => {
       expect.objectContaining({ nodeId: heavy.id, kind: "font_substituted" }),
     );
   });
+
+  it("vertical alignment shifts lines in box mode (top, middle, bottom) and point mode", () => {
+    const top = layoutText(t({ mode: "box", width: 80, height: 40, verticalAlign: "top" }), "Hola", lib);
+    const mid = layoutText(t({ mode: "box", width: 80, height: 40, verticalAlign: "middle" }), "Hola", lib);
+    const bot = layoutText(t({ mode: "box", width: 80, height: 40, verticalAlign: "bottom" }), "Hola", lib);
+    expect(top.bounds.y).toBeCloseTo(0, 9);
+    expect(mid.bounds.y).toBeCloseTo((40 - top.bounds.height) / 2, 9);
+    expect(bot.bounds.y + bot.bounds.height).toBeCloseTo(40, 9);
+    expect(mid.lines[0]!.baseline - top.lines[0]!.baseline).toBeCloseTo(mid.bounds.y, 9);
+    expect(bot.lines[0]!.baseline - top.lines[0]!.baseline).toBeCloseTo(bot.bounds.y, 9);
+
+    const ptMid = layoutText(t({ mode: "point", verticalAlign: "middle" }), "Hola", lib);
+    const ptBot = layoutText(t({ mode: "point", verticalAlign: "bottom" }), "Hola", lib);
+    expect(ptMid.bounds.y).toBeCloseTo(-ptMid.bounds.height / 2, 9);
+    expect(ptBot.bounds.y).toBeCloseTo(-ptBot.bounds.height, 9);
+  });
+
+  it("vertical alignment works together with overflow shrink", () => {
+    const n = t({ mode: "box", width: 20, height: 15, size: 40, overflow: "shrink", verticalAlign: "middle" });
+    const r = layoutText(n, "BARTOLOMEO", lib);
+    expect(r.overflow).toBe(false);
+    expect(r.fontSize).toBeLessThan(40);
+    expect(r.bounds.y).toBeCloseTo((15 - r.bounds.height) / 2, 9);
+    expect(r.bounds.y).toBeGreaterThanOrEqual(-1e-9);
+  });
+
+  it("justify expands non-final wrapped lines to box width and keeps last paragraph line left-aligned", () => {
+    const n = t({ mode: "box", width: 28, height: 100, align: "justify", overflow: "visible" });
+    const r = layoutText(n, "uno dos tres cuatro cinco", lib);
+    expect(r.lines.length).toBeGreaterThanOrEqual(2);
+    expect(r.lines[0]!.width).toBeCloseTo(28, 9);
+    expect(r.lines[0]!.extraSpace).toBeGreaterThan(0);
+    const last = r.lines[r.lines.length - 1]!;
+    expect(last.extraSpace).toBeUndefined();
+    expect(last.x).toBe(0);
+  });
+
+  it("letterSpacing adjusts width between glyphs without trailing overhang", () => {
+    const base = layoutText(t({ size: 24 }), "ABCD", lib);
+    const wide = layoutText(t({ size: 24, letterSpacing: 0.25 }), "ABCD", lib);
+    const tight = layoutText(t({ size: 24, letterSpacing: -0.05 }), "ABCD", lib);
+    const singleBase = layoutText(t({ size: 24 }), "A", lib);
+    const singleWide = layoutText(t({ size: 24, letterSpacing: 0.5 }), "A", lib);
+    const sizeMm = 24 * MM;
+    expect(wide.lines[0]!.width - base.lines[0]!.width).toBeCloseTo(3 * 0.25 * sizeMm, 6);
+    expect(tight.lines[0]!.width - base.lines[0]!.width).toBeCloseTo(-3 * 0.05 * sizeMm, 6);
+    expect(singleWide.lines[0]!.width).toBeCloseTo(singleBase.lines[0]!.width, 9);
+  });
+
+  it("wordSpacing adds space only on word separators", () => {
+    const sizeMm = 24 * MM;
+    const base = layoutText(t({ size: 24 }), "a b c", lib);
+    const wide = layoutText(t({ size: 24, wordSpacing: 0.5 }), "a b c", lib);
+    expect(wide.lines[0]!.width - base.lines[0]!.width).toBeCloseTo(2 * 0.5 * sizeMm, 6);
+    const noSpaceBase = layoutText(t({ size: 24 }), "abc", lib);
+    const noSpaceWide = layoutText(t({ size: 24, wordSpacing: 0.5 }), "abc", lib);
+    expect(noSpaceWide.lines[0]!.width).toBeCloseTo(noSpaceBase.lines[0]!.width, 9);
+  });
+
+  it("paragraphSpacing adds vertical gap between paragraphs but not wrapped lines", () => {
+    const sizeMm = 12 * MM;
+    const base = layoutText(t({ size: 12 }), "uno\ndos\ntres", lib);
+    const spaced = layoutText(t({ size: 12, paragraphSpacing: 0.5 }), "uno\ndos\ntres", lib);
+    expect(spaced.lines[1]!.baseline - base.lines[1]!.baseline).toBeCloseTo(0.5 * sizeMm, 6);
+    expect(spaced.lines[2]!.baseline - base.lines[2]!.baseline).toBeCloseTo(1.0 * sizeMm, 6);
+    expect(spaced.bounds.height - base.bounds.height).toBeCloseTo(1.0 * sizeMm, 6);
+
+    const wrappedBase = layoutText(t({ mode: "box", width: 15, height: 100, size: 12, overflow: "visible" }), "uno dos tres cuatro", lib);
+    const wrappedSpaced = layoutText(
+      t({ mode: "box", width: 15, height: 100, size: 12, overflow: "visible", paragraphSpacing: 1 }),
+      "uno dos tres cuatro",
+      lib,
+    );
+    expect(wrappedSpaced.lines.length).toBeGreaterThanOrEqual(2);
+    expect(wrappedSpaced.lines[1]!.baseline).toBeCloseTo(wrappedBase.lines[1]!.baseline, 9);
+  });
+
+  it("ligatures toggle controls OpenType standard ligatures (fi)", () => {
+    const sizeMm = 24 * MM;
+    // With letterSpacing > 0, a single `fi` ligature glyph adds 0 inter-glyph spacing, whereas
+    // separate `f` + `i` glyphs add 1 * letterSpacing * sizeMm.
+    const on = layoutText(t({ size: 24, ligatures: true, letterSpacing: 0.5 }), "fi", lib);
+    const off = layoutText(t({ size: 24, ligatures: false, letterSpacing: 0.5 }), "fi", lib);
+    expect(off.lines[0]!.width - on.lines[0]!.width).toBeCloseTo(0.5 * sizeMm, 6);
+    expect(JSON.stringify(on.outline)).not.toBe(JSON.stringify(off.outline));
+  });
+
+  it("kerning toggle controls glyph pair kerning (AV)", () => {
+    const on = layoutText(t({ size: 24, kerning: true }), "AV", lib);
+    const off = layoutText(t({ size: 24, kerning: false }), "AV", lib);
+    expect(on.lines[0]!.width).toBeLessThan(off.lines[0]!.width);
+  });
+
+  it("textTransform applies uppercase, lowercase and capitalize non-destructively (including variables)", () => {
+    const upper = layoutText(t({ textTransform: "uppercase" }), "¡hola ñandú!", lib);
+    expect(upper.lines[0]!.text).toBe("¡HOLA ÑANDÚ!");
+    const lower = layoutText(t({ textTransform: "lowercase" }), "HOLA MUNDO", lib);
+    expect(lower.lines[0]!.text).toBe("hola mundo");
+    const cap = layoutText(t({ textTransform: "capitalize" }), "¡HOLA MUNDO-CAFÉ!", lib);
+    expect(cap.lines[0]!.text).toBe("¡Hola Mundo-Café!");
+
+    const doc = createDocument();
+    doc.variables = [{ name: "nombre", type: "text", value: "juan pérez" }];
+    const node = createText({ content: "{{nombre}}", textTransform: "uppercase" });
+    doc.layers[0]!.children = [node];
+    const resolved = resolveDocument(doc, lib);
+    expect(resolved.layouts.get(node.id)?.lines[0]?.text).toBe("JUAN PÉREZ");
+  });
+
+  it("underline and strikethrough append vector bar subpaths for non-empty lines", () => {
+    const plain = layoutText(t({ size: 24 }), "Hola", lib);
+    const ul = layoutText(t({ size: 24, underline: true }), "Hola", lib);
+    const st = layoutText(t({ size: 24, strikethrough: true }), "Hola", lib);
+    const both = layoutText(t({ size: 24, underline: true, strikethrough: true }), "Hola\n\nMundo", lib);
+    expect(ul.outline.length).toBe(plain.outline.length + 1);
+    expect(st.outline.length).toBe(plain.outline.length + 1);
+    const plainTwo = layoutText(t({ size: 24 }), "Hola\n\nMundo", lib);
+    // Two non-empty lines, empty middle line skipped -> 2 lines * 2 bars = +4 subpaths.
+    expect(both.outline.length).toBe(plainTwo.outline.length + 4);
+  });
 });

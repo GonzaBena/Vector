@@ -80,7 +80,9 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
     if (!number) return;
     const base = number.parse(draft.current ?? stepped.current?.text ?? value ?? "");
     if (base === null) return;
-    const next = Math.min(number.max, Math.max(number.min, base + n));
+    const step = number.step ?? 1;
+    const raw = Math.round((base + n * step) * 1e6) / 1e6;
+    const next = Math.min(number.max, Math.max(number.min, raw));
     setDraft(null);
     sendStepped(number.format(next));
   };
@@ -112,6 +114,7 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
     start: () => (number ? number.parse(draft.current ?? stepped.current?.text ?? value ?? "") : null),
     min: number?.min ?? 0,
     max: number?.max ?? 0,
+    step: number?.step ?? 1,
     format: number?.format ?? String,
     preview: setShown,
     // The release replaces whatever was typed and not yet committed: blur must not send it again.

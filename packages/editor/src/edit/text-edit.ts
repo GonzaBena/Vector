@@ -481,7 +481,28 @@ export class TextEditing {
     const node = s.node;
     const found = doc === null ? null : findNode(doc, s.id);
     const matrix = doc !== null && found ? nodeWorldMatrix(doc, s.id) : fromTransform(node.transform);
-    const key = JSON.stringify([s.content, s.selStart, s.selEnd, node.mode, node.width, node.height, node.font, node.lineHeight, node.align, node.overflow, this.rev]);
+    const key = JSON.stringify([
+      s.content,
+      s.selStart,
+      s.selEnd,
+      node.mode,
+      node.width,
+      node.height,
+      node.font,
+      node.lineHeight,
+      node.align,
+      node.verticalAlign,
+      node.letterSpacing,
+      node.wordSpacing,
+      node.paragraphSpacing,
+      node.ligatures,
+      node.kerning,
+      node.textTransform,
+      node.underline,
+      node.strikethrough,
+      node.overflow,
+      this.rev,
+    ]);
     if (this.cache === null || this.cache.key !== key) {
       this.cache = { key, value: compute(node, s.content, s.selStart, s.selEnd, this.fonts) };
     }

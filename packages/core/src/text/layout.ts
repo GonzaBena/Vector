@@ -1,29 +1,126 @@
 import type { Box } from "../geometry/bounds";
 import type { Segment, Subpath } from "../geometry/shapes";
-import type { TextNode } from "../model/types";
+import type { TextNode, TextTransform } from "../model/types";
 import type { FontLibrary } from "./fonts";
 
-export type TextLine = { text: string; start: number; x: number; baseline: number; width: number };
+export type TextLine = {
+  text: string;
+  start: number;
+  x: number;
+  baseline: number;
+  width: number;
+  /** Extra spacing (mm) added to each space character on justified lines (omitted when 0). */
+  extraSpace?: number;
+};
 export type TextLayout = { lines: TextLine[]; fontSize: number; overflow: boolean; bounds: Box; outline: Subpath[] };
+
+export type TextShaping = {
+  letterSpacing: number;
+  wordSpacing: number;
+  kerning: boolean;
+  ligatures: boolean;
+};
 
 const MM_PER_PT = 25.4 / 72;
 const EPS = 1e-9;
 
 type Font = ReturnType<FontLibrary["match"]>["font"];
+type Glyph = ReturnType<Font["stringToGlyphs"]>[number];
 
-function measure(font: Font, text: string, sizeMm: number): number {
-  const t = text.replace(/ +$/, "");
-  return t === "" ? 0 : font.getAdvanceWidth(t, sizeMm);
+/** Normalizes shaping properties of a `TextNode` with backwards-compatible defaults. */
+export function shapingOf(node: TextNode): TextShaping {
+  return {
+    letterSpacing: node.letterSpacing ?? 0,
+    wordSpacing: node.wordSpacing ?? 0,
+    kerning: node.kerning ?? true,
+    ligatures: node.ligatures ?? true,
+  };
 }
 
-type RawLine = { text: string; start: number };
+/** Applies a non-destructive text case transformation. */
+export function applyTextTransform(content: string, transform?: TextTransform): string {
+  switch (transform) {
+    case "uppercase":
+      return content.toUpperCase();
+    case "lowercase":
+      return content.toLowerCase();
+    case "capitalize":
+      return content
+        .toLowerCase()
+        .replace(/(^|[\s\-/(["'«¿¡])(\p{L})/gu, (_, sep: string, ch: string) => sep + ch.toUpperCase());
+    default:
+      return content;
+  }
+}
 
-function breakLines(font: Font, content: string, sizeMm: number, wrapWidth: number | null): RawLine[] {
+/** Shapes `text` into OpenType glyphs, explicitly passing feature flags to avoid opentype.js default-array quirk. */
+export function shapeGlyphs(font: Font, text: string, ligatures: boolean): Glyph[] {
+  if (text === "") return [];
+  return font.stringToGlyphs(text, { features: { liga: ligatures, rlig: ligatures } });
+}
+
+function forEachPositionedGlyph(
+  font: Font,
+  text: string,
+  x0: number,
+  sizeMm: number,
+  shaping: TextShaping,
+  extraSpaceMm: number,
+  visit?: (glyph: Glyph, x: number) => void,
+): number {
+  const glyphs = shapeGlyphs(font, text, shaping.ligatures);
+  if (glyphs.length === 0) return x0;
+  const scale = sizeMm / font.unitsPerEm;
+  const letterMm = shaping.letterSpacing * sizeMm;
+  const wordMm = shaping.wordSpacing * sizeMm;
+  const spaceIdx = font.charToGlyphIndex(" ");
+  let x = x0;
+  for (let i = 0; i < glyphs.length; i++) {
+    const g = glyphs[i]!;
+    visit?.(g, x);
+    x += (g.advanceWidth ?? 0) * scale;
+    if (spaceIdx > 0 && g.index === spaceIdx) x += wordMm + extraSpaceMm;
+    if (i < glyphs.length - 1) {
+      if (shaping.kerning) x += font.getKerningValue(g, glyphs[i + 1]!) * scale;
+      x += letterMm;
+    }
+  }
+  return x;
+}
+
+/** Measures an untrimmed run of text in mm with full shaping (kerning, ligatures, letter/word spacing, justify gap). */
+export function measureTextRun(
+  font: Font,
+  text: string,
+  sizeMm: number,
+  shaping: TextShaping,
+  extraSpaceMm = 0,
+): number {
+  if (text === "") return 0;
+  return forEachPositionedGlyph(font, text, 0, sizeMm, shaping, extraSpaceMm);
+}
+
+function measure(font: Font, text: string, sizeMm: number, shaping: TextShaping): number {
+  const t = text.replace(/ +$/, "");
+  return t === "" ? 0 : Math.max(0, measureTextRun(font, t, sizeMm, shaping, 0));
+}
+
+function countSpaces(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 32) n++;
+  return n;
+}
+
+type RawLine = { text: string; start: number; paragraph: number; isParagraphEnd: boolean };
+
+function breakLines(font: Font, content: string, sizeMm: number, wrapWidth: number | null, shaping: TextShaping): RawLine[] {
   const out: RawLine[] = [];
   let paraStart = 0;
-  for (const para of content.split("\n")) {
+  const paras = content.split("\n");
+  for (let p = 0; p < paras.length; p++) {
+    const para = paras[p]!;
     if (wrapWidth === null || para === "") {
-      out.push({ text: para, start: paraStart });
+      out.push({ text: para, start: paraStart, paragraph: p, isParagraphEnd: true });
     } else {
       let cur = "";
       let curStart = paraStart;
@@ -39,87 +136,152 @@ function breakLines(font: Font, content: string, sizeMm: number, wrapWidth: numb
           continue;
         }
         const cand = cur + " " + word;
-        if (measure(font, cand, sizeMm) <= wrapWidth + EPS) cur = cand;
+        if (measure(font, cand, sizeMm, shaping) <= wrapWidth + EPS) cur = cand;
         else {
-          out.push({ text: cur, start: curStart });
+          out.push({ text: cur, start: curStart, paragraph: p, isParagraphEnd: false });
           cur = word;
           curStart = wordStart;
         }
       }
-      out.push({ text: cur, start: curStart });
+      out.push({ text: cur, start: curStart, paragraph: p, isParagraphEnd: true });
     }
     paraStart += para.length + 1;
   }
   return out;
 }
 
-function build(node: TextNode, font: Font, content: string, sizePt: number) {
+function build(node: TextNode, font: Font, rawContent: string, sizePt: number) {
+  const content = applyTextTransform(rawContent, node.textTransform);
   const sizeMm = sizePt * MM_PER_PT;
   const scale = sizeMm / font.unitsPerEm;
   const box = node.mode === "box";
-  const texts = breakLines(font, content, sizeMm, box ? node.width : null);
+  const shaping = shapingOf(node);
+  const texts = breakLines(font, content, sizeMm, box ? node.width : null, shaping);
+  const lineStep = node.lineHeight * sizeMm;
+  const paraGap = (node.paragraphSpacing ?? 0) * sizeMm;
+  const lastParagraph = texts[texts.length - 1]!.paragraph;
+  const height = (texts.length - 1) * lineStep + lastParagraph * paraGap + (font.ascender - font.descender) * scale;
+
+  const verticalAlign = node.verticalAlign ?? "top";
+  let offsetY = 0;
+  if (verticalAlign === "middle") offsetY = box ? (node.height - height) / 2 : -height / 2;
+  else if (verticalAlign === "bottom") offsetY = box ? node.height - height : -height;
+
   const lines: TextLine[] = texts.map((raw, i) => {
     const text = raw.text.replace(/ +$/, "");
-    const width = measure(font, text, sizeMm);
+    let width = measure(font, text, sizeMm, shaping);
+    let extraSpace = 0;
     let x = 0;
-    if (node.align === "center") x = box ? (node.width - width) / 2 : -width / 2;
-    else if (node.align === "right") x = box ? node.width - width : -width;
-    return { text, start: raw.start, x, baseline: font.ascender * scale + i * node.lineHeight * sizeMm, width };
+    if (node.align === "justify" && box && !raw.isParagraphEnd) {
+      const spaces = countSpaces(text);
+      if (spaces > 0 && width < node.width) {
+        extraSpace = (node.width - width) / spaces;
+        width = node.width;
+      }
+    } else if (node.align === "center") {
+      x = box ? (node.width - width) / 2 : -width / 2;
+    } else if (node.align === "right") {
+      x = box ? node.width - width : -width;
+    }
+    const baseline = offsetY + font.ascender * scale + i * lineStep + raw.paragraph * paraGap;
+    return extraSpace > 0 ? { text, start: raw.start, x, baseline, width, extraSpace } : { text, start: raw.start, x, baseline, width };
   });
-  const height = (lines.length - 1) * node.lineHeight * sizeMm + (font.ascender - font.descender) * scale;
+
   const minX = Math.min(...lines.map((l) => l.x));
   const maxX = Math.max(...lines.map((l) => l.x + l.width));
-  const bounds: Box = { x: minX, y: 0, width: maxX - minX, height };
+  const bounds: Box = { x: minX, y: offsetY, width: Math.max(0, maxX - minX), height };
   const fits = height <= node.height + EPS && lines.every((l) => l.width <= node.width + EPS);
-  return { lines, bounds, fits, sizeMm };
+  return { lines, bounds, fits, sizeMm, shaping };
 }
 
-function outlineOf(font: Font, lines: TextLine[], sizeMm: number): Subpath[] {
+function appendCommands(out: Subpath[], cmds: Array<Record<string, number | string>>): void {
+  let cur: Subpath | null = null;
+  let cx = 0;
+  let cy = 0;
+  const push = (s: Segment) => cur?.push(s);
+  for (const c of cmds) {
+    const x = c["x"] as number;
+    const y = c["y"] as number;
+    switch (c["type"]) {
+      case "M":
+        cur = [];
+        out.push(cur);
+        push({ type: "M", x, y });
+        break;
+      case "L":
+        push({ type: "L", x, y });
+        break;
+      case "C":
+        push({ type: "C", x1: c["x1"] as number, y1: c["y1"] as number, x2: c["x2"] as number, y2: c["y2"] as number, x, y });
+        break;
+      case "Q": {
+        const qx = c["x1"] as number;
+        const qy = c["y1"] as number;
+        push({
+          type: "C",
+          x1: cx + (2 / 3) * (qx - cx),
+          y1: cy + (2 / 3) * (qy - cy),
+          x2: x + (2 / 3) * (qx - x),
+          y2: y + (2 / 3) * (qy - y),
+          x,
+          y,
+        });
+        break;
+      }
+      case "Z":
+        push({ type: "Z" });
+        break;
+    }
+    if (c["type"] !== "Z") {
+      cx = x;
+      cy = y;
+    }
+  }
+}
+
+function pushDecorationRect(out: Subpath[], x: number, y: number, w: number, h: number, reverseWinding: boolean): void {
+  if (w <= 0 || h <= 0) return;
+  if (reverseWinding) {
+    out.push([
+      { type: "M", x, y },
+      { type: "L", x, y: y + h },
+      { type: "L", x: x + w, y: y + h },
+      { type: "L", x: x + w, y },
+      { type: "Z" },
+    ]);
+  } else {
+    out.push([
+      { type: "M", x, y },
+      { type: "L", x: x + w, y },
+      { type: "L", x: x + w, y: y + h },
+      { type: "L", x, y: y + h },
+      { type: "Z" },
+    ]);
+  }
+}
+
+function outlineOf(font: Font, lines: TextLine[], sizeMm: number, shaping: TextShaping, node: TextNode): Subpath[] {
   const out: Subpath[] = [];
+  const scale = sizeMm / font.unitsPerEm;
+  const reverseWinding = Boolean(font.tables["cff"]);
+  const post = font.tables["post"] as { underlinePosition?: number; underlineThickness?: number } | undefined;
+  const os2 = font.tables["os2"] as { yStrikeoutPosition?: number; yStrikeoutSize?: number } | undefined;
+  const ulPos = typeof post?.underlinePosition === "number" && post.underlinePosition !== 0 ? post.underlinePosition : -Math.round(font.unitsPerEm * 0.1);
+  const ulThick = post?.underlineThickness && post.underlineThickness > 0 ? post.underlineThickness : Math.round(font.unitsPerEm * 0.05);
+  const stPos = typeof os2?.yStrikeoutPosition === "number" && os2.yStrikeoutPosition !== 0 ? os2.yStrikeoutPosition : Math.round(font.unitsPerEm * 0.3);
+  const stThick = os2?.yStrikeoutSize && os2.yStrikeoutSize > 0 ? os2.yStrikeoutSize : Math.round(font.unitsPerEm * 0.05);
+
   for (const l of lines) {
     if (l.text === "") continue;
-    const cmds = font.getPath(l.text, l.x, l.baseline, sizeMm).commands as Array<Record<string, number | string>>;
-    let cur: Subpath | null = null;
-    let cx = 0;
-    let cy = 0;
-    const push = (s: Segment) => cur?.push(s);
-    for (const c of cmds) {
-      const x = c["x"] as number;
-      const y = c["y"] as number;
-      switch (c["type"]) {
-        case "M":
-          cur = [];
-          out.push(cur);
-          push({ type: "M", x, y });
-          break;
-        case "L":
-          push({ type: "L", x, y });
-          break;
-        case "C":
-          push({ type: "C", x1: c["x1"] as number, y1: c["y1"] as number, x2: c["x2"] as number, y2: c["y2"] as number, x, y });
-          break;
-        case "Q": {
-          const qx = c["x1"] as number;
-          const qy = c["y1"] as number;
-          push({
-            type: "C",
-            x1: cx + (2 / 3) * (qx - cx),
-            y1: cy + (2 / 3) * (qy - cy),
-            x2: x + (2 / 3) * (qx - x),
-            y2: y + (2 / 3) * (qy - y),
-            x,
-            y,
-          });
-          break;
-        }
-        case "Z":
-          push({ type: "Z" });
-          break;
-      }
-      if (c["type"] !== "Z") {
-        cx = x;
-        cy = y;
-      }
+    forEachPositionedGlyph(font, l.text, l.x, sizeMm, shaping, l.extraSpace ?? 0, (glyph, gx) => {
+      const cmds = glyph.getPath(gx, l.baseline, sizeMm, undefined, font).commands as Array<Record<string, number | string>>;
+      if (cmds.length > 0) appendCommands(out, cmds);
+    });
+    if (node.underline && l.width > 0) {
+      pushDecorationRect(out, l.x, l.baseline - ulPos * scale, l.width, ulThick * scale, reverseWinding);
+    }
+    if (node.strikethrough && l.width > 0) {
+      pushDecorationRect(out, l.x, l.baseline - stPos * scale, l.width, stThick * scale, reverseWinding);
     }
   }
   return out;
@@ -137,7 +299,7 @@ export function layoutTextWithFont(node: TextNode, content: string, font: Font):
     fontSize: sizePt,
     overflow,
     bounds: r.bounds,
-    outline: outlineOf(font, r.lines, r.sizeMm),
+    outline: outlineOf(font, r.lines, r.sizeMm, r.shaping, node),
   });
 
   const base = build(node, font, content, node.font.size);

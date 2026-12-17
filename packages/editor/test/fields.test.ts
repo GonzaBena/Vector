@@ -163,7 +163,7 @@ describe("what can be typed", () => {
   });
 });
 
-import { formatPt, parsePt } from "../src/ui/fields";
+import { formatPt, parseParagraphSpacing, parsePt, parseSpacingPercent } from "../src/ui/fields";
 
 describe("point size", () => {
   it("parsePt takes comma or point, an optional pt, from 1 to 1000", () => {
@@ -182,5 +182,25 @@ describe("point size", () => {
   it("formatPt shows the unit", () => {
     expect(formatPt(12)).toBe("12 pt");
     expect(formatPt(10.5)).toBe("10,5 pt");
+  });
+});
+
+describe("typography spacing parsers", () => {
+  it("parseSpacingPercent accepts -100 to 500 with optional %", () => {
+    expect(parseSpacingPercent("0")).toBe(0);
+    expect(parseSpacingPercent("12,5 %")).toBe(12.5);
+    expect(parseSpacingPercent("-25%")).toBe(-25);
+    expect(parseSpacingPercent("500")).toBe(500);
+    expect(parseSpacingPercent("-101")).toBeNull();
+    expect(parseSpacingPercent("501")).toBeNull();
+    expect(parseSpacingPercent("abc")).toBeNull();
+  });
+
+  it("parseParagraphSpacing accepts 0 to 10 with optional ×", () => {
+    expect(parseParagraphSpacing("0")).toBe(0);
+    expect(parseParagraphSpacing("0,5 ×")).toBe(0.5);
+    expect(parseParagraphSpacing("10")).toBe(10);
+    expect(parseParagraphSpacing("-0,1")).toBeNull();
+    expect(parseParagraphSpacing("10,5")).toBeNull();
   });
 });

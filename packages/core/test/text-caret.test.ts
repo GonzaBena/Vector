@@ -70,4 +70,36 @@ describe("text caret", () => {
     // far right of line 1 lands at the end of its text (before the separator), not at the next line
     expect(indexAtPoint(n, "ab cd", lib, { x: 1000, y: caretRect(n, "ab cd", lib, 0).top + 1 })).toBe(2);
   });
+
+  it("handles vertical alignment and paragraph spacing for caret and hit-testing", () => {
+    const n = node({ height: 80, verticalAlign: "bottom", paragraphSpacing: 1.5 });
+    const c0 = caretRect(n, "uno\ndos", lib, 0);
+    const c1 = caretRect(n, "uno\ndos", lib, 4);
+    expect(c1.top + c1.height).toBeCloseTo(80, 6);
+    expect(c1.top - c0.top).toBeCloseTo((n.lineHeight + 1.5) * 12 * (25.4 / 72), 6);
+    expect(indexAtPoint(n, "uno\ndos", lib, { x: c0.x, y: c0.top + c0.height / 2 })).toBe(0);
+    expect(indexAtPoint(n, "uno\ndos", lib, { x: c1.x, y: c1.top + c1.height / 2 })).toBe(4);
+  });
+
+  it("handles letterSpacing, justify and textTransform consistently in caret and selection", () => {
+    const wide = node({ letterSpacing: 0.3 });
+    const l = layoutText(wide, "abc", lib);
+    const c1 = caretRect(wide, "abc", lib, 1);
+    const c3 = caretRect(wide, "abc", lib, 3);
+    expect(c3.x).toBeCloseTo(l.lines[0]!.x + l.lines[0]!.width, 6);
+    expect(c1.x).toBeGreaterThan(0);
+    expect(c1.x).toBeLessThan(c3.x);
+    const sel = selectionRects(wide, "abc", lib, 0, 3);
+    expect(sel[0]!.width).toBeCloseTo(l.lines[0]!.width, 6);
+
+    const just = node({ width: 25, align: "justify", overflow: "visible" });
+    const jl = layoutText(just, "uno dos tres cuatro", lib);
+    expect(jl.lines[0]!.width).toBeCloseTo(25, 6);
+    const endOfLine0 = caretRect(just, "uno dos tres cuatro", lib, jl.lines[0]!.text.length);
+    expect(endOfLine0.x).toBeCloseTo(25, 6);
+
+    const upper = node({ textTransform: "uppercase" });
+    const ul = layoutText(upper, "hola", lib);
+    expect(caretRect(upper, "hola", lib, 4).x).toBeCloseTo(ul.lines[0]!.width, 6);
+  });
 });

@@ -166,12 +166,92 @@ describe("text section", () => {
     expect(store.execs[2]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { mode: "point" } }]);
   });
 
-  it("alignment buttons send align", async () => {
+  it("alignment buttons send align (including justify)", async () => {
     const t = sans();
     const { store } = setup([t]);
     fireEvent.click(screen.getByRole("button", { name: "Centro" }));
     await settle();
     expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { align: "center" } }]);
+    fireEvent.click(screen.getByRole("button", { name: "Justificar" }));
+    await settle();
+    expect(store.execs[1]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { align: "justify" } }]);
+  });
+
+  it("vertical alignment buttons send verticalAlign", async () => {
+    const t = sans({ mode: "box", width: 50, height: 30 });
+    const { store } = setup([t]);
+    expect(screen.getByRole("button", { name: "Arriba" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Medio" }));
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { verticalAlign: "middle" } }]);
+    fireEvent.click(screen.getByRole("button", { name: "Abajo" }));
+    await settle();
+    expect(store.execs[1]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { verticalAlign: "bottom" } }]);
+  });
+
+  it("character, word and paragraph spacing fields convert and validate", async () => {
+    const t = sans();
+    const { store } = setup([t]);
+    expect(field("Espaciado entre caracteres").value).toBe("0");
+    await type(field("Espaciado entre caracteres"), "12,5");
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { letterSpacing: 0.125 } }]);
+
+    await type(field("Espaciado entre palabras"), "-10");
+    expect(store.execs[1]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { wordSpacing: -0.1 } }]);
+
+    await type(field("Espaciado entre párrafos"), "0,5");
+    expect(store.execs[2]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { paragraphSpacing: 0.5 } }]);
+
+    // Out-of-range values are rejected
+    await type(field("Espaciado entre caracteres"), "999");
+    await type(field("Espaciado entre párrafos"), "99");
+    expect(store.execs).toHaveLength(3);
+  });
+
+  it("ligatures and kerning checkboxes default on, toggle, and handle mixed selection", async () => {
+    const a = sans({ ligatures: true, kerning: true });
+    const b = sans({ ligatures: false, kerning: true });
+    const { store } = setup([a, b]);
+    const liga = screen.getByRole("checkbox", { name: "Ligaduras" }) as HTMLInputElement;
+    const kern = screen.getByRole("checkbox", { name: "Kerning" }) as HTMLInputElement;
+    expect(liga.indeterminate).toBe(true);
+    expect(kern.checked).toBe(true);
+    fireEvent.click(kern);
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: a.id, patch: { kerning: false } },
+      { type: "updateNode", id: b.id, patch: { kerning: false } },
+    ]);
+    fireEvent.click(liga);
+    await settle();
+    expect(store.execs[1]!.commands).toEqual([
+      { type: "updateNode", id: b.id, patch: { ligatures: true } },
+    ]);
+  });
+
+  it("text case and decoration controls send textTransform, underline and strikethrough", async () => {
+    const t = sans();
+    const { store } = setup([t]);
+    fireEvent.click(screen.getByRole("button", { name: "Mayúsculas" }));
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { textTransform: "uppercase" } }]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Subrayado" }));
+    await settle();
+    expect(store.execs[1]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { underline: true } }]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Tachado" }));
+    await settle();
+    expect(store.execs[2]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { strikethrough: true } }]);
+  });
+
+  it("line height steps smoothly by 0,1 on ArrowUp", async () => {
+    const t = sans();
+    const { store } = setup([t]);
+    const lh = field("Interlineado");
+    fireEvent.keyDown(lh, { key: "ArrowUp" });
+    await settle();
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { lineHeight: 1.3 } }]);
   });
 
   it("does not render a text content textarea (text content is edited on the canvas)", () => {

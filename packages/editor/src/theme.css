@@ -1353,6 +1353,14 @@ label:has(> input:disabled) {
   font-size: 12px;
   white-space: nowrap;
 }
+.prop-grid-2 .prop-seg {
+  box-sizing: border-box;
+  height: 28px;
+  align-items: stretch;
+}
+.prop-grid-2 .prop-seg .seg-btn {
+  height: 100%;
+}
 .radii {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr)) 28px;

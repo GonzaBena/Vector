@@ -79,6 +79,18 @@ export function parseLineHeight(text: string): number | null {
   return n !== null && n >= 0.5 && n <= 5 ? n : null;
 }
 
+/** `5`, `-2,5`, `10 %` → a character/word spacing percentage from -100 to 500. */
+export function parseSpacingPercent(text: string): number | null {
+  const n = number(text, /\s*%$/);
+  return n !== null && n >= -100 && n <= 500 ? n : null;
+}
+
+/** `0`, `0,5`, `1,2 ×` → a paragraph spacing factor from 0 to 10. */
+export function parseParagraphSpacing(text: string): number | null {
+  const n = number(text, /\s*×$/);
+  return n !== null && n >= 0 && n <= 10 ? n : null;
+}
+
 /** `100` (whole percent) */
 export const formatPercent = (n: number): string => plain(n, 0);
 
@@ -129,6 +141,8 @@ export type NumberKind = {
   unit?: string;
   min: number;
   max: number;
+  /** Increment for arrow keys, wheel and scrubbing (default 1). */
+  step?: number;
 };
 
 /** Digits, separators, space, and the letters and quote of the units. */
@@ -217,4 +231,27 @@ export const lineHeight: NumberKind = {
   unit: "×",
   min: 0.5,
   max: 5,
+  step: 0.1,
+};
+
+/** Character or word spacing, as a percentage of the font size (-100 % to 500 %). */
+export const spacingPercent: NumberKind = {
+  allowed: /[-0-9., %]/,
+  parse: parseSpacingPercent,
+  format: (n) => plain(n, 1),
+  unit: "%",
+  min: -100,
+  max: 500,
+  step: 1,
+};
+
+/** Paragraph spacing, as a factor of the font size (0 × to 10 ×). */
+export const paragraphSpacing: NumberKind = {
+  allowed: /[0-9., ×]/,
+  parse: parseParagraphSpacing,
+  format: (n) => plain(n, 2),
+  unit: "×",
+  min: 0,
+  max: 10,
+  step: 0.1,
 };

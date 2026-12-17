@@ -202,6 +202,10 @@ export const PathNodeSchema = z.object({
   subpaths: z.array(z.object({ closed: z.boolean(), points: z.array(PathPointSchema) })),
 });
 
+export const TextAlignSchema = z.enum(["left", "center", "right", "justify"]);
+export const TextVerticalAlignSchema = z.enum(["top", "middle", "bottom"]);
+export const TextTransformSchema = z.enum(["none", "uppercase", "lowercase", "capitalize"]);
+
 export const TextNodeSchema = z.object({
   ...nodeBase,
   type: z.literal("text"),
@@ -216,7 +220,25 @@ export const TextNodeSchema = z.object({
     size: z.number().positive(),
   }),
   lineHeight: z.number().positive(),
-  align: z.enum(["left", "center", "right"]),
+  align: TextAlignSchema,
+  /** Vertical alignment inside a text box (or vertical anchor in point mode). Default "top". */
+  verticalAlign: TextVerticalAlignSchema.optional(),
+  /** Extra space between characters, as a fraction of the font size (em). Default 0. */
+  letterSpacing: z.number().finite().min(-2).max(10).optional(),
+  /** Extra space added to spaces between words, as a fraction of the font size (em). Default 0. */
+  wordSpacing: z.number().finite().min(-2).max(10).optional(),
+  /** Extra vertical space between paragraphs (`\n`), as a fraction of the font size (em). Default 0. */
+  paragraphSpacing: z.number().finite().min(0).max(20).optional(),
+  /** Standard OpenType ligatures (`liga` / `rlig`). Default true. */
+  ligatures: z.boolean().optional(),
+  /** OpenType / table kerning (`kern`). Default true. */
+  kerning: z.boolean().optional(),
+  /** Non-destructive text case transformation. Default "none". */
+  textTransform: TextTransformSchema.optional(),
+  /** Draw an underline under each non-empty line. Default false. */
+  underline: z.boolean().optional(),
+  /** Draw a strikethrough across each non-empty line. Default false. */
+  strikethrough: z.boolean().optional(),
   overflow: z.enum(["shrink", "visible"]),
 });
 

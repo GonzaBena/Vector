@@ -6,6 +6,8 @@ type Options = {
   start(): number | null;
   min: number;
   max: number;
+  /** Change per pixel dragged (default 1; Alt scales by 0.1). */
+  step?: number;
   /** Shows `text` in the field while dragging, or the field's own value again (null). */
   preview(text: string | null): void;
   /** The drag ended on release with `text`: the one value to send. */
@@ -60,8 +62,8 @@ export function useScrub(o: Options) {
       if (d === null || e.pointerId !== d.pointerId) return;
       const dx = e.clientX - d.fromX;
       if (Math.abs(dx) < DEAD_ZONE && d.text === null) return;
-      const { min, max, format, preview } = latest.current;
-      const next = Math.min(max, Math.max(min, d.value + dx * (e.altKey ? 0.1 : 1)));
+      const { min, max, step = 1, format, preview } = latest.current;
+      const next = Math.min(max, Math.max(min, d.value + dx * step * (e.altKey ? 0.1 : 1)));
       d.text = format(next);
       preview(d.text);
     },
