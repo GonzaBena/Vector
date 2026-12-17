@@ -452,6 +452,33 @@ describe("imports", () => {
     await rejects(s.apply({ op: "importImage", path: P, imagePath: "/x/fake.png" }), "INVALID_IMAGE");
   });
 
+  it("importImage, renderPreview and export support WebP images", async () => {
+    const { createCanvas } = await import("@napi-rs/canvas");
+    const c = createCanvas(8, 4);
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#ff0000";
+    ctx.fillRect(0, 0, 8, 4);
+    const webp = new Uint8Array(await c.encode("webp"));
+
+    const s = session(newFile(), { "/x/red.webp": webp });
+    const imp = (await s.apply({ op: "importImage", path: P, imagePath: "/x/red.webp" })) as { assetId: string };
+    expect(s.file.document.assets[imp.assetId]).toMatchObject({ mime: "image/webp", path: `assets/${imp.assetId}.webp`, width: 8, height: 4 });
+
+    const preview = (await s.apply({ op: "renderPreview", path: P, dpi: 72 })) as { png: string };
+    expect(preview.png.length).toBeGreaterThan(20);
+
+    const outDir = await mkdtemp(join(tmpdir(), "vector-webp-"));
+    const pdfOut = join(outDir, "out.pdf");
+    const svgOut = join(outDir, "out.svg");
+    const pngOut = join(outDir, "out.png");
+    await s.apply({ op: "export", path: P, format: "pdf", outPath: pdfOut });
+    await s.apply({ op: "export", path: P, format: "svg", outPath: svgOut });
+    await s.apply({ op: "export", path: P, format: "png", outPath: pngOut });
+    expect((await readFile(pdfOut)).subarray(0, 5).toString()).toBe("%PDF-");
+    expect(await readFile(svgOut, "utf8")).toContain("data:image/webp;base64,");
+    expect((await readFile(pngOut)).subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  });
+
   it("importImage of a truncated PNG → INVALID_IMAGE", async () => {
     const png = new Uint8Array(await readFile(imgFx("red-4x2.png")));
     const s = session(newFile(), { "/x/cut.png": png.subarray(0, 20) });

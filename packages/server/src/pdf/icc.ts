@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { PdfExportOptions, PdfIccProfile, PdfStandard } from "@vector/core";
 import { createCmykImageConverter } from "./cmyk-image";
+import { transcodeImageToPng } from "../render/images";
 
 export type PdfColorProfileId = "swop-v2" | "us-swop-v2" | "fogra39" | "srgb";
 
@@ -76,9 +77,10 @@ export function resolvePdfExportOptions(
       return {
         standard: "standard",
         convertImageToCmyk: createCmykImageConverter(loadIccProfile("srgb"), loadIccProfile(colorProfile === "srgb" ? DEFAULT_PDF_COLOR_PROFILE : colorProfile)),
+        transcodeImageToPng,
       };
     }
-    return { standard: "standard" };
+    return { standard: "standard", transcodeImageToPng };
   }
   const outputIntent = loadIccProfile(colorProfile);
   const srgbProfile = loadIccProfile("srgb");
@@ -89,5 +91,6 @@ export function resolvePdfExportOptions(
     srgbProfile,
     ...(outputIntent.space === "rgb" ? { cmykProfile: loadIccProfile("swop-v2") } : {}),
     ...(shouldConvertCmyk ? { convertImageToCmyk: createCmykImageConverter(srgbProfile, outputIntent) } : {}),
+    transcodeImageToPng,
   };
 }

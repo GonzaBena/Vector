@@ -15,7 +15,7 @@ export type VctFile = {
   preview?: Uint8Array;
 };
 
-const STORED = new Set(["image/png", "image/jpeg", "application/pdf"]);
+const STORED = new Set(["image/png", "image/jpeg", "image/webp", "application/pdf"]);
 
 function parseDocument(raw: unknown): VectorDocument {
   const r = DocumentSchema.safeParse(raw);

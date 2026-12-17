@@ -130,7 +130,7 @@ export function placeImages(
   });
 }
 
-/** Reads PNG/JPG images from the system clipboard via the async Clipboard API (silent empty fallback). */
+/** Reads PNG/JPG/WebP images from the system clipboard via the async Clipboard API (silent empty fallback). */
 async function readSystemClipboardImages(): Promise<File[]> {
   const clip = globalThis.navigator?.clipboard;
   if (typeof clip?.read !== "function") return [];
@@ -138,10 +138,10 @@ async function readSystemClipboardImages(): Promise<File[]> {
     const items = await clip.read();
     const files: File[] = [];
     for (const item of items) {
-      const mime = item.types.find((t) => t === "image/png" || t === "image/jpeg");
+      const mime = item.types.find((t) => t === "image/png" || t === "image/jpeg" || t === "image/webp");
       if (mime === undefined) continue;
       const blob = await item.getType(mime);
-      const ext = mime === "image/png" ? "png" : "jpg";
+      const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
       files.push(new File([blob], `pegado.${ext}`, { type: mime }));
     }
     return files;

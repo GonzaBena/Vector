@@ -42,7 +42,7 @@ export type ServerInfo = {
  * 404 (unknown route, document not open, unknown asset).
  *
  * - `/api/fs/list?dir=<abs>&kinds=vct,image,pdf,svg` → `{dir, parent, entries}`: folders and the
- *   files of the requested kinds (default `vct`; any case; `image` = png/jpg/jpeg), no hidden
+ *   files of the requested kinds (default `vct`; any case; `image` = png/jpg/jpeg/webp), no hidden
  *   entries, folders first, then alphabetical. Without `dir`, the home folder.
  * - `/api/fonts` → `{families: [{family, faces: [{weight, style}]}]}`: system fonts, families
  *   alphabetical, faces by weight.
@@ -296,7 +296,7 @@ const DEFAULT_LIST_KINDS: ReadonlySet<FileKind> = new Set<FileKind>(["vct", "vct
 function kindOf(name: string): FileKind | undefined {
   if (/\.vctt$/i.test(name)) return "vctt";
   if (/\.vct$/i.test(name)) return "vct";
-  if (/\.(png|jpe?g)$/i.test(name)) return "image";
+  if (/\.(png|jpe?g|webp)$/i.test(name)) return "image";
   if (/\.pdf$/i.test(name)) return "pdf";
   if (/\.svg$/i.test(name)) return "svg";
   return undefined;

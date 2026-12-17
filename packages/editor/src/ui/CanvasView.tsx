@@ -802,7 +802,7 @@ function mountSurface(m: Mount): () => void {
   offs.push(() => host.removeEventListener("wheel", onWheel));
 
   // Dropping a variable from VariablesPanel creates a linked node right where it landed;
-  // dropping PNG/JPG files adds an image each, centered where they were dropped (one `Importar`);
+  // dropping PNG/JPG/WebP files adds an image each, centered where they were dropped (one `Importar`);
   // dropping a PDF imports directly if single-page or opens DropPdfDialog to pick a page.
   const clearVarDrop = () => {
     host.classList.remove("is-var-drop");

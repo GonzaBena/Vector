@@ -292,7 +292,11 @@ async function embedRasterXObject(bytes: Uint8Array, mime: string, ctx: Ctx): Pr
   let image;
   if (mime === "image/png") image = await ctx.pdf.embedPng(bytes);
   else if (mime === "image/jpeg") image = await ctx.pdf.embedJpg(bytes);
-  else throw new ExportError("UNSUPPORTED_ASSET", `unsupported image mime "${mime}"`);
+  else if (mime === "image/webp" && ctx.opts.pdf?.transcodeImageToPng) {
+    const png = await ctx.opts.pdf.transcodeImageToPng(bytes, mime);
+    if (!png) throw new ExportError("UNSUPPORTED_ASSET", `unsupported image mime "${mime}"`);
+    image = await ctx.pdf.embedPng(png);
+  } else throw new ExportError("UNSUPPORTED_ASSET", `unsupported image mime "${mime}"`);
   if (ctx.pdfX4) {
     const srgb = ensureProfileRef("srgb", ctx);
     const cmyk = ensureProfileRef("cmyk", ctx);
@@ -310,7 +314,7 @@ async function imageName(node: ImageNode, ctx: Ctx): Promise<PDFName> {
   const bytes = ctx.opts.assets.get(node.asset);
   if (!bytes) throw new ExportError("MISSING_ASSET", `no bytes for asset "${node.asset}"`);
   const mime = ctx.doc.assets[node.asset]?.mime;
-  if (mime !== "image/png" && mime !== "image/jpeg") {
+  if (mime !== "image/png" && mime !== "image/jpeg" && mime !== "image/webp") {
     throw new ExportError("UNSUPPORTED_ASSET", `asset "${node.asset}" has unsupported mime "${mime ?? "unknown"}"`);
   }
   const ref = await embedRasterXObject(bytes, mime, ctx);

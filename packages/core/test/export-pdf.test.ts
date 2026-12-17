@@ -194,6 +194,22 @@ describe("exportPdf", () => {
     await expectExportError(pdf([createImage("gif")]), "UNSUPPORTED_ASSET");
   });
 
+  it("webp image embeds via transcodeImageToPng when provided, and throws UNSUPPORTED_ASSET without it", async () => {
+    const d = docWith([createImage("webp", { width: 4, height: 2 })]);
+    d.assets.webp = { id: "webp", kind: "image", mime: "image/webp", path: "assets/w.webp", name: "w", width: 4, height: 2 };
+    const map = assets();
+    map.set("webp", new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]));
+    await expectExportError(exportPdf(d, { assets: map }), "UNSUPPORTED_ASSET");
+    const out = await exportPdf(d, {
+      assets: map,
+      pdf: {
+        standard: "standard",
+        transcodeImageToPng: async (_b, mime) => (mime === "image/webp" ? png : null),
+      },
+    });
+    expect(await pageContent(out)).toMatch(/\b4 0 0 -2 0 2 cm\s+\/\S+ Do/);
+  });
+
   it("reference excluded", async () => {
     const bytesRef = await pdf([createReference("ref", { width: 20, height: 10 })]);
     const content = await pageContent(bytesRef);

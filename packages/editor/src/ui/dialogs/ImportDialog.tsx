@@ -127,7 +127,7 @@ export function ImportDialog({
             onSelect={(e) => setSelected(e.kind === "dir" ? null : e.name)}
             onActivate={importEntry}
           />
-          <div className="hint">{pickImage ? "Imágenes (PNG, JPG)." : "Imágenes (PNG, JPG) y PDF. Un PDF entra como referencia."}</div>
+          <div className="hint">{pickImage ? "Imágenes (PNG, JPG, WebP)." : "Imágenes (PNG, JPG, WebP) y PDF. Un PDF entra como referencia."}</div>
         </>
       ) : (
         <>

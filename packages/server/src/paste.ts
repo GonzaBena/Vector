@@ -26,6 +26,7 @@ export type PastePlan = {
 const EXTENSIONS: Record<string, string> = {
   "image/png": "png",
   "image/jpeg": "jpg",
+  "image/webp": "webp",
   "application/pdf": "pdf",
 };
 

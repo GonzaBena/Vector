@@ -144,7 +144,7 @@ export async function convertRgbaToCmyk(
 /** Creates an ICC-backed `PdfImageCmykConverter` for `@vector/core`'s `exportPdf`. */
 export function createCmykImageConverter(srgb: PdfIccProfile, cmykProfile: PdfIccProfile): PdfImageCmykConverter {
   return async (bytes: Uint8Array, mime: string): Promise<CmykImageData | null> => {
-    if (mime !== "image/png" && mime !== "image/jpeg") return null;
+    if (mime !== "image/png" && mime !== "image/jpeg" && mime !== "image/webp") return null;
     if (mime === "image/jpeg" && isCmykJpeg(bytes)) return null;
     const img = await loadImage(Buffer.from(bytes));
     const width = img.width;

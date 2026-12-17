@@ -743,7 +743,7 @@ export class DocumentSession {
     }
 
     const oldAsset = this.doc.assets[image.asset];
-    const base = (op.fileName ?? oldAsset?.name ?? image.name ?? "imagen").replace(/\.(png|jpe?g)$/i, "");
+    const base = (op.fileName ?? oldAsset?.name ?? image.name ?? "imagen").replace(/\.(png|jpe?g|webp)$/i, "");
     const assetId = newId();
     const asset: Asset = {
       id: assetId,

@@ -232,12 +232,12 @@ export const bitmapSize: ImageSize = async (blob) => {
   return size;
 };
 
-const MIME_BY_EXT: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg" };
+const MIME_BY_EXT: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
 
-/** `image/png` or `image/jpeg` for a PNG/JPG file (by its type, else its extension); null for anything else. */
-export function imageMime(file: File): "image/png" | "image/jpeg" | null {
+/** `image/png`, `image/jpeg`, or `image/webp` for a PNG/JPG/WebP file (by its type, else its extension); null for anything else. */
+export function imageMime(file: File): "image/png" | "image/jpeg" | "image/webp" | null {
   const m = file.type || MIME_BY_EXT[file.name.split(".").pop()?.toLowerCase() ?? ""] || "";
-  return m === "image/png" || m === "image/jpeg" ? m : null;
+  return m === "image/png" || m === "image/jpeg" || m === "image/webp" ? m : null;
 }
 
 async function readBytes(file: File): Promise<Uint8Array> {
@@ -260,7 +260,7 @@ export type PlaceOptions = {
 };
 
 /**
- * Adds one image per PNG/JPG file, centered on `center` (each further one 5 mm right and down, on purpose, so
+ * Adds one image per PNG/JPG/WebP file, centered on `center` (each further one 5 mm right and down, on purpose, so
  * they do not all hide each other), as one operation. Size: pixels at 300 dpi, at most the page's
  * width, ratio kept. Throws `TooLargeError` (nothing sent) when the files pass `MAX_ASSET_BYTES`.
  * Resolves with the new ids; empty when the open document changed meanwhile.

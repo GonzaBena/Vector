@@ -51,8 +51,10 @@ export type PdfExportOptions = {
   srgbProfile?: PdfIccProfile;
   /** CMYK ICC profile used to tag CMYK vectors/images under an RGB OutputIntent (optional). */
   cmykProfile?: PdfIccProfile;
-  /** Optional callback to pre-convert raster images (PNG/JPEG/effect rasters) to DeviceCMYK. */
+  /** Optional callback to pre-convert raster images (PNG/JPEG/WebP/effect rasters) to DeviceCMYK. */
   convertImageToCmyk?: PdfImageCmykConverter;
+  /** Optional callback to transcode raster images that pdf-lib cannot embed directly (e.g. WebP) to PNG. */
+  transcodeImageToPng?: (bytes: Uint8Array, mime: string) => Promise<Uint8Array | null>;
   /** Fixed export timestamp (defaults to `new Date()`). */
   date?: Date;
 };

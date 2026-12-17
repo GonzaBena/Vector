@@ -4,7 +4,7 @@ import { installClipboardEvents, placeImages, registerClipboardActions } from ".
 import { importImageFile, importPdfPage } from "../src/actions/import-export";
 import { ActionRegistry, type ActionContext } from "../src/actions/registry";
 import type { DocStore } from "../src/doc/doc-store";
-import { Clipboard, MAX_ASSET_BYTES, toBase64 } from "../src/edit/clipboard";
+import { Clipboard, imageMime, MAX_ASSET_BYTES, toBase64 } from "../src/edit/clipboard";
 import { Selection } from "../src/edit/selection";
 import { ViewState } from "../src/view/view-state";
 import { FakeDocStore } from "./fake-doc-store";
@@ -316,6 +316,12 @@ describe("where new objects go", () => {
     const s = layered(layer("a", { locked: true }), layer("b", { visible: false }));
     await placeImages(s.ctx, [png()], "Pegar", { x: 0, y: 0 }, async () => ({ width: 10, height: 10 }));
     expect(s.fake.ops.at(-1)).not.toHaveProperty("parentId");
+  });
+
+  it("imageMime detects PNG, JPEG, and WebP by type or extension", () => {
+    expect(imageMime(new File([new Uint8Array([1])], "a.webp", { type: "image/webp" }))).toBe("image/webp");
+    expect(imageMime(new File([new Uint8Array([1])], "a.WEBP", { type: "" }))).toBe("image/webp");
+    expect(imageMime(new File([new Uint8Array([1])], "a.gif", { type: "image/gif" }))).toBeNull();
   });
 
   it("Importar sends the free layer's id (never none) and the Importar label", async () => {
