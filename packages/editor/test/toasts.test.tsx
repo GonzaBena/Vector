@@ -31,19 +31,34 @@ describe("Toasts and status bar", () => {
     expect(screen.getByRole("alert").textContent).toContain("Se perdió la conexión con el servidor");
   });
 
-  it("an AI edit shows a toast with Deshacer and fills the top bar's pill", async () => {
+  it("an AI edit shows a toast with Deshacer and fills the top bar's pill (generic or named client)", async () => {
     const { hub } = await setup();
     expect(document.querySelector(".ai-pill")).toBeNull();
     await act(async () =>
       hub.emit({ type: "changed", path: hub.path, version: 1, dirty: true, op: "commands", label: "Agregar badge #07", source: "mcp" }),
     );
     const toast = screen.getByRole("status");
-    expect(toast.textContent).toContain("Claude editó «Agregar badge #07»");
-    expect(document.querySelector(".ai-pill")?.textContent).toBe("Claude editó «Agregar badge #07» · Ctrl+Z deshace");
+    expect(toast.textContent).toContain("IA (MCP) editó «Agregar badge #07»");
+    expect(document.querySelector(".ai-pill")?.textContent).toBe("IA (MCP) editó «Agregar badge #07» · Ctrl+Z deshace");
 
     await act(async () => fireEvent.click(within(toast).getByRole("button", { name: "Deshacer" })));
     expect(hub.requests.at(-2)).toEqual({ op: "undo", path: hub.path });
     expect(screen.queryByRole("status")).toBeNull(); // dismissed
+
+    await act(async () =>
+      hub.emit({
+        type: "changed",
+        path: hub.path,
+        version: 2,
+        dirty: true,
+        op: "commands",
+        label: "Alinear texto",
+        source: "mcp",
+        clientName: "Antigravity",
+      }),
+    );
+    expect(screen.getByRole("status").textContent).toContain("Antigravity editó «Alinear texto»");
+    expect(document.querySelector(".ai-pill")?.textContent).toBe("Antigravity editó «Alinear texto» · Ctrl+Z deshace");
   });
 
   it("a close by someone else says so", async () => {

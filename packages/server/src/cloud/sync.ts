@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { readVct, type ColorMode } from "@vector/core";
 import type { SystemFonts } from "../fonts/system";
 import { isEnoent, nodeFsFacade, uniqueTmp, writeAtomic } from "../fs";
+import { renderPreviewPng } from "../render/png";
 import {
   CloudError,
   normalizeEtag,
@@ -145,6 +146,7 @@ export class CloudSyncManager {
   private syncChain: Promise<void> = Promise.resolve();
   private timer: NodeJS.Timeout | undefined;
   private resolvedCacheDir: string | undefined;
+  private readonly renderedPreviews = new Map<string, Uint8Array>();
 
   constructor(opts: CloudSyncOptions = {}) {
     this.configFile = resolve(opts.configFile ?? defaultCloudConfigPath());
@@ -194,8 +196,15 @@ export class CloudSyncManager {
     if (this.resolvedCacheDir !== undefined) return this.resolvedCacheDir;
     await mkdir(join(this.cacheDir, "projects"), { recursive: true });
     await mkdir(join(this.cacheDir, "templates"), { recursive: true });
+    await mkdir(join(this.cacheDir, ".previews"), { recursive: true });
     this.resolvedCacheDir = await realpath(this.cacheDir);
     return this.resolvedCacheDir;
+  }
+
+  private async previewCachePath(hash: string): Promise<string | null> {
+    if (!/^[a-f0-9]{16,128}$/i.test(hash)) return null;
+    const root = await this.ensureCacheDir();
+    return join(root, ".previews", `${hash}.png`);
   }
 
   private async localPathFor(kind: CloudItemKind, id: string): Promise<string> {
@@ -528,7 +537,7 @@ export class CloudSyncManager {
       widthMm: parsed.document.page.width,
       heightMm: parsed.document.page.height,
       colorMode: parsed.document.colorMode,
-      hasPreview: parsed.preview !== undefined && parsed.preview.byteLength > 0,
+      hasPreview: true,
       status: prev?.baseHash === localHash ? "synced" : "pendingUpload",
     };
     this.entries.set(key, next);
@@ -602,7 +611,10 @@ export class CloudSyncManager {
     await this.saveIndex();
   }
 
-  /** Returns `preview.png` from the local cached ZIP if present, otherwise proxies from cloud. */
+  /**
+   * Returns `preview.png` from the local cached ZIP (rendering on demand if not embedded),
+   * else from the local `.previews/` disk cache, else proxies from the cloud server and caches it.
+   */
   async getPreview(kind: CloudItemKind, rawId: string): Promise<{ png: Uint8Array; hash: string }> {
     await this.init();
     const { id } = validateCloudItemId(kind, rawId);
@@ -610,18 +622,45 @@ export class CloudSyncManager {
     try {
       const bytes = new Uint8Array(await readFile(localPath));
       const parsed = readVct(bytes);
+      const hash = sha256(bytes);
       if (parsed.preview && parsed.preview.byteLength > 0) {
-        return { png: parsed.preview, hash: sha256(bytes) };
+        return { png: parsed.preview, hash };
       }
+      const cached = this.renderedPreviews.get(hash);
+      if (cached !== undefined) return { png: cached, hash };
+      const png = await renderPreviewPng(parsed);
+      if (this.renderedPreviews.size >= 64) {
+        const oldest = this.renderedPreviews.keys().next().value;
+        if (oldest !== undefined) this.renderedPreviews.delete(oldest);
+      }
+      this.renderedPreviews.set(hash, png);
+      return { png, hash };
     } catch {
-      // fall through to remote preview
+      // fall through to cached remote preview or remote fetch
+    }
+
+    const entry = this.entries.get(entryKey(kind, id));
+    if (entry?.serverHash) {
+      const cachedPath = await this.previewCachePath(entry.serverHash);
+      if (cachedPath !== null) {
+        try {
+          const png = new Uint8Array(await readFile(cachedPath));
+          if (png.byteLength > 0) return { png, hash: entry.serverHash };
+        } catch {
+          // cache miss
+        }
+      }
     }
 
     const res = await this.remoteFetch(`${encodeItemPath(kind, id)}/preview`, { method: "GET" });
     if (res.status === 404) throw new CloudError(404, "PREVIEW_NOT_FOUND", id);
     if (!res.ok) throw new CloudError(400, `HTTP_${res.status}`, "no se pudo leer la miniatura");
     const png = new Uint8Array(await res.arrayBuffer());
-    const hash = normalizeEtag(res.headers.get("etag") ?? undefined) ?? sha256(png);
+    const hash = normalizeEtag(res.headers.get("etag") ?? undefined) ?? entry?.serverHash ?? sha256(png);
+    const cachePath = await this.previewCachePath(hash);
+    if (cachePath !== null && png.byteLength > 0) {
+      await writeAtomic(nodeFsFacade, cachePath, png, uniqueTmp(cachePath)).catch(() => undefined);
+    }
     return { png, hash };
   }
 
@@ -656,7 +695,7 @@ export class CloudSyncManager {
       widthMm: parsed.document.page.width,
       heightMm: parsed.document.page.height,
       colorMode: parsed.document.colorMode,
-      hasPreview: parsed.preview !== undefined && parsed.preview.byteLength > 0,
+      hasPreview: true,
       status: "synced",
     };
     this.entries.set(entryKey(kind, id), entry);
@@ -709,6 +748,10 @@ export class CloudSyncManager {
       entry.serverHash = meta.hash;
       entry.size = meta.size;
       entry.mtimeMs = meta.mtimeMs;
+      entry.widthMm = meta.widthMm;
+      entry.heightMm = meta.heightMm;
+      entry.colorMode = meta.colorMode;
+      entry.hasPreview = meta.hasPreview;
       entry.status = "synced";
       delete entry.lastError;
       await this.saveIndex();

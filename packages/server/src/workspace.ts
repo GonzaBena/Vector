@@ -1,4 +1,13 @@
-import { createDocument, newFromTemplate, readVct, writeVct, type VctFile } from "@vector/core";
+import {
+  createDocument,
+  findNode,
+  newFromTemplate,
+  readVct,
+  writeVct,
+  type TraceOptions,
+  type TracePreviewResult,
+  type VctFile,
+} from "@vector/core";
 import { acquireDocLock, releaseDocLock, type LockOptions } from "./doc-lock";
 import type { SystemFonts } from "./fonts/system";
 import { canonicalPath } from "./paths";
@@ -17,8 +26,9 @@ import {
   type SaveResult,
   type SessionOperation,
 } from "./protocol";
-import { renderPng } from "./render/png";
+import { renderPreviewPng } from "./render/png";
 import { DocumentSession } from "./session";
+import { traceImageBytes } from "./trace/vtracer";
 
 export type WorkspaceDeps = {
   /** Loaded once per process by the caller and shared: the font scan is slow. */
@@ -46,6 +56,7 @@ export type WorkspaceEvent =
       op: OperationName;
       label?: string;
       source?: OperationSource;
+      clientName?: string;
     }
   | { type: "moved"; from: string; to: string }
   | { type: "closed"; path: string };
@@ -60,9 +71,6 @@ type Of<K extends FileOperation["op"]> = Extract<FileOperation, { op: K }>;
 type Entry = { path: string; session: DocumentSession; disk: DiskStamp | undefined };
 
 const FILE_CHANGED_DETAIL = "el archivo cambió en disco desde que se abrió (otro proceso lo guardó)";
-
-const MM_PER_INCH = 25.4;
-const PREVIEW_PX = 256;
 
 const autosavePath = (path: string) => `${path}.autosave`;
 
@@ -84,6 +92,8 @@ export class Workspace {
   private arrivals: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<(e: WorkspaceEvent) => void>();
   private readonly openers = new Map<string, OperationSource>();
+  /** Open paths currently opened or touched by an MCP client, with optional client name. */
+  private readonly mcpDocs = new Map<string, { clientName?: string }>();
 
   constructor(private readonly deps: WorkspaceDeps) {
     this.fs = deps.fs ?? nodeFsFacade;
@@ -94,9 +104,9 @@ export class Workspace {
     return this.deps.systemFonts;
   }
 
-  handle<O extends Operation>(op: O, ctx?: { source?: OperationSource }): Promise<ResultOf<O["op"]>>;
-  handle(input: unknown, ctx?: { source?: OperationSource }): Promise<OperationResult>;
-  async handle(input: unknown, ctx: { source?: OperationSource } = {}): Promise<OperationResult> {
+  handle<O extends Operation>(op: O, ctx?: { source?: OperationSource; clientName?: string }): Promise<ResultOf<O["op"]>>;
+  handle(input: unknown, ctx?: { source?: OperationSource; clientName?: string }): Promise<OperationResult>;
+  async handle(input: unknown, ctx: { source?: OperationSource; clientName?: string } = {}): Promise<OperationResult> {
     try {
       const parsed = parseOperation(input);
       // Canonicalizing is async: operations pass through it one at a time so that they still
@@ -112,7 +122,7 @@ export class Workspace {
         if (op.op === "newFromTemplate") op.templatePath = await canonicalPath(op.templatePath);
         if (op.op === "save" && op.saveAs !== undefined) op.saveAs = await canonicalPath(op.saveAs);
         const keys = op.op === "save" && op.saveAs !== undefined ? [op.path, op.saveAs] : [op.path];
-        pending = this.withLock(keys, () => this.runAndNotify(op, ctx.source));
+        pending = this.withLock(keys, () => this.runAndNotify(op, ctx.source, ctx.clientName));
       } finally {
         pass();
       }
@@ -133,6 +143,16 @@ export class Workspace {
     return this.openers.get(path);
   }
 
+  /** Whether an MCP client opened or actively operated on `path` while open. */
+  isMcpActive(path: string): boolean {
+    return this.mcpDocs.has(path) || this.openers.get(path) === "mcp";
+  }
+
+  /** The MCP client name that opened or last operated on `path`, if reported. */
+  mcpClient(path: string): string | undefined {
+    return this.mcpDocs.get(path)?.clientName;
+  }
+
   private emit(e: WorkspaceEvent): void {
     for (const fn of [...this.listeners]) {
       try {
@@ -144,7 +164,11 @@ export class Workspace {
   }
 
   /** Runs `op` (inside its lock) and then emits what changed, once the autosave was written. */
-  private async runAndNotify(op: Operation, source: OperationSource | undefined): Promise<OperationResult> {
+  private async runAndNotify(
+    op: Operation,
+    source: OperationSource | undefined,
+    clientName: string | undefined,
+  ): Promise<OperationResult> {
     const pre = this.sessions.get(op.path);
     const before = { version: pre?.session.version ?? 0, dirty: pre?.session.dirty ?? false };
     let result: OperationResult | undefined;
@@ -166,11 +190,20 @@ export class Workspace {
         const opener = this.openers.get(op.path);
         this.openers.delete(op.path);
         if (opener !== undefined) this.openers.set(entry.path, opener);
+        const mcp = this.mcpDocs.get(op.path);
+        this.mcpDocs.delete(op.path);
+        if (mcp !== undefined) this.mcpDocs.set(entry.path, mcp);
         this.emit({ type: "moved", from: op.path, to: entry.path });
+      }
+      if (failure === undefined && source === "mcp") {
+        const prevMcp = this.mcpDocs.get(entry.path);
+        const resolvedName = clientName ?? prevMcp?.clientName;
+        this.mcpDocs.set(entry.path, resolvedName !== undefined ? { clientName: resolvedName } : {});
       }
       const after = { version: entry.session.version, dirty: entry.session.dirty };
       if (after.version !== before.version || after.dirty !== before.dirty) {
         const label = op.op === "commands" || op.op === "pasteNodes" ? op.label : undefined;
+        const resolvedClient = source === "mcp" ? (clientName ?? this.mcpDocs.get(entry.path)?.clientName) : undefined;
         this.emit({
           type: "changed",
           path: entry.path,
@@ -178,6 +211,7 @@ export class Workspace {
           op: op.op,
           ...(label !== undefined ? { label } : {}),
           ...(source !== undefined ? { source } : {}),
+          ...(resolvedClient !== undefined ? { clientName: resolvedClient } : {}),
         });
       }
     }
@@ -202,6 +236,39 @@ export class Workspace {
       const bytes = file?.assets.get(id);
       return asset === undefined || bytes === undefined ? undefined : { bytes, mime: asset.mime };
     });
+  }
+
+  /**
+   * Read-only preview trace of an ImageNode in an open document (canonical `path`).
+   * Snapshots the node + asset bytes under the path lock and runs VTracer outside the lock.
+   */
+  async tracePreview(path: string, nodeId: string, options?: TraceOptions): Promise<TracePreviewResult> {
+    const snap = await this.withLock([path], async () => {
+      const file = this.sessions.get(path)?.session.file;
+      if (!file) throw new VectorError("NOT_OPEN", path);
+      const found = findNode(file.document, nodeId);
+      if (!found) throw new VectorError("NODE_NOT_FOUND", nodeId);
+      if (found.node.type !== "image") {
+        throw new VectorError("INVALID_OPERATION", `el nodo "${nodeId}" no es una imagen (es ${found.node.type})`);
+      }
+      const bytes = file.assets.get(found.node.asset);
+      if (!bytes) throw new VectorError("INVALID_IMAGE", `faltan los bytes del asset "${found.node.asset}"`);
+      return {
+        image: { ...found.node, transform: { ...found.node.transform } },
+        bytes,
+        colorMode: file.document.colorMode,
+        baseName: found.node.name ?? file.document.assets[found.node.asset]?.name,
+      };
+    });
+    const built = await traceImageBytes(snap.bytes, snap.image, snap.colorMode, options, {
+      ...(snap.baseName !== undefined ? { baseName: snap.baseName } : {}),
+    });
+    return {
+      svg: built.previewSvg,
+      width: snap.image.width,
+      height: snap.image.height,
+      stats: built.stats,
+    };
   }
 
   /** Takes a canonical path (see `isOpen`). */
@@ -511,9 +578,7 @@ export class Workspace {
 
   /** Renders the 256 px preview (white background) and zips the file with it. */
   private async encode(file: VctFile): Promise<{ bytes: Uint8Array; preview: Uint8Array }> {
-    const { width, height } = file.document.page;
-    const dpi = (PREVIEW_PX * MM_PER_INCH) / Math.max(width, height);
-    const { png } = await renderPng(file, { dpi, maxPx: PREVIEW_PX, includeReferences: false });
+    const png = await renderPreviewPng(file);
     return { bytes: writeVct({ document: file.document, assets: file.assets, preview: png }), preview: png };
   }
 
@@ -604,6 +669,7 @@ export class Workspace {
     if (!this.sessions.delete(op.path)) throw new VectorError("NOT_OPEN", op.path);
     this.warned.delete(op.path);
     this.openers.delete(op.path);
+    this.mcpDocs.delete(op.path);
     if (op.discard === true) await this.discardAutosave(op.path);
     await this.unlockDoc(op.path);
     return { path: op.path };

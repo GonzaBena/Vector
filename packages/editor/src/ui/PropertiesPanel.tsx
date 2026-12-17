@@ -125,14 +125,31 @@ export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
     );
   }
   // Keyed by the selection: local state (the radius link, a slider drag) starts over with it.
-  return <SelectionProps key={ids.join(" ")} doc={doc} nodes={nodes} edit={edits(store, ids)} measure={measure?.current ?? measureFrame} fonts={fonts?.current} />;
+  return (
+    <SelectionProps
+      key={ids.join(" ")}
+      doc={doc}
+      nodes={nodes}
+      edit={edits(store, ids)}
+      measure={measure?.current ?? measureFrame}
+      fonts={fonts?.current}
+      flows={flows}
+    />
+  );
 }
 
 const NOOP_SUBSCRIBE = () => () => {};
 
-type SelectionPropsProps = { doc: VectorDocument; nodes: SceneNode[]; edit: Edits; measure: MeasureText; fonts: FontSupport | undefined };
+type SelectionPropsProps = {
+  doc: VectorDocument;
+  nodes: SceneNode[];
+  edit: Edits;
+  measure: MeasureText;
+  fonts: FontSupport | undefined;
+  flows: FileFlows | undefined;
+};
 
-function SelectionProps({ doc, nodes, edit, measure, fonts }: SelectionPropsProps) {
+function SelectionProps({ doc, nodes, edit, measure, fonts, flows }: SelectionPropsProps) {
   const texts = nodes.filter((n): n is TextNode => n.type === "text");
   const rects = nodes.every((n) => n.type === "rect") ? (nodes as RectNode[]) : [];
   const filled = nodes.filter((n) => FILLED.has(n.type));
@@ -141,8 +158,13 @@ function SelectionProps({ doc, nodes, edit, measure, fonts }: SelectionPropsProp
   return (
     <div className="props">
       {nodes.length === 1 && nodes[0]!.type === "image" && (
-        <ImageSection doc={doc} image={nodes[0] as ImageNode} apply={edit.apply}
-          onFit={(fit) => void edit.apply("Ajuste de imagen", (n) => (n.type === "image" && n.fit !== fit ? { fit } : null))} />
+        <ImageSection
+          doc={doc}
+          image={nodes[0] as ImageNode}
+          apply={edit.apply}
+          onFit={(fit) => void edit.apply("Ajuste de imagen", (n) => (n.type === "image" && n.fit !== fit ? { fit } : null))}
+          {...(flows ? { onTrace: () => flows.show({ kind: "imageTrace" }) } : {})}
+        />
       )}
       {texts.length > 0 && texts.length === nodes.length && (
         <TextSection doc={doc} texts={texts} measure={measure} fonts={fonts} apply={edit.apply} />

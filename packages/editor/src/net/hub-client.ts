@@ -18,6 +18,7 @@ export type WorkspaceEvent =
       op: string;
       label?: string;
       source?: "mcp" | "editor";
+      clientName?: string;
     }
   | { type: "moved"; from: string; to: string }
   | { type: "closed"; path: string };

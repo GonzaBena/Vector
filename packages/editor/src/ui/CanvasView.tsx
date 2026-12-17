@@ -58,7 +58,7 @@ import {
 } from "./ContextMenu";
 import { modalOpen } from "./dialogs/Dialog";
 import { TextEditor } from "./TextEditor";
-import { drawDocGuides, drawGrid, drawOverlay, drawRulers, drawScene, RULER_SIZE } from "../view/draw";
+import { drawDocGuides, drawGrid, drawOverlay, drawRulers, drawScene, RULER_SIZE, selectionAccentColor } from "../view/draw";
 import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
 
 /**
@@ -303,6 +303,8 @@ function mountSurface(m: Mount): () => void {
         const ids = m.selection.ids;
         const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
         const scoped = m.selection.scope !== null ? selectionBox(doc, [m.selection.scope], measureText) : null;
+        const selectionColor = selectionAccentColor(doc, ids);
+        const scopeColor = m.selection.scope !== null ? selectionAccentColor(doc, [m.selection.scope]) : undefined;
         const tool = activeTool();
         const shownFrame = frame && !tool?.frameless ? frame : null;
         const activeOverflowIds = new Set(ids);
@@ -310,7 +312,15 @@ function mountSurface(m: Mount): () => void {
         const visibleOverflow = overflowOf(doc).filter((item) => activeOverflowIds.has(item.id));
         drawOverlay(
           g,
-          { overflow: visibleOverflow, ...tool?.overlay?.(ctx), ...overlay, ...(shownFrame ? { selection: shownFrame } : {}), ...(scoped ? { scope: scoped } : {}) },
+          {
+            overflow: visibleOverflow,
+            ...tool?.overlay?.(ctx),
+            ...overlay,
+            ...(shownFrame ? { selection: shownFrame } : {}),
+            ...(selectionColor !== undefined ? { selectionColor } : {}),
+            ...(scoped ? { scope: scoped } : {}),
+            ...(scopeColor !== undefined ? { scopeColor } : {}),
+          },
           vp,
           dpr,
         );

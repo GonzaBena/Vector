@@ -1,3 +1,5 @@
+import type { TraceOptions, TracePreviewResult } from "@vector/core";
+
 /** The server's HTTP API (`/api/…`, same origin). The editor never touches the disk itself. */
 
 /** The kinds of file a folder listing can include (folders always are). */
@@ -9,9 +11,22 @@ export type DirEntry = {
   mtimeMs: number;
   size: number;
   openedBy?: "mcp" | "editor";
+  mcpActive?: boolean;
+  mcpClient?: string;
 };
 
 export type DirListing = { dir: string; parent: string | null; entries: DirEntry[] };
+
+export type FileMeta = {
+  path: string;
+  exists: boolean;
+  widthMm?: number;
+  heightMm?: number;
+  colorMode?: "rgb" | "cmyk";
+  hasPreview?: boolean;
+  mtimeMs?: number;
+  size?: number;
+};
 
 /** A failed `/api` request: the server's `{code, detail}`, or `NETWORK`/`HTTP_<status>` without one. */
 export class ApiError extends Error {
@@ -52,15 +67,17 @@ async function get(path: string, params: Record<string, string | number | undefi
   throw await parseError(res);
 }
 
-async function post(path: string, body: unknown): Promise<Response> {
+async function post(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     });
   } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") throw e;
     throw new ApiError("NETWORK", e instanceof Error ? e.message : String(e));
   }
   if (res.ok) return res;
@@ -70,6 +87,20 @@ async function post(path: string, body: unknown): Promise<Response> {
 /** Folders and the files of `kinds` (default `.vct`) of `dir` (absolute); without it, the home folder. */
 export async function listDir(dir?: string, kinds?: readonly FileKind[]): Promise<DirListing> {
   return (await (await get("/api/fs/list", { dir, kinds: kinds?.join(",") })).json()) as DirListing;
+}
+
+/** Batch metadata (dimensions, color mode, mtime, preview availability) for local `.vct`/`.vctt` files. */
+export async function fileMeta(paths: readonly string[]): Promise<Record<string, FileMeta>> {
+  if (paths.length === 0) return {};
+  const body = (await (await post("/api/fs/meta", { paths })).json()) as { items: Record<string, FileMeta> };
+  return body.items;
+}
+
+/** URL of the thumbnail PNG for a local `.vct`/`.vctt` file (`GET /api/fs/preview`). */
+export function filePreviewUrl(path: string, cacheKey?: string | number | null): string {
+  const q = new URLSearchParams({ path });
+  if (cacheKey !== undefined && cacheKey !== null && cacheKey !== "") q.set("v", String(cacheKey));
+  return `/api/fs/preview?${q.toString()}`;
 }
 
 /** The pages of a PDF file: their sizes in mm. */
@@ -87,6 +118,21 @@ export async function pdfInfoBytes(data: string): Promise<PdfInfo> {
 /** The bytes of asset `id` of the open document `path`. */
 export async function fetchAsset(path: string, id: string): Promise<Uint8Array> {
   return new Uint8Array(await (await get("/api/doc/asset", { path, id })).arrayBuffer());
+}
+
+/** URL of asset `id` of the open document `path` (`GET /api/doc/asset`). */
+export function docAssetUrl(path: string, id: string): string {
+  return `/api/doc/asset?${new URLSearchParams({ path, id }).toString()}`;
+}
+
+/** Runs a read-only VTracer preview for an ImageNode (`POST /api/doc/trace-preview`). */
+export async function tracePreview(
+  path: string,
+  nodeId: string,
+  options?: TraceOptions,
+  signal?: AbortSignal,
+): Promise<TracePreviewResult> {
+  return (await (await post("/api/doc/trace-preview", { path, nodeId, ...(options ? { options } : {}) }, signal)).json()) as TracePreviewResult;
 }
 
 /** Page `page` (1-based) of the PDF asset `asset`, rasterized at `dpi` (36–300) as a PNG. */
@@ -116,6 +162,14 @@ export async function fetchFont(family: string, weight: number, style: "normal" 
   return new Uint8Array(await (await get("/api/fonts/file", { family, weight, style })).arrayBuffer());
 }
 
+export type OpenDocumentInfo = {
+  path: string;
+  dirty: boolean;
+  openedBy?: "mcp" | "editor";
+  mcpActive?: boolean;
+  mcpClient?: string;
+};
+
 /** Live status of the local Vector server (`/api/server/info`). */
 export type ServerInfo = {
   version: string;
@@ -125,8 +179,9 @@ export type ServerInfo = {
   cloudEnabled?: boolean;
   cloudMcpEnabled?: boolean;
   projectDir?: string;
-  openDocuments: { path: string; dirty: boolean; openedBy?: "mcp" | "editor" }[];
+  openDocuments: OpenDocumentInfo[];
   mcpClients: number;
+  mcpClientNames?: string[];
   editorClients: number;
 };
 
@@ -265,6 +320,17 @@ export type FileApi = {
   pdfInfo: typeof pdfInfo;
   pdfInfoBytes?: typeof pdfInfoBytes;
   serverInfo?: typeof serverInfo;
+  fileMeta?: typeof fileMeta;
+  filePreviewUrl?: typeof filePreviewUrl;
   cloud?: CloudApi;
 };
-export const serverApi: FileApi = { listDir, health, pdfInfo, pdfInfoBytes, serverInfo, cloud: cloudApi };
+export const serverApi: FileApi = {
+  listDir,
+  health,
+  pdfInfo,
+  pdfInfoBytes,
+  serverInfo,
+  fileMeta,
+  filePreviewUrl,
+  cloud: cloudApi,
+};

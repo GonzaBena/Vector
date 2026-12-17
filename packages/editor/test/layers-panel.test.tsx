@@ -216,6 +216,72 @@ describe("layers panel", () => {
     expect(store.execs).toEqual([{ label: "Renombrar", commands: [{ type: "updateLayer", id: s.troquel.id, patch: { name: "Corte" } }] }]);
   });
 
+  it("double clicking a layer opens Opciones de capa to edit name, label color, visibility and lock", async () => {
+    const s = sample();
+    const { store } = setup(s.doc);
+
+    // Disclosure button renders a clear SVG chevron
+    const twisty = within(row("Arte")).getByRole("button", { name: "Plegar" });
+    expect(twisty.querySelector("svg")).toBeTruthy();
+
+    // Double-click layer row opens the Layer Options modal
+    fireEvent.doubleClick(row("Arte"));
+    const dlg = screen.getByRole("dialog", { name: "Opciones de capa" });
+    fireEvent.change(within(dlg).getByLabelText("Nombre"), { target: { value: "Ilustración" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Azul" }));
+    fireEvent.click(within(dlg).getByLabelText("Visible"));
+    fireEvent.click(within(dlg).getByLabelText("Bloqueada"));
+    fireEvent.click(within(dlg).getByRole("button", { name: "Guardar" }));
+    await settle();
+
+    expect(screen.queryByRole("dialog", { name: "Opciones de capa" })).toBeNull();
+    expect(store.execs).toEqual([
+      {
+        label: "Opciones de capa",
+        commands: [
+          {
+            type: "updateLayer",
+            id: s.arte.id,
+            patch: { name: "Ilustración", labelColor: "#3e63dd", visible: false, locked: true },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("double clicking a group opens Opciones de grupo to edit name, label color, visibility and lock", async () => {
+    const s = sample();
+    const { store } = setup(s.doc);
+
+    // Group color dot is directly visible without idle class
+    const groupDot = within(row("foto-frente")).getByRole("button", { name: "Color de etiqueta de foto-frente" });
+    expect(groupDot.classList.contains("idle")).toBe(false);
+
+    // Double-click group row opens Opciones de grupo
+    fireEvent.doubleClick(row("foto-frente"));
+    const dlg = screen.getByRole("dialog", { name: "Opciones de grupo" });
+    fireEvent.change(within(dlg).getByLabelText("Nombre"), { target: { value: "Portada" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Verde" }));
+    fireEvent.click(within(dlg).getByLabelText("Visible"));
+    fireEvent.click(within(dlg).getByLabelText("Bloqueado"));
+    fireEvent.click(within(dlg).getByRole("button", { name: "Guardar" }));
+    await settle();
+
+    expect(screen.queryByRole("dialog", { name: "Opciones de grupo" })).toBeNull();
+    expect(store.execs).toEqual([
+      {
+        label: "Opciones de grupo",
+        commands: [
+          {
+            type: "updateNode",
+            id: s.foto.id,
+            patch: { name: "Portada", labelColor: "#30a46c", visible: false, locked: true },
+          },
+        ],
+      },
+    ]);
+  });
+
   it("+ Capa creates Capa 3 just above the active layer and makes it active", async () => {
     const s = sample();
     const { store, selection } = setup(s.doc);

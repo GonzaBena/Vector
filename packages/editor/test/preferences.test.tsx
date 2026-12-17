@@ -82,7 +82,7 @@ describe("Preferences and Settings dialogs (Plan 3c Task 5)", () => {
       "Modo de colorRGB ▸",
       "Servidor…",
       "Nube…",
-      "Claude…",
+      "IA (MCP)…",
     ]);
     for (const item of items) {
       expect(item.disabled).toBe(false);
@@ -90,7 +90,7 @@ describe("Preferences and Settings dialogs (Plan 3c Task 5)", () => {
     }
   });
 
-  it("ServerDialog and ClaudeDialog display live server info", async () => {
+  it("ServerDialog and IA (MCP) dialog display live server info and active MCP documents", async () => {
     renderWithDoc();
     fireEvent.click(screen.getByRole("button", { name: "Configuración" }));
     fireEvent.click(within(screen.getByRole("menu", { name: "Configuración" })).getByRole("menuitem", { name: /Servidor/ }));
@@ -101,9 +101,9 @@ describe("Preferences and Settings dialogs (Plan 3c Task 5)", () => {
     fireEvent.click(within(srv).getByRole("button", { name: "Cerrar" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Configuración" }));
-    fireEvent.click(within(screen.getByRole("menu", { name: "Configuración" })).getByRole("menuitem", { name: /Claude/ }));
-    const claude = screen.getByRole("dialog", { name: "Claude (MCP)" });
-    await waitFor(() => expect(claude.textContent).toContain("Conectado"));
-    expect(claude.textContent).toContain("vector-mcp");
+    fireEvent.click(within(screen.getByRole("menu", { name: "Configuración" })).getByRole("menuitem", { name: /IA \(MCP\)/ }));
+    const mcp = screen.getByRole("dialog", { name: "IA (MCP)" });
+    await waitFor(() => expect(mcp.textContent).toContain("Conectado"));
+    expect(mcp.textContent).toContain("vector-mcp");
   });
 });

@@ -11,6 +11,7 @@ import {
 export interface Backend {
   kind: "hub" | "local";
   send(op: Operation): Promise<OperationResult>;
+  setClientName?(name: string): void;
   close(): Promise<void>;
 }
 
@@ -43,7 +44,7 @@ type Pending = {
 const REQUEST_TIMEOUT_MS = 15_000;
 /** Operations that render, read big files or write: they may legitimately take long. */
 const LONG_REQUEST_TIMEOUT_MS = 120_000;
-const LONG_OPS = new Set<Operation["op"]>(["export", "renderPreview", "importPdf", "importImage", "save"]);
+const LONG_OPS = new Set<Operation["op"]>(["export", "renderPreview", "importPdf", "importImage", "traceImage", "save"]);
 
 /** How long the HubBackend waits for the hub's answer to `op`. */
 export function requestTimeoutMs(
@@ -67,11 +68,21 @@ export class HubBackend implements Backend {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private closed = false;
+  private clientName: string | undefined;
 
   constructor(
     private readonly url: string,
     private readonly opts: { timeoutMs?: number; longTimeoutMs?: number } = {},
   ) {}
+
+  setClientName(name: string): void {
+    const trimmed = name.trim();
+    if (trimmed === "" || trimmed === this.clientName) return;
+    this.clientName = trimmed;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "hello", role: "mcp", clientName: trimmed }));
+    }
+  }
 
   private connect(): Promise<WebSocket> {
     return new Promise((resolve, reject) => {
@@ -86,7 +97,13 @@ export class HubBackend implements Backend {
           return fail();
         }
         this.ws = ws;
-        ws.send(JSON.stringify({ type: "hello", role: "mcp" }));
+        ws.send(
+          JSON.stringify({
+            type: "hello",
+            role: "mcp",
+            ...(this.clientName !== undefined ? { clientName: this.clientName } : {}),
+          }),
+        );
         resolve(ws);
       });
       // Events from a socket that is no longer current only affect that socket's own requests.

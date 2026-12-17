@@ -8,6 +8,7 @@ import { CanvasSizeDialog } from "./CanvasSizeDialog";
 import { ColorModeDialog } from "./ColorModeDialog";
 import { DocumentDialog } from "./DocumentDialog";
 import { ImageSizeDialog } from "./ImageSizeDialog";
+import { ImageTraceDialog } from "./ImageTraceDialog";
 import { DropPdfDialog } from "./DropPdfDialog";
 import { FileChangedDialog } from "./FileChangedDialog";
 import { ExportDialog } from "./ExportDialog";
@@ -87,6 +88,8 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
       return <CanvasSizeDialog flows={flows} view={view} />;
     case "imageSize":
       return <ImageSizeDialog flows={flows} selection={selection} />;
+    case "imageTrace":
+      return <ImageTraceDialog flows={flows} selection={selection} />;
     case "preferences":
       return <PreferencesDialog flows={flows} view={view} />;
     case "server":

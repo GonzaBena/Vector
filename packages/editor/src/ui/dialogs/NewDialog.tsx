@@ -221,7 +221,7 @@ export function NewDialog({
                         }
                       }}
                     >
-                      {preview && <img src={preview} alt="" />}
+                      {preview && <img src={preview} alt="" loading="lazy" decoding="async" />}
                       <span>
                         <b>{stem(t.name)}</b>
                         <small>

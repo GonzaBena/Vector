@@ -9,6 +9,7 @@ import type {
   DiscoveredCloudServer,
   ServerInfo,
 } from "../../net/api";
+import { PreviewThumb } from "../PreviewThumb";
 import { Dialog } from "./Dialog";
 
 const STATUS_LABELS: Record<CloudSyncState, string> = {
@@ -91,13 +92,7 @@ export function CloudGallery({
             onClick={() => onSelect(item)}
             onDoubleClick={() => !unavailable && onActivate(item)}
           >
-            <div className="cloud-thumb">
-              {preview !== null ? (
-                <img src={preview} alt="" loading="lazy" />
-              ) : (
-                <span className="cloud-thumb-ph">{kind === "template" ? ".vctt" : ".vct"}</span>
-              )}
-            </div>
+            <PreviewThumb className="cloud-thumb" src={preview} fallback={kind === "template" ? ".vctt" : ".vct"} />
             <div className="cloud-card-body">
               <div className="cloud-card-title" title={item.id}>
                 {item.name}

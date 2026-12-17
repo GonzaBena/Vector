@@ -125,6 +125,9 @@ importers:
       '@vector/core':
         specifier: workspace:*
         version: link:../core
+      '@visioncortex/vtracer':
+        specifier: ^1.0.0
+        version: 1.0.0
       pdf-lib:
         specifier: ^1.17.1
         version: 1.17.1
@@ -716,6 +719,10 @@ packages:
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [win32]
+
+  '@visioncortex/vtracer@1.0.0':
+    resolution: {integrity: sha512-KA3IvAGpKeMFCLo3BxsQRlBrHKjlBUnn497uWS/sUwbrOyHEtbqROPdoPq15v3lkACt3WK7zLMp6pmHUbEebIg==}
+    engines: {node: '>=16'}
 
   '@vitejs/plugin-react@6.3.1':
     resolution: {integrity: sha512-kYc/mQZ8hnpFXNJXdrbm6kUbLya+V+Q5o3V2j06tR+4lVSyY9Pgx0eBw+eYTVseNUiMY2hr/3PM/EHVOYNKuHw==}
@@ -1912,6 +1919,8 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
+
+  '@visioncortex/vtracer@1.0.0': {}
 
   '@vitejs/plugin-react@6.3.1(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16))':
     dependencies:

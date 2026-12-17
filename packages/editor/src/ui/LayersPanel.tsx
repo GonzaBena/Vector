@@ -237,6 +237,7 @@ export function LayersPanel({ selection, registry }: Props) {
   // Layers in this set are folded; groups in it are unfolded (groups start folded).
   const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [editingTarget, setEditingTarget] = useState<{ kind: "layer" | "group"; id: string } | null>(null);
   const [confirmIds, setConfirmIds] = useState<string[] | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [colorPopover, setColorPopover] = useState<{ row: RowData; x: number; y: number } | null>(null);
@@ -675,7 +676,7 @@ export function LayersPanel({ selection, registry }: Props) {
     }
   };
 
-  /** Tags a layer, multiple selected layers, or a group with `color`; null removes the tag. */
+  /** Tags a layer, multiple selected layers, or one/more selected groups with `color`; null removes the tag. */
   const setLabel = (row: RowData, color: string | null) => {
     if (row.layer !== null) {
       const targetIds =
@@ -688,7 +689,17 @@ export function LayersPanel({ selection, registry }: Props) {
       void execGuardedEdit(store, () => commands, "Color de etiqueta");
       return;
     }
-    void execGuardedEdit(store, () => [{ type: "updateNode", id: row.id, patch: { labelColor: color } }], "Color de etiqueta");
+    const groupIds =
+      doc !== null && ids.length > 1 && ids.includes(row.id)
+        ? ids.filter((id) => findNode(doc, id)?.node.type === "group")
+        : [row.id];
+    const targets = groupIds.length > 0 ? groupIds : [row.id];
+    const commands: Command[] = targets.map((id) => ({
+      type: "updateNode",
+      id,
+      patch: { labelColor: color },
+    }));
+    void execGuardedEdit(store, () => commands, "Color de etiqueta");
   };
 
   const labelMenu = (row: RowData, current: string | undefined): ContextMenuItem => ({
@@ -765,6 +776,7 @@ export function LayersPanel({ selection, registry }: Props) {
         x: e.clientX,
         y: e.clientY,
         items: [
+          { id: "layer.options", label: "Opciones de capa…", run: () => setEditingTarget({ kind: "layer", id: layer.id }) },
           { id: "layer.rename", label: "Renombrar", run: () => setRenaming(layer.id) },
           { id: "layer.new", label: "Nueva capa", run: addLayer },
           labelMenu(row, layer.labelColor),
@@ -789,6 +801,9 @@ export function LayersPanel({ selection, registry }: Props) {
             .map((id) => actionEntry(registry, id, state, actx))
             .filter((x): x is ContextMenuItem => x !== null);
     const items: ContextMenuEntry[] = [
+      ...(node.type === "group"
+        ? [{ id: "node.options", label: "Opciones de grupo…", run: () => setEditingTarget({ kind: "group", id: node.id }) }]
+        : []),
       { id: "node.rename", label: "Renombrar", run: () => setRenaming(node.id) },
       ...pick(["edit.duplicate", "edit.delete"]),
       ...(node.type === "group" ? [labelMenu(row, node.labelColor)] : []),
@@ -854,6 +869,34 @@ export function LayersPanel({ selection, registry }: Props) {
   const confirmingLayers =
     confirmIds === null || doc === null ? [] : doc.layers.filter((l) => confirmIds.includes(l.id));
   const confirmingObjects = confirmingLayers.reduce((sum, l) => sum + l.children.length, 0);
+  const editingItem = (() => {
+    if (editingTarget === null || doc === null) return null;
+    if (editingTarget.kind === "layer") {
+      const layer = doc.layers.find((l) => l.id === editingTarget.id);
+      return layer ? ({ kind: "layer", layer } as const) : null;
+    }
+    const found = findNode(doc, editingTarget.id)?.node;
+    return found && found.type === "group" ? ({ kind: "group", group: found } as const) : null;
+  })();
+
+  const saveContainerOptions = (
+    target: { kind: "layer" | "group"; id: string },
+    patch: { name?: string; labelColor?: string | null; visible?: boolean; locked?: boolean },
+    label: string,
+  ) => {
+    setEditingTarget(null);
+    if (Object.keys(patch).length === 0) return;
+    void execGuardedEdit(
+      store,
+      (d): Command[] => {
+        if (target.kind === "layer") {
+          return d.layers.some((l) => l.id === target.id) ? [{ type: "updateLayer", id: target.id, patch }] : [];
+        }
+        return findNode(d, target.id)?.node.type === "group" ? [{ type: "updateNode", id: target.id, patch }] : [];
+      },
+      label,
+    );
+  };
 
   return (
     <div className="layers-wrap">
@@ -914,18 +957,25 @@ export function LayersPanel({ selection, registry }: Props) {
               }
               onPointerDown={(e) => startDrag(row, e)}
               onClick={(e) => select(row, e)}
-              onDoubleClick={() => setRenaming(row.id)}
+              onDoubleClick={() => {
+                if (isLayer) setEditingTarget({ kind: "layer", id: row.id });
+                else if (isGroup) setEditingTarget({ kind: "group", id: row.id });
+                else setRenaming(row.id);
+              }}
               onContextMenu={(e) => openRowMenu(row, e)}
             >
               {container ? (
                 <button
                   type="button"
-                  className="twisty"
+                  className={open ? "twisty is-open" : "twisty"}
                   aria-label={open ? "Plegar" : "Desplegar"}
+                  title={open ? "Plegar" : "Desplegar"}
                   onClick={stop(() => flip(row.id))}
                   onDoubleClick={(e) => e.stopPropagation()}
                 >
-                  {open ? "▾" : "▸"}
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M6 4l4 4-4 4" />
+                  </svg>
                 </button>
               ) : (
                 <span className="twisty-spacer" aria-hidden="true" />
@@ -933,7 +983,7 @@ export function LayersPanel({ selection, registry }: Props) {
               {(isLayer || isGroup) && (
                 <button
                   type="button"
-                  className={`layer-color-dot${ownLabel ? " has-color" : ""}${isGroup && !ownLabel ? " idle" : ""}`}
+                  className={`layer-color-dot${ownLabel ? " has-color" : ""}`}
                   aria-label={`Color de etiqueta de ${name}`}
                   title="Cambiar color de etiqueta"
                   style={ownLabel ? { background: ownLabel } : undefined}
@@ -1080,10 +1130,149 @@ export function LayersPanel({ selection, registry }: Props) {
         </Dialog>
       )}
 
+      {editingItem !== null && (
+        <ContainerOptionsDialog
+          key={`${editingItem.kind}:${editingItem.kind === "layer" ? editingItem.layer.id : editingItem.group.id}`}
+          item={editingItem}
+          onSave={(patch, label) =>
+            saveContainerOptions(
+              {
+                kind: editingItem.kind,
+                id: editingItem.kind === "layer" ? editingItem.layer.id : editingItem.group.id,
+              },
+              patch,
+              label,
+            )
+          }
+          onCancel={() => setEditingTarget(null)}
+        />
+      )}
+
       {contextMenu !== null && (
         <ContextMenu x={contextMenu.x} y={contextMenu.y} items={contextMenu.items} onClose={() => setContextMenu(null)} />
       )}
     </div>
+  );
+}
+
+/** Illustrator-style Options modal opened by double-clicking a layer or group row. */
+function ContainerOptionsDialog({
+  item,
+  onSave,
+  onCancel,
+}: {
+  item: { kind: "layer"; layer: Layer } | { kind: "group"; group: GroupNode };
+  onSave(patch: { name?: string; labelColor?: string | null; visible?: boolean; locked?: boolean }, label: string): void;
+  onCancel(): void;
+}) {
+  const isLayer = item.kind === "layer";
+  const target = isLayer ? item.layer : item.group;
+  const initialName = isLayer ? item.layer.name : (item.group.name ?? "");
+  const [name, setName] = useState(initialName);
+  const [labelColor, setLabelColor] = useState<string | null>(target.labelColor ?? null);
+  const [visible, setVisible] = useState(target.visible);
+  const [locked, setLocked] = useState(target.locked);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    inputRef.current?.select();
+  }, []);
+
+  const trimmed = name.trim();
+  const valid = !isLayer || trimmed !== "";
+  const colorName = labelColor === null ? "Ninguno" : (LABEL_COLORS.find((c) => c.hex === labelColor)?.name ?? labelColor);
+  const objectCount = target.children.length;
+  const subtitle = objectCount === 1 ? "1 objeto" : `${objectCount} objetos`;
+  const title = isLayer ? "Opciones de capa" : "Opciones de grupo";
+
+  const submit = () => {
+    if (!valid) return;
+    const patch: { name?: string; labelColor?: string | null; visible?: boolean; locked?: boolean } = {};
+    if (trimmed !== initialName) patch.name = trimmed;
+    if ((labelColor ?? undefined) !== target.labelColor) patch.labelColor = labelColor;
+    if (visible !== target.visible) patch.visible = visible;
+    if (locked !== target.locked) patch.locked = locked;
+    const keys = Object.keys(patch);
+    const label = keys.length === 1 && keys[0] === "name" ? "Renombrar" : title;
+    onSave(patch, label);
+  };
+
+  return (
+    <Dialog
+      title={title}
+      subtitle={subtitle}
+      onCancel={onCancel}
+      onDefault={submit}
+      canDefault={valid}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onCancel}>
+            Cancelar
+          </button>
+          <button type="button" className="btn pri" disabled={!valid} onClick={submit}>
+            Guardar
+          </button>
+        </>
+      }
+    >
+      <div className="layer-options-form">
+        <label className="lbl">
+          Nombre
+          <input
+            ref={inputRef}
+            className="vin"
+            data-autofocus
+            placeholder={isLayer ? undefined : kindLabel(item.group)}
+            value={name}
+            aria-invalid={!valid}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+
+        <div className="lbl">
+          <span className="layer-options-color-head">
+            <span>Color de etiqueta</span>
+            <span className="layer-options-color-name">
+              {labelColor !== null && <span className="layer-options-dot" style={{ background: labelColor }} aria-hidden="true" />}
+              {colorName}
+            </span>
+          </span>
+          <div className="label-swatches layer-options-swatches" role="group" aria-label="Color de etiqueta">
+            <button
+              type="button"
+              className={`label-swatch none${labelColor === null ? " active" : ""}`}
+              aria-label="Ninguno"
+              aria-pressed={labelColor === null}
+              title="Sin color"
+              onClick={() => setLabelColor(null)}
+            />
+            {LABEL_COLORS.map(({ name: cName, hex }) => (
+              <button
+                key={hex}
+                type="button"
+                className={`label-swatch${labelColor === hex ? " active" : ""}`}
+                aria-label={cName}
+                aria-pressed={labelColor === hex}
+                title={cName}
+                style={{ background: hex }}
+                onClick={() => setLabelColor(hex)}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div className="layer-options-checks">
+          <label className="chk">
+            <input type="checkbox" checked={visible} onChange={(e) => setVisible(e.target.checked)} />
+            Visible
+          </label>
+          <label className="chk">
+            <input type="checkbox" checked={locked} onChange={(e) => setLocked(e.target.checked)} />
+            {isLayer ? "Bloqueada" : "Bloqueado"}
+          </label>
+        </div>
+      </div>
+    </Dialog>
   );
 }
 

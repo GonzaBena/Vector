@@ -12,7 +12,7 @@ const CONN_LABEL = {
 
 /** Configuración › Servidor…: connection state, port, version, discovery file and open documents. */
 export function ServerDialog({ flows }: { flows: FileFlows }) {
-  const { connection } = useDocSnapshot();
+  const { connection, path: activePath } = useDocSnapshot();
   const [info, setInfo] = useState<ServerInfo | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -63,6 +63,7 @@ export function ServerDialog({ flows }: { flows: FileFlows }) {
             <dt>Clientes conectados</dt>
             <dd>
               {info.editorClients} editor · {info.mcpClients} MCP
+              {info.mcpClientNames && info.mcpClientNames.length > 0 ? ` (${info.mcpClientNames.join(", ")})` : ""}
             </dd>
           </>
         )}
@@ -74,15 +75,32 @@ export function ServerDialog({ flows }: { flows: FileFlows }) {
             <p className="hint">No hay documentos abiertos.</p>
           ) : (
             <ul className="info-list">
-              {info.openDocuments.map((d) => (
-                <li key={d.path} title={d.path}>
-                  <span>{baseName(d.path)}</span>
-                  <span className="meta">
-                    {d.dirty ? "sin guardar" : "guardado"}
-                    {d.openedBy ? ` · ${d.openedBy === "mcp" ? "Claude" : "editor"}` : ""}
-                  </span>
-                </li>
-              ))}
+              {info.openDocuments.map((d) => {
+                const isMcp = d.mcpActive === true || d.openedBy === "mcp";
+                const actor = isMcp ? (d.mcpClient ? `${d.mcpClient} (MCP)` : "IA (MCP)") : d.openedBy === "editor" ? "editor" : null;
+                const isCurrent = d.path === activePath;
+                return (
+                  <li key={d.path} title={d.path}>
+                    <span className="info-doc-name">
+                      <span>{baseName(d.path)}</span>
+                      {isMcp && <span className="badge claude">{actor}</span>}
+                    </span>
+                    <span className="info-doc-right">
+                      <span className="meta">
+                        {d.dirty ? "sin guardar" : "guardado"}
+                        {!isMcp && actor ? ` · ${actor}` : ""}
+                      </span>
+                      {isCurrent ? (
+                        <span className="badge">viendo</span>
+                      ) : (
+                        <button type="button" className="btn info-doc-open" onClick={() => void flows.openPath(d.path)}>
+                          Abrir
+                        </button>
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

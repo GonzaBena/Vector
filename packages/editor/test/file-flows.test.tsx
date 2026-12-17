@@ -167,12 +167,12 @@ describe("close", () => {
 });
 
 describe("open dialog", () => {
-  it("marks documents open by Claude or the editor; double click on a folder lists it", async () => {
+  it("marks documents open by MCP or the editor; double click on a folder lists it", async () => {
     const { api } = await setup();
     key({ key: "o", code: "KeyO", ctrlKey: true });
     const d = await dialog("Abrir documento");
     const a = await within(d).findByText("a.vct");
-    expect(a.closest("li")!.textContent).toContain("abierto por Claude");
+    expect(a.closest("li")!.textContent).toContain("en uso por IA (MCP)");
     expect(within(d).getByText("b.vct").closest("li")!.textContent).toContain("abierto");
     expect(within(d).getByText("caja.vct").closest("li")!.textContent).not.toContain("abierto");
     fireEvent.doubleClick(within(d).getByText("cajas"));

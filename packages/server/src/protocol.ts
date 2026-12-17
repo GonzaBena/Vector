@@ -7,10 +7,12 @@ import {
   ColorModeSchema,
   CommandError,
   ExportError,
+  TraceOptionsSchema,
   VctError,
   type Box,
   type DocumentSummary,
   type SceneNode,
+  type TraceStats,
   type VectorDocument,
 } from "@vector/core";
 
@@ -229,6 +231,11 @@ export const EditOperationSchema = [
     center: PointSchema.optional(),
     label: z.string().min(1).max(80).optional(),
   }),
+  op("traceImage", {
+    nodeId: id,
+    options: TraceOptionsSchema.optional(),
+    label: z.string().min(1).max(80).optional(),
+  }),
 ] as const;
 
 export const RenderOperationSchema = [
@@ -327,6 +334,7 @@ export type RenderPreviewResult = { png: string; width: number; height: number; 
 /** `dpi` is reported for png exports. */
 export type ExportResult = { outPath: string; bytes: number; dpi?: number } & Warned;
 export type PasteResult = EditResult & { assetMap: Record<string, string> };
+export type TraceImageResult = EditResult & { groupId: string; stats: TraceStats };
 export type CommandsResult = EditResult & { version: number };
 export type StateResult = {
   path: string;
@@ -363,6 +371,7 @@ export type OperationResultMap = {
   redo: EditResult;
   importImage: EditResult;
   importPdf: EditResult;
+  traceImage: TraceImageResult;
   pasteNodes: PasteResult;
   renderPreview: RenderPreviewResult;
   export: ExportResult;

@@ -324,6 +324,21 @@ export function registerTools(
       parentId: z.string().optional(),
     },
   );
+  tool(
+    "trace_image",
+    "traceImage",
+    "Vectoriza un nodo de imagen (Image Trace con VTracer) creando un grupo de trazados Bézier editables exactamente alineado a la imagen en una sola acción deshacible. Presets: logo_bw, silhouette, colors_3, colors_6, colors_16, grayscale, illustration, high_fidelity. Devuelve groupId, stats y resumen.",
+    {
+      path,
+      nodeId: z.string().describe("Id del nodo image a vectorizar."),
+      options: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe(
+          "Opciones de calco: preset, mode (color|grayscale|bw|silhouette), clustering (color-cluster|watershed), hierarchical (stacked|cutout), curveMode (spline|polygon|pixel), maxColors, palette ([#rrggbb]), colorPrecision, layerDifference, watershedDetail, binaryThreshold, adaptive, filterSpeckle, cornerThreshold, lengthThreshold, spliceThreshold, simplify, ignoreWhite, ignoreWhiteThreshold, groupByColor, maxDimension, sourceAction (hide|keep|delete).",
+        ),
+    },
+  );
 
   // ---------- nube y plantillas globales ----------
   server.registerTool(

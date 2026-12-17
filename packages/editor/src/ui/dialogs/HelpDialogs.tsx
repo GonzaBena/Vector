@@ -82,7 +82,7 @@ export function AboutDialog({ flows }: { flows: FileFlows }) {
   }, [flows]);
   return (
     <Dialog title="Acerca de Vector" onCancel={() => flows.dismiss()} onDefault={() => flows.dismiss()} footer={closeButton(flows)}>
-      <p>Vector: editor vectorial para las cajas, con Claude como colaborador por MCP.</p>
+      <p>Vector: editor vectorial para las cajas, con colaboración de IA en vivo por MCP.</p>
       <p>{failed ? "No se pudo consultar la versión del servidor." : `Versión del servidor: ${version ?? "…"}`}</p>
     </Dialog>
   );

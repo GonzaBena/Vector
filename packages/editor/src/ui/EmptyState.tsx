@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { baseName, dirName, isTemplatePath, tildePath, type FileFlows } from "../actions/file";
 import { formatShortcut } from "../actions/registry";
-import type { CloudIndexEntry, CloudItemKind, CloudSyncState } from "../net/api";
+import type { CloudIndexEntry, CloudItemKind, CloudSyncState, FileMeta, OpenDocumentInfo } from "../net/api";
 import { PAGE_PRESETS } from "./page-presets";
+import { PreviewThumb } from "./PreviewThumb";
 
 type WelcomeTab = "recent" | "cloud" | "templates";
 
@@ -22,7 +23,8 @@ const STATUS_LABELS: Record<CloudSyncState, string> = {
   remoteOnly: "Solo en la nube",
 };
 
-const fmtDims = (e: CloudIndexEntry) => `${Math.round(e.widthMm)}×${Math.round(e.heightMm)} mm · ${e.colorMode.toUpperCase()}`;
+const fmtDims = (widthMm: number, heightMm: number, colorMode: "rgb" | "cmyk") =>
+  `${Math.round(widthMm)}×${Math.round(heightMm)} mm · ${colorMode.toUpperCase()}`;
 
 function PageGlyph({ width, height }: { width: number; height: number }) {
   const max = Math.max(width, height);
@@ -37,42 +39,45 @@ function PageGlyph({ width, height }: { width: number; height: number }) {
   );
 }
 
-function FileGlyph({ template }: { template: boolean }) {
-  return (
-    <svg
-      className={template ? "recent-icon is-tpl" : "recent-icon"}
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      aria-hidden="true"
-    >
-      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
-      <path d="M14 3v5h5" />
-      {template && <path d="M9 14h6M9 17h4" />}
-    </svg>
-  );
-}
-
 /**
  * Welcome hub shown when no document is open: centered hero with logo, Nuevo/Abrir, quick page
  * presets, and a tabbed hub panel for Recientes (plus Mi Nube and Plantillas when Vector Cloud is on).
  */
 export function EmptyState({ flows }: { flows: FileFlows }) {
-  const { recent, home, cloud } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  const { recent, home, cloud, server } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const cloudAvailable = flows.api.cloud !== undefined && cloud?.enabled === true;
   const online = cloud?.online ?? false;
+  const mcpDocs = (server?.openDocuments ?? []).filter((d) => d.mcpActive === true || d.openedBy === "mcp");
+  const mcpByPath = new Map<string, OpenDocumentInfo>(mcpDocs.map((d) => [d.path, d]));
 
   const [tab, setTab] = useState<WelcomeTab>("recent");
   const activeTab: WelcomeTab = cloudAvailable ? tab : "recent";
 
   const [projects, setProjects] = useState<CloudIndexEntry[]>([]);
   const [templates, setTemplates] = useState<CloudIndexEntry[]>([]);
+  const [recentMeta, setRecentMeta] = useState<Record<string, FileMeta>>({});
   const [cloudLoading, setCloudLoading] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const tabRefs = useRef<Record<WelcomeTab, HTMLButtonElement | null>>({ recent: null, cloud: null, templates: null });
+
+  const recentKey = recent.join("\0");
+  useEffect(() => {
+    const fetchMeta = flows.api.fileMeta;
+    if (!fetchMeta || recent.length === 0) {
+      setRecentMeta({});
+      return;
+    }
+    let live = true;
+    void fetchMeta(recent).then(
+      (items) => {
+        if (live) setRecentMeta(items);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [flows, recentKey]);
 
   const loadCloud = useCallback(async () => {
     const api = flows.api.cloud;
@@ -182,6 +187,35 @@ export function EmptyState({ flows }: { flows: FileFlows }) {
       </section>
 
       <section className="welcome-panel" aria-label="Biblioteca de documentos">
+        {mcpDocs.length > 0 && (
+          <div className="welcome-mcp-banner" role="region" aria-label="Documentos en uso por MCP">
+            <div className="welcome-mcp-head">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
+              </svg>
+              <span>En uso ahora por IA (MCP)</span>
+            </div>
+            <div className="welcome-mcp-list">
+              {mcpDocs.map((d) => {
+                const actor = d.mcpClient ? `${d.mcpClient} (MCP)` : "IA (MCP)";
+                return (
+                  <button
+                    key={d.path}
+                    type="button"
+                    className="welcome-mcp-item"
+                    title={d.path}
+                    onClick={() => void flows.openPath(d.path)}
+                  >
+                    <span className="welcome-mcp-name">{baseName(d.path)}</span>
+                    <span className="badge claude">{actor}</span>
+                    <span className="welcome-mcp-dir">{tildePath(dirName(d.path), home)}</span>
+                    <span className="welcome-mcp-cta">Abrir en vivo</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="welcome-panel-head">
           {cloudAvailable ? (
             <div className="welcome-tabs" role="tablist" aria-label="Documentos" onKeyDown={onTabKeyDown}>
@@ -234,25 +268,58 @@ export function EmptyState({ flows }: { flows: FileFlows }) {
         >
           {activeTab === "recent" && (
             recent.length > 0 ? (
-              <ul className="recent" aria-label="Recientes">
+              <ul className="welcome-cloud-grid recent-grid" aria-label="Recientes">
                 {recent.map((p) => {
                   const name = baseName(p);
+                  const dir = tildePath(dirName(p), home);
                   const tpl = isTemplatePath(p);
+                  const meta = recentMeta[p];
+                  const preview =
+                    flows.api.filePreviewUrl !== undefined
+                      ? flows.api.fileMeta === undefined
+                        ? flows.api.filePreviewUrl(p)
+                        : meta?.exists && meta.hasPreview !== false
+                          ? flows.api.filePreviewUrl(p, meta.mtimeMs ?? null)
+                          : null
+                      : null;
+                  const dims =
+                    meta?.exists &&
+                    meta.widthMm !== undefined &&
+                    meta.heightMm !== undefined &&
+                    meta.colorMode !== undefined
+                      ? fmtDims(meta.widthMm, meta.heightMm, meta.colorMode)
+                      : null;
+                  const mcpDoc = mcpByPath.get(p);
                   return (
-                    <li key={p} className="recent-row">
-                      <button type="button" className="recent-item" onClick={() => void flows.openRecent(p)}>
-                        <FileGlyph template={tpl} />
-                        <span className="recent-meta">
-                          <span className="recent-name-row">
-                            <span className="recent-name">{name}</span>
-                            {tpl && <span className="tag">plantilla</span>}
-                          </span>
-                          <span className="recent-dir">{tildePath(dirName(p), home)}</span>
-                        </span>
+                    <li key={p} className={`welcome-cloud-card recent-card${mcpDoc ? " is-mcp" : ""}`}>
+                      <button
+                        type="button"
+                        className="welcome-cloud-main"
+                        title={p}
+                        onClick={() => void flows.openRecent(p)}
+                      >
+                        <PreviewThumb src={preview} fallback={tpl ? ".vctt" : ".vct"} />
+                        <div className="welcome-cloud-body">
+                          <div className="cloud-card-title">{name}</div>
+                          <div className="cloud-card-sub" title={dir}>
+                            {dir}
+                          </div>
+                          {dims !== null && <div className="cloud-card-meta">{dims}</div>}
+                          {(tpl || mcpDoc !== undefined) && (
+                            <div className="cloud-card-badges">
+                              {mcpDoc !== undefined && (
+                                <span className="badge claude">
+                                  {mcpDoc.mcpClient ? `MCP · ${mcpDoc.mcpClient}` : "En uso por MCP"}
+                                </span>
+                              )}
+                              {tpl && <span className="tag">plantilla</span>}
+                            </div>
+                          )}
+                        </div>
                       </button>
                       <button
                         type="button"
-                        className="recent-remove"
+                        className="welcome-card-remove"
                         aria-label="Quitar de recientes"
                         title="Quitar de recientes"
                         onClick={() => flows.removeRecent(p)}
@@ -278,6 +345,7 @@ export function EmptyState({ flows }: { flows: FileFlows }) {
               flows={flows}
               kind="project"
               items={projects}
+              mcpByPath={mcpByPath}
               loading={cloudLoading}
               error={cloudError}
               online={online}
@@ -290,6 +358,7 @@ export function EmptyState({ flows }: { flows: FileFlows }) {
               flows={flows}
               kind="template"
               items={templates}
+              mcpByPath={mcpByPath}
               loading={cloudLoading}
               error={cloudError}
               online={online}
@@ -307,6 +376,7 @@ function WelcomeCloudGrid({
   flows,
   kind,
   items,
+  mcpByPath,
   loading,
   error,
   online,
@@ -316,6 +386,7 @@ function WelcomeCloudGrid({
   flows: FileFlows;
   kind: CloudItemKind;
   items: readonly CloudIndexEntry[];
+  mcpByPath: ReadonlyMap<string, OpenDocumentInfo>;
   loading: boolean;
   error: string | null;
   online: boolean;
@@ -360,11 +431,12 @@ function WelcomeCloudGrid({
           item.hasPreview && cloud !== undefined && !unavailable
             ? cloud.previewUrl(kind, item.id, item.localHash ?? item.serverHash)
             : null;
+        const mcpDoc = item.localPath !== undefined ? mcpByPath.get(item.localPath) : undefined;
         return (
           <div
             key={item.id}
             role="listitem"
-            className={`welcome-cloud-card${unavailable ? " offline-only" : ""}`}
+            className={`welcome-cloud-card${unavailable ? " offline-only" : ""}${mcpDoc ? " is-mcp" : ""}`}
           >
             <button
               type="button"
@@ -373,18 +445,21 @@ function WelcomeCloudGrid({
               title={item.id}
               onClick={() => onActivate(item)}
             >
-              <div className="welcome-cloud-thumb">
-                {preview !== null ? (
-                  <img src={preview} alt="" loading="lazy" />
-                ) : (
-                  <span className="cloud-thumb-ph">{kind === "template" ? ".vctt" : ".vct"}</span>
-                )}
-              </div>
+              <PreviewThumb src={preview} fallback={kind === "template" ? ".vctt" : ".vct"} />
               <div className="welcome-cloud-body">
                 <div className="cloud-card-title">{item.name}</div>
-                {item.folder !== "" && <div className="cloud-card-sub">{item.folder}/</div>}
-                <div className="cloud-card-meta">{fmtDims(item)}</div>
+                {item.folder !== "" && (
+                  <div className="cloud-card-sub" title={`${item.folder}/`}>
+                    {item.folder}/
+                  </div>
+                )}
+                <div className="cloud-card-meta">{fmtDims(item.widthMm, item.heightMm, item.colorMode)}</div>
                 <div className="cloud-card-badges">
+                  {mcpDoc !== undefined && (
+                    <span className="badge claude">
+                      {mcpDoc.mcpClient ? `MCP · ${mcpDoc.mcpClient}` : "En uso por MCP"}
+                    </span>
+                  )}
                   <span className={`badge cloud-st-${item.status}`}>
                     {unavailable ? "Sin caché (offline)" : STATUS_LABELS[item.status]}
                   </span>

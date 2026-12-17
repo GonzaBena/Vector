@@ -1,16 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createDocument,
+  createGroup,
   createImage,
   createLayer,
   createRect,
   createReference,
   createText,
   FontLibrary,
+  IDENTITY,
   type SceneNode,
   type VectorDocument,
 } from "@vector/core";
-import { drawGrid, drawOverlay, drawRulers, drawScene, rulerTicks } from "../src/view/draw";
+import { drawGrid, drawOverlay, drawRulers, drawScene, rulerTicks, selectionAccentColor } from "../src/view/draw";
 import { Viewport } from "../src/view/viewport";
 import { names, recordingContext } from "./recording-ctx";
 
@@ -360,5 +362,40 @@ describe("snap guides and grid", () => {
     drawGrid(ctx, viewport(1, 0, 0), page, 10, 4);
     // Vertical lines at 0, 10, 20, 30, 40 -> 5 vertical + 3 horizontal (0, 10, 20) = 8 moveTo calls total
     expect(ctx.calls.filter((x) => x.name === "moveTo")).toHaveLength(8);
+  });
+
+  it("selectionAccentColor uses the shared group/layer labelColor and falls back when items span different groups", () => {
+    const a1 = createRect({ name: "a1" });
+    const a2 = createRect({ name: "a2" });
+    const gA = createGroup([a1, a2], { name: "Grupo A", labelColor: "#30a46c" });
+    const b1 = createRect({ name: "b1" });
+    const gB = createGroup([b1], { name: "Grupo B", labelColor: "#e5484d" });
+    const gB2 = createGroup([createRect({ name: "b2" })], { name: "Grupo B2", labelColor: "#30a46c" });
+    const lone = createRect({ name: "suelto" });
+    const doc = docOf([gA, gB, gB2, lone]);
+
+    // Group itself or elements within the same group share its color
+    expect(selectionAccentColor(doc, [gA.id])).toBe("#30a46c");
+    expect(selectionAccentColor(doc, [a1.id])).toBe("#30a46c");
+    expect(selectionAccentColor(doc, [a1.id, a2.id])).toBe("#30a46c");
+
+    // Elements from different groups (even with same hex) or mixed with an uncolored node fall back to default
+    expect(selectionAccentColor(doc, [a1.id, b1.id])).toBeUndefined();
+    expect(selectionAccentColor(doc, [a1.id, gB2.children[0]!.id])).toBeUndefined();
+    expect(selectionAccentColor(doc, [a1.id, lone.id])).toBeUndefined();
+    expect(selectionAccentColor(doc, [lone.id])).toBeUndefined();
+
+    // drawOverlay paints the selection box, size pill, and dashed scope using the provided color
+    const ctx = recordingContext();
+    const frame = { box: { x: 0, y: 0, width: 20, height: 10 }, matrix: IDENTITY };
+    drawOverlay(
+      ctx,
+      { selection: frame, selectionColor: "#30a46c", scope: frame, scopeColor: "#30a46c", label: "20 × 10 mm" },
+      viewport(1, 0, 0, 1000, 800),
+    );
+    const strokes = ctx.calls.filter((c) => c.name === "strokeStyle=").map((c) => c.args[0]);
+    const fills = ctx.calls.filter((c) => c.name === "fillStyle=").map((c) => c.args[0]);
+    expect(strokes).toEqual(["#30a46c", "#30a46c"]);
+    expect(fills).toContain("#30a46c");
   });
 });

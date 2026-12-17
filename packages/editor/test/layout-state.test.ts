@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  clampColumnWidth,
   LAYOUT_KEY,
   LayoutState,
   MAIN_PANEL_WIDTH,
+  MAX_MAIN_PANEL_WIDTH,
+  MAX_SECONDARY_PANEL_WIDTH,
+  MIN_MAIN_PANEL_WIDTH,
+  MIN_SECONDARY_PANEL_WIDTH,
   SECONDARY_COMPACT_WIDTH,
   SECONDARY_EXPANDED_WIDTH,
 } from "../src/view/layout-state";
@@ -22,16 +27,22 @@ function memoryStorage(initial: Record<string, string> = {}): Storage {
 }
 
 describe("LayoutState", () => {
-  it("exposes fixed Illustrator dock widths so buttons never break", () => {
+  it("exposes default dock widths and safe resize bounds", () => {
     expect(MAIN_PANEL_WIDTH).toBe(320);
     expect(SECONDARY_EXPANDED_WIDTH).toBe(264);
     expect(SECONDARY_COMPACT_WIDTH).toBe(42);
+    expect(MIN_MAIN_PANEL_WIDTH).toBeLessThan(MAIN_PANEL_WIDTH);
+    expect(MAX_MAIN_PANEL_WIDTH).toBeGreaterThan(MAIN_PANEL_WIDTH);
+    expect(MIN_SECONDARY_PANEL_WIDTH).toBeLessThan(SECONDARY_EXPANDED_WIDTH);
+    expect(MAX_SECONDARY_PANEL_WIDTH).toBeGreaterThan(SECONDARY_EXPANDED_WIDTH);
   });
 
   it("starts with Capas above Propiedades in main, and Alinear + Variables in the compact secondary column", () => {
     const snap = new LayoutState(memoryStorage()).getSnapshot();
     expect(snap.main).toEqual(["capas", "propiedades"]);
     expect(snap.secondary).toEqual(["alinear", "variables"]);
+    expect(snap.mainWidth).toBe(MAIN_PANEL_WIDTH);
+    expect(snap.secondaryWidth).toBe(SECONDARY_EXPANDED_WIDTH);
     expect(snap.secondaryExpanded).toBe(false);
     expect(snap.hidden).toEqual([]);
     expect(snap.collapsed).toEqual([]);
@@ -109,17 +120,56 @@ describe("LayoutState", () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
-  it("restores the default columns, visibility, folding, and compact secondary state", () => {
+  it("restores the default columns, widths, visibility, folding, heights, and compact secondary state", () => {
     const layout = new LayoutState(memoryStorage());
     layout.toggleHidden("capas");
     layout.toggleSecondaryExpanded();
     layout.moveToOtherColumn("alinear");
+    layout.setColumnWidth("main", 420);
+    layout.setColumnWidth("secondary", 340);
+    layout.setSectionHeight("capas", 340);
     layout.resetSections();
     const snap = layout.getSnapshot();
     expect(snap.main).toEqual(["capas", "propiedades"]);
     expect(snap.secondary).toEqual(["alinear", "variables"]);
+    expect(snap.mainWidth).toBe(MAIN_PANEL_WIDTH);
+    expect(snap.secondaryWidth).toBe(SECONDARY_EXPANDED_WIDTH);
     expect(snap.secondaryExpanded).toBe(false);
     expect(snap.hidden).toEqual([]);
     expect(snap.collapsed).toEqual([]);
+    expect(snap.sectionHeights).toEqual({});
+  });
+
+  it("clamps, persists, and resets dock column widths while preserving canvas workspace", () => {
+    const store = memoryStorage();
+    const layout = new LayoutState(store);
+
+    expect(clampColumnWidth("main", 100)).toBe(MIN_MAIN_PANEL_WIDTH);
+    expect(clampColumnWidth("main", 999)).toBe(MAX_MAIN_PANEL_WIDTH);
+    expect(clampColumnWidth("main", Number.NaN)).toBe(MAIN_PANEL_WIDTH);
+    // On a 900px viewport with 264px secondary open, reserve 360px for workspace -> max 276px.
+    expect(clampColumnWidth("main", 500, 900, 264)).toBe(276);
+
+    layout.setColumnWidth("main", 420);
+    layout.setColumnWidth("secondary", 330);
+    const reloaded = new LayoutState(store).getSnapshot();
+    expect(reloaded.mainWidth).toBe(420);
+    expect(reloaded.secondaryWidth).toBe(330);
+
+    layout.resetColumnWidth("main");
+    layout.resetColumnWidth("secondary");
+    expect(layout.getSnapshot().mainWidth).toBe(MAIN_PANEL_WIDTH);
+    expect(layout.getSnapshot().secondaryWidth).toBe(SECONDARY_EXPANDED_WIDTH);
+  });
+
+  it("clamps, persists, and clears custom section heights", () => {
+    const store = memoryStorage();
+    const layout = new LayoutState(store);
+    layout.setSectionHeight("capas", 40);
+    expect(layout.getSnapshot().sectionHeights.capas).toBe(110);
+    layout.setSectionHeight("capas", 420);
+    expect(new LayoutState(store).getSnapshot().sectionHeights.capas).toBe(420);
+    layout.setSectionHeight("capas", null);
+    expect(layout.getSnapshot().sectionHeights).toEqual({});
   });
 });

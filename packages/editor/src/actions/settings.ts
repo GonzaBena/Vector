@@ -65,7 +65,7 @@ export function registerSettingsActions(r: ActionRegistry, flows: FileFlows): vo
   });
   r.register({
     id: "settings.claude",
-    label: "Claude…",
+    label: "IA (MCP)…",
     menu: "configuracion",
     enabled: () => true,
     run: () => flows.show({ kind: "claude" }),

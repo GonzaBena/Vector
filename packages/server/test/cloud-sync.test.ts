@@ -221,5 +221,18 @@ describe("CloudSyncManager (offline cache, global templates, fonts, conflicts)",
     const prevRes = await fetch(`${localServer.url}/api/cloud-sync/preview?kind=template&id=caja.vctt`);
     expect(prevRes.status).toBe(200);
     expect(prevRes.headers.get("content-type")).toBe("image/png");
+
+    // Remote-only project preview is proxied and cached to disk for offline viewing
+    await storage.putItem("project", "poster.vct", sampleVct("Poster"));
+    await cloudSync.syncNow();
+    const projPrevOnline = await fetch(`${localServer.url}/api/cloud-sync/preview?kind=project&id=poster.vct`);
+    expect(projPrevOnline.status).toBe(200);
+    expect(Buffer.from(await projPrevOnline.arrayBuffer()).equals(PNG_1X1)).toBe(true);
+
+    // Shut down remote cloud server -> cached preview still resolves locally
+    await cloudServer.close();
+    const projPrevOffline = await fetch(`${localServer.url}/api/cloud-sync/preview?kind=project&id=poster.vct`);
+    expect(projPrevOffline.status).toBe(200);
+    expect(Buffer.from(await projPrevOffline.arrayBuffer()).equals(PNG_1X1)).toBe(true);
   });
 });

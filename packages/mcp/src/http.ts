@@ -29,11 +29,17 @@ const bucketOf = (kind: CloudItemKind) => (kind === "project" ? "projects" : "te
 export class SandboxedCloudBackend implements Backend {
   readonly kind = "local" as const;
   private resolvedRoot: string | undefined;
+  private clientName: string | undefined;
 
   constructor(
     private readonly workspace: Workspace,
     private readonly storage: CloudStorage,
   ) {}
+
+  setClientName(name: string): void {
+    const trimmed = name.trim();
+    if (trimmed !== "") this.clientName = trimmed;
+  }
 
   private async root(): Promise<string> {
     if (this.resolvedRoot !== undefined) return this.resolvedRoot;
@@ -55,7 +61,10 @@ export class SandboxedCloudBackend implements Backend {
       }
       record[key] = canon;
     }
-    return this.workspace.handle(record as Operation, { source: "mcp" });
+    return this.workspace.handle(record as Operation, {
+      source: "mcp",
+      ...(this.clientName !== undefined ? { clientName: this.clientName } : {}),
+    });
   }
 
   async close(): Promise<void> {
@@ -128,12 +137,16 @@ export type CloudMcpHandler = (req: IncomingMessage, res: ServerResponse) => Pro
  * `storage.rootDir` (`--cloud-dir`).
  */
 export function createCloudMcpHandler(opts: { workspace: Workspace; storage: CloudStorage; version?: string }): CloudMcpHandler {
-  const backend = new SandboxedCloudBackend(opts.workspace, opts.storage);
   const cloud = cloudStorageBridge(opts.storage);
   const version = opts.version ?? "0.1.0";
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const backend = new SandboxedCloudBackend(opts.workspace, opts.storage);
     const server = new McpServer({ name: "vector", version });
+    server.server.oninitialized = () => {
+      const client = server.server.getClientVersion();
+      if (client?.name) backend.setClientName(client.name);
+    };
     registerTools(server, backend, { cloud });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => {

@@ -62,7 +62,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["settings.colorMode", "Modo de color"],
     ["settings.server", "Servidor…"],
     ["settings.cloud", "Nube…"],
-    ["settings.claude", "Claude…"],
+    ["settings.claude", "IA (MCP)…"],
   ],
   ayuda: [
     ["help.shortcuts", "Atajos de teclado"],

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../src/App";
-import type { CloudApi, CloudIndexEntry, CloudSyncStatus, DirListing, DiscoveredCloudServer, FileApi } from "../src/net/api";
+import type { CloudApi, CloudIndexEntry, CloudSyncStatus, DirListing, DiscoveredCloudServer, FileApi, FileMeta } from "../src/net/api";
 import { fakeStore } from "./fake-hub";
 
 const HOME = "/home/u";
@@ -132,6 +132,7 @@ async function setupCloud(opts: {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
 });
 
@@ -299,5 +300,115 @@ describe("Vector Cloud UI", () => {
     fireEvent.click(tplCard);
     const tplDlg = await screen.findByRole("dialog", { name: "Nuevo documento" });
     expect(tplDlg.textContent).toContain("Desde plantilla: funko-base.vctt");
+  });
+
+  it("renders preview thumbnails for Recientes and Mi Nube cards and falls back cleanly on image load errors", async () => {
+    localStorage.setItem("vector.recent", JSON.stringify([`${HOME}/poster.vct`, `${HOME}/base.vctt`]));
+    const { store } = fakeStore();
+    const cloud = makeFakeCloud({
+      projects: [
+        makeItem({
+          id: "caja-nube.vct",
+          name: "caja-nube.vct",
+          hasPreview: true,
+          localHash: "h1",
+        }),
+      ],
+    });
+    const api: FileApi = {
+      listDir: vi.fn(async (d?: string): Promise<DirListing> => ({ dir: d ?? HOME, parent: "/", entries: [] })),
+      health: vi.fn(async () => ({ version: "0.1.0" })),
+      pdfInfo: vi.fn(async () => ({ pageCount: 0, pages: [] })),
+      fileMeta: vi.fn(async (_paths: readonly string[]): Promise<Record<string, FileMeta>> => ({
+        [`${HOME}/poster.vct`]: {
+          path: `${HOME}/poster.vct`,
+          exists: true,
+          widthMm: 297,
+          heightMm: 210,
+          colorMode: "cmyk",
+          hasPreview: true,
+          mtimeMs: 12345,
+          size: 512,
+        },
+        [`${HOME}/base.vctt`]: {
+          path: `${HOME}/base.vctt`,
+          exists: true,
+          widthMm: 160,
+          heightMm: 115,
+          colorMode: "rgb",
+          hasPreview: true,
+          mtimeMs: 67890,
+          size: 256,
+        },
+      })),
+      filePreviewUrl: (path, cacheKey) => `/api/fs/preview?path=${encodeURIComponent(path)}${cacheKey ? `&v=${cacheKey}` : ""}`,
+      cloud,
+    };
+
+    render(<App store={store} api={api} />);
+    await waitFor(() => expect(api.fileMeta).toHaveBeenCalled());
+
+    // Recientes shows preview cards with thumbnails, dimensions, and fallback on image error
+    const recentList = screen.getByRole("list", { name: "Recientes" });
+    const posterCard = within(recentList).getByRole("button", { name: /poster\.vct/ });
+    expect(posterCard.textContent).toContain("297×210 mm · CMYK");
+    const posterImg = posterCard.querySelector("img") as HTMLImageElement;
+    expect(posterImg).toBeTruthy();
+    expect(posterImg.getAttribute("src")).toContain("/api/fs/preview?path=");
+    expect(posterImg.getAttribute("src")).toContain("v=12345");
+
+    // Broken image falls back to .vct placeholder
+    fireEvent.error(posterImg);
+    expect(posterCard.querySelector("img")).toBeNull();
+    expect(posterCard.textContent).toContain(".vct");
+
+    // Mi Nube shows preview thumbnail just like Plantillas
+    const tablist = screen.getByRole("tablist", { name: "Documentos" });
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Mi Nube/ }));
+    const cloudCard = await screen.findByRole("button", { name: /caja-nube\.vct/ });
+    const cloudImg = cloudCard.querySelector("img") as HTMLImageElement;
+    expect(cloudImg).toBeTruthy();
+    expect(cloudImg.getAttribute("src")).toBe("/api/cloud-sync/preview?kind=project&id=caja-nube.vct");
+
+    localStorage.clear();
+  });
+
+  it("highlights active MCP documents on the Welcome hub and top bar with 1-click open and client name", async () => {
+    localStorage.setItem("vector.recent", JSON.stringify([`${HOME}/caja-ai.vct`]));
+    const { store } = fakeStore();
+    const open = vi.spyOn(store, "open").mockResolvedValue();
+    const api: FileApi = {
+      listDir: vi.fn(async (d?: string): Promise<DirListing> => ({ dir: d ?? HOME, parent: "/", entries: [] })),
+      health: vi.fn(async () => ({ version: "0.1.0" })),
+      pdfInfo: vi.fn(async () => ({ pageCount: 0, pages: [] })),
+      serverInfo: vi.fn(async () => ({
+        version: "0.1.0",
+        port: 7431,
+        pid: 99,
+        hubFile: null,
+        openDocuments: [{ path: `${HOME}/caja-ai.vct`, dirty: true, openedBy: "mcp" as const, mcpActive: true, mcpClient: "Antigravity" }],
+        mcpClients: 1,
+        mcpClientNames: ["Antigravity"],
+        editorClients: 1,
+      })),
+    };
+
+    render(<App store={store} api={api} />);
+
+    // Top bar pill shows active MCP doc with client name (not hardcoded Claude)
+    const pill = await screen.findByRole("button", { name: /Antigravity · caja-ai\.vct/ });
+    expect(pill.textContent).not.toContain("Claude");
+
+    // Welcome hub shows live MCP banner + badge on the recent card
+    const banner = screen.getByRole("region", { name: "Documentos en uso por MCP" });
+    expect(banner.textContent).toContain("caja-ai.vct");
+    expect(banner.textContent).toContain("Antigravity (MCP)");
+
+    const recentList = screen.getByRole("list", { name: "Recientes" });
+    expect(recentList.textContent).toContain("MCP · Antigravity");
+
+    // Clicking the pill opens the document directly
+    fireEvent.click(pill);
+    await waitFor(() => expect(open).toHaveBeenCalledWith(`${HOME}/caja-ai.vct`));
   });
 });

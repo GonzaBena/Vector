@@ -322,4 +322,25 @@ describe("Vector Cloud API (/api/cloud/*)", () => {
     expect((await rawReq(server.port, "DELETE", "/api/cloud/fonts/NotoSans-Regular.ttf", { headers: auth })).status).toBe(200);
     expect((await rawReq(server.port, "GET", "/api/cloud/fonts/NotoSans-Regular.ttf", { headers: auth })).status).toBe(404);
   });
+
+  it("renders a PNG preview on demand when a cloud project has no embedded preview.png", async () => {
+    const token = "tok-render";
+    const { server } = await serveCloud({ token });
+    const auth = { Authorization: `Bearer ${token}` };
+
+    const noPrev = sampleVct({ name: "Sin Preview", width: 200, height: 100, colorMode: "rgb" });
+    const put = await rawReq(server.port, "PUT", "/api/cloud/items/project/sin-preview.vct", {
+      headers: auth,
+      body: noPrev,
+    });
+    expect(put.status).toBe(200);
+    expect(put.json()).toMatchObject({ id: "sin-preview.vct", hasPreview: true });
+
+    const prev = await rawReq(server.port, "GET", "/api/cloud/items/project/sin-preview.vct/preview", { headers: auth });
+    expect(prev.status).toBe(200);
+    expect(prev.headers["content-type"]).toBe("image/png");
+    expect(prev.body.subarray(1, 4).toString()).toBe("PNG");
+    expect(prev.body.readUInt32BE(16)).toBe(256);
+    expect(prev.body.readUInt32BE(20)).toBe(128);
+  });
 });

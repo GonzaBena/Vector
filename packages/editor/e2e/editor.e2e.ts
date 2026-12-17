@@ -154,7 +154,7 @@ test("draw, move, color and save a rectangle; Claude's edit shows up and Ctrl+Z 
   expect(Math.abs(r.height - drawn.height)).toBeLessThanOrEqual(MM);
   expect(r.style.fill).toMatchObject({ space: "cmyk", c: 0, m: 80 });
 
-  // 6. Claude creates an ellipse: the layers panel shows it, with the "Claude editó" notice.
+  // 6. MCP AI creates an ellipse: the layers panel shows it, with the AI edit notice.
   const res = await mcp.request({
     op: "createNode",
     path,
@@ -163,7 +163,7 @@ test("draw, move, color and save a rectangle; Claude's edit shows up and Ctrl+Z 
   expect(res.ok).toBe(true);
   const ellipseId = (res.result as { ids: string[] }).ids[0]!;
   await expect(layers.getByRole("treeitem").filter({ hasText: "óvalo" })).toBeVisible();
-  await expect(page.locator(".ai-pill")).toContainText("Claude editó");
+  await expect(page.locator(".ai-pill")).toContainText("IA (MCP) editó");
 
   // 7. Ctrl+Z in the editor takes it out; the MCP sees it gone.
   await blur(page);

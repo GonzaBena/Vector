@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
-  MAIN_PANEL_WIDTH,
+  clampColumnWidth,
+  MAX_MAIN_PANEL_WIDTH,
+  MAX_SECONDARY_PANEL_WIDTH,
+  MAX_SECTION_HEIGHT,
+  MIN_MAIN_PANEL_WIDTH,
+  MIN_SECONDARY_PANEL_WIDTH,
+  MIN_SECTION_HEIGHT,
   SECONDARY_COMPACT_WIDTH,
-  SECONDARY_EXPANDED_WIDTH,
   SECTION_LABELS,
   type LayoutData,
   type LayoutState,
@@ -22,15 +27,22 @@ type Props = {
 
 /**
  * Illustrator-inspired two-column right dock:
- * - Main column (fixed 320px): Capas on top, Propiedades below by default.
- * - Secondary column (fixed 42px compacted icon rail or 264px expanded): Alinear & Variables by default.
+ * - Main column (default 320px, resizable): Capas on top, Propiedades below by default.
+ * - Secondary column (42px compacted icon rail or default 264px expanded, resizable): Alinear & Variables by default.
  *   In compact mode, clicking a rail icon opens a clean tethered flyout panel; clicking « expands the
  *   entire column inline, and » compacts it back. Any section can be dragged or transferred between columns.
  */
 export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSection }: Props) {
   const [flyout, setFlyout] = useState<SectionId | null>(null);
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const secondaryRef = useRef<HTMLDivElement>(null);
   const { handlers, dragVisual } = useSectionDrag(layout, () => setFlyout(null));
+
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const mainVisible = layoutSnap.main.filter((id) => !layoutSnap.hidden.includes(id));
   const secondaryVisible = layoutSnap.secondary.filter((id) => !layoutSnap.hidden.includes(id));
@@ -76,26 +88,63 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
   }
 
   const showSecondary = secondaryVisible.length > 0 || dragVisual !== null;
-  const secondaryWidth = layoutSnap.secondaryExpanded ? SECONDARY_EXPANDED_WIDTH : SECONDARY_COMPACT_WIDTH;
+  const mainWidth = clampColumnWidth(
+    "main",
+    layoutSnap.mainWidth,
+    windowWidth,
+    showSecondary ? (layoutSnap.secondaryExpanded ? MIN_SECONDARY_PANEL_WIDTH : SECONDARY_COMPACT_WIDTH) : 0,
+  );
+  const secondaryWidth = layoutSnap.secondaryExpanded
+    ? clampColumnWidth("secondary", layoutSnap.secondaryWidth, windowWidth, mainWidth)
+    : SECONDARY_COMPACT_WIDTH;
+  const flyoutWidth = clampColumnWidth(
+    "secondary",
+    layoutSnap.secondaryWidth,
+    windowWidth,
+    mainWidth + SECONDARY_COMPACT_WIDTH,
+  );
+  const mainOtherWidth = showSecondary ? secondaryWidth : 0;
 
   const renderColumnSections = (ids: readonly SectionId[], column: PanelColumn) => {
-    const openCount = ids.filter((id) => !layoutSnap.collapsed.includes(id)).length;
+    const openIds = ids.filter((id) => !layoutSnap.collapsed.includes(id));
+    const lastOpenId = openIds.at(-1) ?? null;
+
     return ids.map((id) => {
       const collapsed = layoutSnap.collapsed.includes(id);
       const dropEdge = dragVisual?.indicator?.sectionId === id ? dragVisual.indicator.edge : null;
+      const openIdx = collapsed ? -1 : openIds.indexOf(id);
+      const isLastOpen = !collapsed && id === lastOpenId;
+      const nextOpenId = openIdx >= 0 && openIdx < openIds.length - 1 ? openIds[openIdx + 1]! : null;
+      const customHeight = !collapsed && !isLastOpen ? layoutSnap.sectionHeights[id] : undefined;
+      const style: CSSProperties | undefined =
+        customHeight !== undefined ? { flex: `0 1 ${customHeight}px` } : undefined;
+
       return (
-        <PanelSection
-          key={id}
-          id={id}
-          column={column}
-          layout={layout}
-          collapsed={collapsed}
-          bounded={id === "capas" && openCount > 1}
-          dragging={dragVisual?.draggingId === id}
-          dropEdge={dropEdge}
-        >
-          {renderSection(id)}
-        </PanelSection>
+        <Fragment key={id}>
+          <PanelSection
+            id={id}
+            column={column}
+            layout={layout}
+            collapsed={collapsed}
+            bounded={id === "capas" && openIds.length > 1}
+            isLastOpen={isLastOpen}
+            hasCustomHeight={customHeight !== undefined}
+            dragging={dragVisual?.draggingId === id}
+            dropEdge={dropEdge}
+            style={style}
+          >
+            {renderSection(id)}
+          </PanelSection>
+          {nextOpenId !== null && (
+            <SectionResizer
+              topId={id}
+              bottomId={nextOpenId}
+              bottomIsLast={nextOpenId === lastOpenId}
+              layout={layout}
+              currentHeight={customHeight}
+            />
+          )}
+        </Fragment>
       );
     });
   };
@@ -116,6 +165,26 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
           data-dock-column="secondary"
           style={{ width: secondaryWidth }}
         >
+          {layoutSnap.secondaryExpanded ? (
+            <ColumnResizer
+              column="secondary"
+              layout={layout}
+              width={secondaryWidth}
+              windowWidth={windowWidth}
+              otherWidth={mainWidth}
+            />
+          ) : (
+            activeFlyout === null && (
+              <ColumnResizer
+                column="main"
+                layout={layout}
+                width={mainWidth}
+                windowWidth={windowWidth}
+                otherWidth={SECONDARY_COMPACT_WIDTH}
+                decorative
+              />
+            )
+          )}
           <div className="dock-bar">
             <button
               type="button"
@@ -181,7 +250,7 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
             <section
               className="dock-flyout"
               aria-label={SECTION_LABELS[activeFlyout]}
-              style={{ width: SECONDARY_EXPANDED_WIDTH }}
+              style={{ width: flyoutWidth }}
             >
               <div className="dock-flyout-head">
                 <span className="section-icon" aria-hidden="true">
@@ -229,8 +298,15 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
           .filter(Boolean)
           .join(" ")}
         data-dock-column="main"
-        style={{ width: MAIN_PANEL_WIDTH }}
+        style={{ width: mainWidth }}
       >
+        <ColumnResizer
+          column="main"
+          layout={layout}
+          width={mainWidth}
+          windowWidth={windowWidth}
+          otherWidth={mainOtherWidth}
+        />
         <div className="dock-bar">
           <button
             type="button"
@@ -251,5 +327,286 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
         </div>
       </div>
     </aside>
+  );
+}
+
+const KEY_RESIZE_STEP = 20;
+const KEY_RESIZE_BIG_STEP = 60;
+const COL_KEY_RESIZE_STEP = 16;
+const COL_KEY_RESIZE_BIG_STEP = 48;
+
+/**
+ * Interactive vertical splitter on a dock column's left edge:
+ * drag left/right to widen or narrow the column (persisted in `LayoutState`),
+ * arrow keys step the width, double-click (or Home) restores the default width, Escape cancels.
+ */
+function ColumnResizer({
+  column,
+  layout,
+  width,
+  windowWidth,
+  otherWidth,
+  decorative = false,
+}: {
+  column: PanelColumn;
+  layout: LayoutState;
+  width: number;
+  windowWidth: number;
+  otherWidth: number;
+  decorative?: boolean;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cleanupRef.current?.(), []);
+
+  const min = column === "main" ? MIN_MAIN_PANEL_WIDTH : MIN_SECONDARY_PANEL_WIDTH;
+  const max = column === "main" ? MAX_MAIN_PANEL_WIDTH : MAX_SECONDARY_PANEL_WIDTH;
+  const label = column === "main" ? "Ancho del panel principal" : "Ancho de la columna secundaria";
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const snap = layout.getSnapshot();
+    const initialSaved = column === "main" ? snap.mainWidth : snap.secondaryWidth;
+    const startWidth = width;
+    const startX = e.clientX;
+    const pointerId = e.pointerId ?? 0;
+
+    setDragging(true);
+    document.documentElement.classList.add("resizing-panel");
+
+    const finish = (cancel: boolean) => {
+      cleanupRef.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
+      setDragging(false);
+      document.documentElement.classList.remove("resizing-panel");
+      if (cancel) {
+        layout.setColumnWidth(column, initialSaved);
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      const next = startWidth + (startX - ev.clientX);
+      layout.setColumnWidth(column, next, window.innerWidth, otherWidth);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      finish(false);
+    };
+
+    const onCancel = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      finish(true);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(true);
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown, true);
+    cleanupRef.current = () => finish(false);
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Home") {
+      e.preventDefault();
+      layout.resetColumnWidth(column);
+      return;
+    }
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const step = (e.shiftKey ? COL_KEY_RESIZE_BIG_STEP : COL_KEY_RESIZE_STEP) * (e.key === "ArrowLeft" ? 1 : -1);
+    layout.setColumnWidth(column, width + step, windowWidth, otherWidth);
+  };
+
+  const className = dragging ? "column-resizer is-dragging" : "column-resizer";
+
+  if (decorative) {
+    return (
+      <div
+        aria-hidden="true"
+        data-outer-resizer={column}
+        title="Arrastrá para cambiar el ancho (doble clic para restablecer)"
+        className={className}
+        onPointerDown={onPointerDown}
+        onDoubleClick={() => layout.resetColumnWidth(column)}
+      />
+    );
+  }
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={width}
+      tabIndex={0}
+      title="Arrastrá para cambiar el ancho (doble clic para restablecer)"
+      className={className}
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => layout.resetColumnWidth(column)}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
+
+/**
+ * Interactive horizontal splitter between two open sidebar sections:
+ * drag up/down to give more height to Capas or Propiedades (persisted in `LayoutState`),
+ * double-click (or press Home) to restore automatic sizing, Escape cancels an active drag.
+ */
+function SectionResizer({
+  topId,
+  bottomId,
+  bottomIsLast,
+  layout,
+  currentHeight,
+}: {
+  topId: SectionId;
+  bottomId: SectionId;
+  bottomIsLast: boolean;
+  layout: LayoutState;
+  currentHeight: number | undefined;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cleanupRef.current?.(), []);
+
+  const label = `Redimensionar ${SECTION_LABELS[topId]} y ${SECTION_LABELS[bottomId]}`;
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const col = e.currentTarget.closest<HTMLElement>("[data-dock-column]");
+    const topEl = col?.querySelector<HTMLElement>(`[data-section="${topId}"]`);
+    const bottomEl = col?.querySelector<HTMLElement>(`[data-section="${bottomId}"]`);
+    const measuredTop = topEl?.getBoundingClientRect().height ?? 0;
+    const measuredBottom = bottomEl?.getBoundingClientRect().height ?? 0;
+
+    const snap = layout.getSnapshot();
+    const initialTopSaved = snap.sectionHeights[topId] ?? null;
+    const initialBottomSaved = snap.sectionHeights[bottomId] ?? null;
+    const startTop = measuredTop > 0 ? measuredTop : (initialTopSaved ?? 240);
+    const hasPairBudget = measuredTop > 0 && measuredBottom > 0;
+    const totalPair = hasPairBudget ? measuredTop + measuredBottom : MAX_SECTION_HEIGHT;
+    const maxTop = hasPairBudget ? Math.max(MIN_SECTION_HEIGHT, totalPair - MIN_SECTION_HEIGHT) : MAX_SECTION_HEIGHT;
+    const adjustBottom = !bottomIsLast && initialBottomSaved !== null && hasPairBudget;
+
+    const pointerId = e.pointerId ?? 0;
+    const startY = e.clientY;
+    setDragging(true);
+    document.documentElement.classList.add("resizing-sections");
+
+    const finish = (cancel: boolean) => {
+      cleanupRef.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
+      setDragging(false);
+      document.documentElement.classList.remove("resizing-sections");
+      if (cancel) {
+        layout.setSectionHeights({
+          [topId]: initialTopSaved,
+          ...(adjustBottom ? { [bottomId]: initialBottomSaved } : {}),
+        });
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      const dy = ev.clientY - startY;
+      const nextTop = Math.min(maxTop, Math.max(MIN_SECTION_HEIGHT, Math.round(startTop + dy)));
+      if (adjustBottom) {
+        const nextBottom = Math.max(MIN_SECTION_HEIGHT, Math.round(totalPair - nextTop));
+        layout.setSectionHeights({ [topId]: nextTop, [bottomId]: nextBottom });
+      } else {
+        layout.setSectionHeight(topId, nextTop);
+      }
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      finish(false);
+    };
+
+    const onCancel = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      finish(true);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(true);
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown, true);
+    cleanupRef.current = () => finish(false);
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Home") {
+      e.preventDefault();
+      layout.setSectionHeight(topId, null);
+      return;
+    }
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    const col = e.currentTarget.closest<HTMLElement>("[data-dock-column]");
+    const topEl = col?.querySelector<HTMLElement>(`[data-section="${topId}"]`);
+    const bottomEl = col?.querySelector<HTMLElement>(`[data-section="${bottomId}"]`);
+    const measuredTop = topEl?.getBoundingClientRect().height ?? 0;
+    const measuredBottom = bottomEl?.getBoundingClientRect().height ?? 0;
+    const base = measuredTop > 0 ? measuredTop : (currentHeight ?? 240);
+    const maxTop =
+      measuredTop > 0 && measuredBottom > 0
+        ? Math.max(MIN_SECTION_HEIGHT, measuredTop + measuredBottom - MIN_SECTION_HEIGHT)
+        : MAX_SECTION_HEIGHT;
+    const step = (e.shiftKey ? KEY_RESIZE_BIG_STEP : KEY_RESIZE_STEP) * (e.key === "ArrowDown" ? 1 : -1);
+    const next = Math.min(maxTop, Math.max(MIN_SECTION_HEIGHT, Math.round(base + step)));
+    layout.setSectionHeight(topId, next);
+  };
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={label}
+      aria-valuemin={MIN_SECTION_HEIGHT}
+      aria-valuemax={MAX_SECTION_HEIGHT}
+      aria-valuenow={currentHeight}
+      tabIndex={0}
+      title="Arrastrá para cambiar el alto (doble clic para restablecer)"
+      className={dragging ? "section-resizer is-dragging" : "section-resizer"}
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => layout.setSectionHeight(topId, null)}
+      onKeyDown={onKeyDown}
+    />
   );
 }

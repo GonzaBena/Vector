@@ -1,4 +1,4 @@
-import { applyToPoint, IDENTITY, renderToContext, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type Subpath, type VectorDocument } from "@vector/core";
+import { applyToPoint, findNode, IDENTITY, renderToContext, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type Subpath, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
 import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
 import type { Viewport } from "./viewport";
@@ -319,7 +319,59 @@ export function drawRulers(
 }
 
 /** What drawOverlay paints: the tool's overlay plus the selection's frame, if something is selected. */
-export type OverlayScene = Overlay & { selection?: Frame; /** The group being edited from inside. */ scope?: Frame };
+export type OverlayScene = Overlay & {
+  selection?: Frame;
+  /** Accent color for the selection frame and size pill (defaults to `ACCENT`). */
+  selectionColor?: string;
+  /** The group being edited from inside. */
+  scope?: Frame;
+  /** Accent color for the dashed scope frame (defaults to `ACCENT`). */
+  scopeColor?: string;
+};
+
+/**
+ * Finds the nearest colored group (including `id` itself) or owning layer for `id`.
+ * Returns `{ ownerId, color }`, or `null` if neither the node's group chain nor its layer has a `labelColor`.
+ */
+function labelOwnerOf(doc: VectorDocument, id: string): { ownerId: string; color: string } | null {
+  let found = findNode(doc, id);
+  if (!found) return null;
+  if (found.node.type === "group" && found.node.labelColor) {
+    return { ownerId: found.node.id, color: found.node.labelColor };
+  }
+  while (found) {
+    const parent = found.parent;
+    if ("type" in parent) {
+      if (parent.labelColor) return { ownerId: parent.id, color: parent.labelColor };
+      found = findNode(doc, parent.id);
+    } else {
+      return parent.labelColor ? { ownerId: parent.id, color: parent.labelColor } : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves the canvas selection color for `ids`:
+ * - If every selected node belongs to the same colored group (or colored layer), returns that color.
+ * - If selected nodes come from different groups/owners or have no label color, returns `undefined` (use default `ACCENT`).
+ */
+export function selectionAccentColor(doc: VectorDocument, ids: readonly string[]): string | undefined {
+  if (ids.length === 0) return undefined;
+  let sharedOwner: string | null = null;
+  let sharedColor: string | undefined;
+  for (const id of ids) {
+    const owner = labelOwnerOf(doc, id);
+    if (owner === null) return undefined;
+    if (sharedOwner === null) {
+      sharedOwner = owner.ownerId;
+      sharedColor = owner.color;
+    } else if (sharedOwner !== owner.ownerId) {
+      return undefined;
+    }
+  }
+  return sharedColor;
+}
 
 const LABEL_FONT = "11px Inter, sans-serif";
 const LABEL_H = 18;
@@ -349,7 +401,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
     ctx.strokeRect(x, y, m.width * k, m.height * k);
     ctx.restore();
   }
-  if (overlay.scope) drawScope(ctx, frameGeometry(overlay.scope, viewport));
+  if (overlay.scope) drawScope(ctx, frameGeometry(overlay.scope, viewport), overlay.scopeColor ?? ACCENT);
   if (overlay.guides && overlay.guides.length > 0) drawGuides(ctx, overlay.guides, viewport);
   if (overlay.overflow) drawOverflow(ctx, overlay.overflow, viewport);
   if (overlay.text) drawTextEditing(ctx, overlay.text, viewport);
@@ -357,7 +409,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
   if (overlay.nodes) drawNodes(ctx, overlay.nodes, viewport);
   if (overlay.closeTarget) drawCloseTarget(ctx, overlay.closeTarget, viewport);
   if (overlay.corners) drawCorners(ctx, overlay.corners, viewport);
-  if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label);
+  if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label, overlay.selectionColor ?? ACCENT);
   if (overlay.artboard) drawArtboard(ctx, overlay.artboard, viewport);
   if (overlay.hint) drawHint(ctx, overlay.hint, viewport);
 }
@@ -544,9 +596,9 @@ function drawHint(ctx: CanvasRenderingContext2D, text: string, viewport: Viewpor
 }
 
 /** The group being edited: a dashed frame. */
-function drawScope(ctx: CanvasRenderingContext2D, g: FrameGeometry): void {
+function drawScope(ctx: CanvasRenderingContext2D, g: FrameGeometry, color = ACCENT): void {
   ctx.save();
-  ctx.strokeStyle = ACCENT;
+  ctx.strokeStyle = color;
   ctx.lineWidth = 1;
   ctx.setLineDash([5, 4]);
   ctx.beginPath();
@@ -578,10 +630,10 @@ function drawGuides(ctx: CanvasRenderingContext2D, guides: Guide[], viewport: Vi
   ctx.restore();
 }
 
-function drawSelection(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: string | undefined): void {
+function drawSelection(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: string | undefined, color = ACCENT): void {
   ctx.save();
   ctx.lineWidth = 1;
-  ctx.strokeStyle = ACCENT;
+  ctx.strokeStyle = color;
   ctx.beginPath();
   g.corners.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
   ctx.closePath();
@@ -605,18 +657,18 @@ function drawSelection(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: s
   ctx.stroke();
 
   if (label !== undefined) {
-    drawSizePill(ctx, g, label);
+    drawSizePill(ctx, g, label, color);
   }
   ctx.restore();
 }
 
-function drawSizePill(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: string): void {
+function drawSizePill(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: string, color = ACCENT): void {
   const xs = g.corners.map((p) => p.x);
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
   const top = Math.max(...g.corners.map((p) => p.y)) + LABEL_GAP;
   ctx.font = LABEL_FONT;
   const w = ctx.measureText(label).width + 2 * LABEL_PAD;
-  ctx.fillStyle = ACCENT;
+  ctx.fillStyle = color;
   ctx.beginPath();
   ctx.roundRect(cx - w / 2, top, w, LABEL_H, 3);
   ctx.fill();

@@ -108,9 +108,32 @@ const PLACEHOLDER = `<!DOCTYPE html>
 `;
 
 type Role = "mcp" | "editor";
-type ClientState = { role: Role | undefined };
+type ClientState = { role: Role | undefined; clientName?: string };
 type RequestId = string | number;
 type ErrorPayload = { code: string; detail?: string };
+
+const KNOWN_MCP_CLIENTS: Record<string, string> = {
+  "claude-code": "Claude Code",
+  "claude-desktop": "Claude Desktop",
+  "claude-ai": "Claude",
+  antigravity: "Antigravity",
+  "antigravity-cli": "Antigravity",
+  cursor: "Cursor",
+  codex: "Codex",
+  "codex-cli": "Codex",
+  windsurf: "Windsurf",
+  opencode: "OpenCode",
+  cline: "Cline",
+  "gemini-cli": "Gemini CLI",
+  vscode: "VS Code",
+};
+
+function sanitizeClientName(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().replace(/[\r\n\t]+/g, " ").slice(0, 48);
+  if (trimmed === "") return undefined;
+  return KNOWN_MCP_CLIENTS[trimmed.toLowerCase()] ?? trimmed;
+}
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isId = (v: unknown): v is RequestId => (typeof v === "string" && v.length > 0) || typeof v === "number";
@@ -202,7 +225,13 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
 
   // ---------- requests ----------
 
-  async function onRequest(ws: WebSocket, role: Role, id: RequestId, input: unknown): Promise<void> {
+  async function onRequest(
+    ws: WebSocket,
+    role: Role,
+    clientName: string | undefined,
+    id: RequestId,
+    input: unknown,
+  ): Promise<void> {
     try {
       const parsed = parseOperation(input);
       const op = await canon(async () => {
@@ -211,7 +240,10 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
         if (out.op === "save" && out.saveAs !== undefined) out.saveAs = await canonicalPath(out.saveAs);
         return out;
       });
-      const result = await workspace.handle(op, { source: role });
+      const result = await workspace.handle(op, {
+        source: role,
+        ...(clientName !== undefined ? { clientName } : {}),
+      });
       if (opts.cloudSync !== undefined) {
         if (op.op === "save") {
           const savedPath = (result as { path?: string }).path ?? op.saveAs ?? op.path;
@@ -247,12 +279,17 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     switch (type) {
       case "hello":
         if (state.role !== undefined) {
-          // The role is fixed once set (by `hello` or by a first `request`); a repeat is ignored.
+          // The role is fixed once set (by `hello` or by a first `request`); a repeat with the same role may update clientName.
           if (msg.role !== state.role) {
             send(ws, { type: "error", code: "INVALID_OPERATION", detail: `role is already ${state.role}` });
+          } else {
+            const name = sanitizeClientName(msg.clientName);
+            if (name !== undefined) state.clientName = name;
           }
         } else if (msg.role === "mcp" || msg.role === "editor") {
           state.role = msg.role;
+          const name = sanitizeClientName(msg.clientName);
+          if (name !== undefined) state.clientName = name;
         } else {
           send(ws, { type: "error", code: "INVALID_OPERATION", detail: `unknown role ${JSON.stringify(msg.role)}` });
           ws.close(1008, "unknown role");
@@ -261,7 +298,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       case "request":
         if (!isId(id)) return;
         state.role ??= "mcp";
-        void onRequest(ws, state.role, id, msg.operation);
+        void onRequest(ws, state.role, state.clientName, id, msg.operation);
         return;
       case "subscribe":
         void onSubscribe(ws, msg.path);
@@ -477,9 +514,12 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       const serverInfo = (): ServerInfo => {
         let mcpClients = 0;
         let editorClients = 0;
+        const mcpClientNames = new Set<string>();
         for (const st of clients.values()) {
-          if (st.role === "mcp") mcpClients++;
-          else if (st.role === "editor") editorClients++;
+          if (st.role === "mcp") {
+            mcpClients++;
+            if (st.clientName) mcpClientNames.add(st.clientName);
+          } else if (st.role === "editor") editorClients++;
         }
         return {
           version: VERSION,
@@ -491,9 +531,18 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
           projectDir: fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$/, ""),
           openDocuments: workspace.openPaths().map((path) => {
             const by = workspace.openedBy(path);
-            return { path, dirty: workspace.isDirty(path), ...(by !== undefined ? { openedBy: by } : {}) };
+            const mcpActive = workspace.isMcpActive(path);
+            const mcpClient = workspace.mcpClient(path);
+            return {
+              path,
+              dirty: workspace.isDirty(path),
+              ...(by !== undefined ? { openedBy: by } : {}),
+              ...(mcpActive ? { mcpActive: true } : {}),
+              ...(mcpClient !== undefined ? { mcpClient } : {}),
+            };
           }),
           mcpClients,
+          ...(mcpClientNames.size > 0 ? { mcpClientNames: [...mcpClientNames] } : {}),
           editorClients,
         };
       };

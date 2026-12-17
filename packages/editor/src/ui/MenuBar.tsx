@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { CloudSyncStatus } from "../net/api";
+import type { CloudSyncStatus, OpenDocumentInfo } from "../net/api";
 import { baseName, dirName, isTemplatePath, tildePath } from "../actions/file";
 import { MENU_SEPARATORS } from "../actions/placeholders";
 import {
@@ -14,19 +14,23 @@ import {
 } from "../actions/registry";
 import logoUrl from "../logo.png";
 import { modalOpen } from "./dialogs/Dialog";
+import type { LastAiEdit } from "./Toasts";
 
 /**
- * `aiEdit`: the label of the last edit Claude made, shown in the pill (none: no pill).
+ * `aiEdit`: the label (and optional client name) of the last edit an AI made over MCP.
  * `home`: the server's home folder, for the `~` in the document's folder.
  */
 type Props = {
   registry: ActionRegistry;
   state: EditorState;
   ctx: ActionContext;
-  aiEdit?: string | null;
+  aiEdit?: LastAiEdit | null;
   home?: string | null;
   cloud?: CloudSyncStatus | null;
   onCloudClick?: () => void;
+  mcpDocs?: readonly OpenDocumentInfo[];
+  onOpenMcpDoc?: (path: string) => void;
+  onMcpClick?: () => void;
 };
 
 const LOGO = <img className="brand-logo" src={logoUrl} width={22} height={22} alt="" />;
@@ -50,8 +54,19 @@ function MenuLabel({ label, letter }: { label: string; letter: string }) {
   );
 }
 
-/** Top bar: logo, menus (listing the registry's actions), undo/redo, document title, AI notice, zoom. */
-export function MenuBar({ registry, state, ctx, aiEdit, home = null, cloud = null, onCloudClick }: Props) {
+/** Top bar: logo, menus (listing the registry's actions), undo/redo, document title, AI/MCP notice, cloud, zoom. */
+export function MenuBar({
+  registry,
+  state,
+  ctx,
+  aiEdit,
+  home = null,
+  cloud = null,
+  onCloudClick,
+  mcpDocs = [],
+  onOpenMcpDoc,
+  onMcpClick,
+}: Props) {
   const [open, setOpen] = useState<ActionMenu | null>(null);
   /** The action whose submenu is open. */
   const [sub, setSub] = useState<string | null>(null);
@@ -319,9 +334,37 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null, cloud = nul
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
             <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
           </svg>
-          Claude editó «{aiEdit}» · {formatShortcut("Ctrl+Z")} deshace
+          {aiEdit.clientName ?? "IA (MCP)"} editó «{aiEdit.label}» · {formatShortcut("Ctrl+Z")} deshace
         </div>
       )}
+      {mcpDocs.length > 0 && (() => {
+        const single = mcpDocs.length === 1 ? mcpDocs[0]! : null;
+        const watching = single !== null && single.path === doc.path;
+        const actor = single?.mcpClient ?? "MCP";
+        const label = single !== null ? `${actor} · ${baseName(single.path)}` : `MCP · ${mcpDocs.length} en uso`;
+        const title =
+          single !== null
+            ? watching
+              ? `En uso por ${single.mcpClient ?? "IA"} (MCP) — viendo en vivo`
+              : `En uso por ${single.mcpClient ?? "IA"} (MCP): ${single.path} (clic para abrir)`
+            : mcpDocs.map((d) => `${baseName(d.path)} (${d.mcpClient ?? "IA"})`).join(" · ");
+        return (
+          <button
+            type="button"
+            className={`mcp-pill${watching ? " watching" : ""}`}
+            title={title}
+            onClick={() => {
+              if (single !== null && !watching && onOpenMcpDoc) onOpenMcpDoc(single.path);
+              else onMcpClick?.();
+            }}
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
+            </svg>
+            <span>{label}</span>
+          </button>
+        );
+      })()}
       {cloud !== null && cloud.enabled && (
         <button
           type="button"

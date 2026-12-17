@@ -9,6 +9,7 @@ import {
   type ConflictStrategy,
   type FileApi,
   type PdfInfo,
+  type ServerInfo,
 } from "../net/api";
 import { HubError } from "../net/hub-client";
 import type { Action, ActionRegistry, EditorState } from "./registry";
@@ -41,6 +42,7 @@ export type DialogState =
   | { kind: "preferences" }
   | { kind: "canvasSize" }
   | { kind: "imageSize" }
+  | { kind: "imageTrace" }
   | { kind: "server" }
   | { kind: "cloud" }
   | { kind: "cloudConflict"; item: CloudIndexEntry }
@@ -56,6 +58,8 @@ export type FlowsSnapshot = {
   recent: readonly string[];
   /** Latest Vector Cloud sync status (null if unavailable). */
   cloud: CloudSyncStatus | null;
+  /** Latest live server info: open documents, active MCP usage and connected clients. */
+  server: ServerInfo | null;
 };
 
 export type NewDocument = {
@@ -185,7 +189,7 @@ export class FileFlows {
     readonly api: FileApi,
     private readonly storage: Storage | null = browserStorage(),
   ) {
-    this.snap = { dialog: null, home: null, recent: readRecent(storage), cloud: null };
+    this.snap = { dialog: null, home: null, recent: readRecent(storage), cloud: null, server: null };
     this.lastRecovery = store.getSnapshot().pendingRecovery;
     this.lastPath = store.getSnapshot().path;
   }
@@ -242,20 +246,41 @@ export class FileFlows {
       },
       () => {},
     );
+    let retryTimer: number | undefined;
     const pollCloud = () => {
       if (!live || !this.api.cloud) return;
       void this.api.cloud.status().then(
         (cloud) => {
-          if (live) this.update({ cloud });
+          if (!live) return;
+          this.update({ cloud });
+          if (cloud.syncing && retryTimer === undefined) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = undefined;
+              pollCloud();
+            }, 800);
+          }
         },
         () => {},
       );
     };
     pollCloud();
+    const pollServer = () => {
+      if (!live || !this.api.serverInfo) return;
+      void this.api.serverInfo().then(
+        (server) => {
+          if (live) this.update({ server });
+        },
+        () => {},
+      );
+    };
+    pollServer();
+    const serverTimer = this.api.serverInfo ? window.setInterval(pollServer, 4_000) : undefined;
     const timer = this.api.cloud ? window.setInterval(pollCloud, 30_000) : undefined;
     return () => {
       live = false;
       if (typeof window !== "undefined") window.removeEventListener("hashchange", onHashChange);
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      if (serverTimer !== undefined) window.clearInterval(serverTimer);
       if (timer !== undefined) window.clearInterval(timer);
       off();
     };

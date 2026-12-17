@@ -1,9 +1,18 @@
 export const LAYOUT_KEY = "vector.layout.v2";
 
-/** Fixed panel widths so sidebar controls and buttons never crush or wrap awkwardly. */
+/** Default and min/max panel widths (px) so sidebar controls never crush or wrap awkwardly. */
 export const MAIN_PANEL_WIDTH = 320;
+export const MIN_MAIN_PANEL_WIDTH = 240;
+export const MAX_MAIN_PANEL_WIDTH = 560;
 export const SECONDARY_EXPANDED_WIDTH = 264;
+export const MIN_SECONDARY_PANEL_WIDTH = 220;
+export const MAX_SECONDARY_PANEL_WIDTH = 440;
 export const SECONDARY_COMPACT_WIDTH = 42;
+const MIN_WORKSPACE_RESERVE = 360;
+
+/** Vertical bounds (in px) when the user resizes a section inside a dock column. */
+export const MIN_SECTION_HEIGHT = 110;
+export const MAX_SECTION_HEIGHT = 1200;
 
 /** The sections of the side dock, in their default order (Capas on top, Propiedades below). */
 export const SECTION_IDS = ["capas", "propiedades", "alinear", "variables"] as const;
@@ -23,21 +32,51 @@ export type LayoutData = {
   main: readonly SectionId[];
   /** Sections in the secondary Illustrator-style column, top to bottom (hidden ones keep their place). */
   secondary: readonly SectionId[];
+  /** User-chosen width (px) of the main right column. */
+  mainWidth: number;
+  /** User-chosen width (px) of the secondary column when expanded. */
+  secondaryWidth: number;
   /** Whether the secondary column is expanded to full panels or compacted into an icon strip. */
   secondaryExpanded: boolean;
   /** Sections the Ventana menu has turned off. */
   hidden: readonly SectionId[];
   /** Sections folded to their header. */
   collapsed: readonly SectionId[];
+  /** Optional user-resized vertical heights (px, including header) for non-last open sections. */
+  sectionHeights: Readonly<Partial<Record<SectionId, number>>>;
 };
 
 const DEFAULTS: LayoutData = {
   main: ["capas", "propiedades"],
   secondary: ["alinear", "variables"],
+  mainWidth: MAIN_PANEL_WIDTH,
+  secondaryWidth: SECONDARY_EXPANDED_WIDTH,
   secondaryExpanded: false,
   hidden: [],
   collapsed: [],
+  sectionHeights: {},
 };
+
+/**
+ * Clamps a dock column width to its safe min/max bounds while keeping workspace room for the canvas
+ * and any sibling column when `windowWidth` is finite.
+ */
+export function clampColumnWidth(
+  column: PanelColumn,
+  px: number,
+  windowWidth = Infinity,
+  otherColumnWidth = 0,
+): number {
+  const min = column === "main" ? MIN_MAIN_PANEL_WIDTH : MIN_SECONDARY_PANEL_WIDTH;
+  const maxCap = column === "main" ? MAX_MAIN_PANEL_WIDTH : MAX_SECONDARY_PANEL_WIDTH;
+  const fallback = column === "main" ? MAIN_PANEL_WIDTH : SECONDARY_EXPANDED_WIDTH;
+  if (!Number.isFinite(px)) return fallback;
+  const budget = Number.isFinite(windowWidth)
+    ? Math.min(Math.floor(windowWidth - otherColumnWidth - MIN_WORKSPACE_RESERVE), Math.floor(windowWidth * 0.55))
+    : maxCap;
+  const max = Math.max(min, Math.min(maxCap, budget));
+  return Math.round(Math.min(max, Math.max(min, px)));
+}
 
 const isSection = (v: unknown): v is SectionId => (SECTION_IDS as readonly unknown[]).includes(v);
 
@@ -45,6 +84,29 @@ const isSection = (v: unknown): v is SectionId => (SECTION_IDS as readonly unkno
 function sections(raw: unknown, fallback: readonly SectionId[]): SectionId[] {
   if (!Array.isArray(raw)) return [...fallback];
   return [...new Set(raw.filter(isSection))];
+}
+
+const clampHeight = (n: number): number => Math.min(MAX_SECTION_HEIGHT, Math.max(MIN_SECTION_HEIGHT, Math.round(n)));
+
+function sanitizeHeights(raw: unknown): Partial<Record<SectionId, number>> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  const out: Partial<Record<SectionId, number>> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (isSection(k) && typeof v === "number" && Number.isFinite(v) && v > 0) {
+      out[k] = clampHeight(v);
+    }
+  }
+  return out;
+}
+
+function sameHeights(
+  a: Readonly<Partial<Record<SectionId, number>>>,
+  b: Readonly<Partial<Record<SectionId, number>>>,
+): boolean {
+  for (const id of SECTION_IDS) {
+    if (a[id] !== b[id]) return false;
+  }
+  return true;
 }
 
 function sanitize(raw: Record<string, unknown>): LayoutData {
@@ -71,9 +133,13 @@ function sanitize(raw: Record<string, unknown>): LayoutData {
   return {
     main,
     secondary,
+    mainWidth: typeof raw.mainWidth === "number" ? clampColumnWidth("main", raw.mainWidth) : DEFAULTS.mainWidth,
+    secondaryWidth:
+      typeof raw.secondaryWidth === "number" ? clampColumnWidth("secondary", raw.secondaryWidth) : DEFAULTS.secondaryWidth,
     secondaryExpanded: typeof raw.secondaryExpanded === "boolean" ? raw.secondaryExpanded : DEFAULTS.secondaryExpanded,
     hidden: sections(raw.hidden, DEFAULTS.hidden),
     collapsed: sections(raw.collapsed, DEFAULTS.collapsed),
+    sectionHeights: sanitizeHeights(raw.sectionHeights),
   };
 }
 
@@ -149,6 +215,19 @@ export class LayoutState {
     this.update({ secondaryExpanded: expanded });
   }
 
+  /** Resizes a dock column within its safe bounds and window budget. */
+  setColumnWidth(column: PanelColumn, px: number, windowWidth = Infinity, otherColumnWidth = 0): void {
+    const next = clampColumnWidth(column, px, windowWidth, otherColumnWidth);
+    if (column === "main") this.update({ mainWidth: next });
+    else this.update({ secondaryWidth: next });
+  }
+
+  /** Restores a dock column to its default width. */
+  resetColumnWidth(column: PanelColumn): void {
+    if (column === "main") this.update({ mainWidth: DEFAULTS.mainWidth });
+    else this.update({ secondaryWidth: DEFAULTS.secondaryWidth });
+  }
+
   /**
    * Moves `id` to `column` at `index` (clamped; other sections keep their relative order).
    * Supports both reordering within a column and docking into the other column.
@@ -170,14 +249,34 @@ export class LayoutState {
     this.moveSection(id, nextCol, list.length);
   }
 
+  /** Sets (or clears with `null`) the user-chosen vertical height of `id` in pixels. */
+  setSectionHeight(id: SectionId, height: number | null): void {
+    this.setSectionHeights({ [id]: height });
+  }
+
+  /** Batch-updates vertical heights for one or more sections (`null` clears back to auto sizing). */
+  setSectionHeights(patch: Partial<Record<SectionId, number | null>>): void {
+    const next: Partial<Record<SectionId, number>> = { ...this.snap.sectionHeights };
+    for (const [k, v] of Object.entries(patch) as [SectionId, number | null | undefined][]) {
+      if (v === undefined) continue;
+      if (v === null) delete next[k];
+      else if (Number.isFinite(v)) next[k] = clampHeight(v);
+    }
+    if (sameHeights(next, this.snap.sectionHeights)) return;
+    this.update({ sectionHeights: next });
+  }
+
   /** Restores the default two-column Illustrator layout (Capas + Propiedades in main, Alinear + Variables in compact secondary). */
   resetSections(): void {
     this.update({
       main: DEFAULTS.main,
       secondary: DEFAULTS.secondary,
+      mainWidth: DEFAULTS.mainWidth,
+      secondaryWidth: DEFAULTS.secondaryWidth,
       secondaryExpanded: DEFAULTS.secondaryExpanded,
       hidden: DEFAULTS.hidden,
       collapsed: DEFAULTS.collapsed,
+      sectionHeights: DEFAULTS.sectionHeights,
     });
   }
 
@@ -186,9 +285,12 @@ export class LayoutState {
     const same =
       sameList(next.main, this.snap.main) &&
       sameList(next.secondary, this.snap.secondary) &&
+      next.mainWidth === this.snap.mainWidth &&
+      next.secondaryWidth === this.snap.secondaryWidth &&
       next.secondaryExpanded === this.snap.secondaryExpanded &&
       sameList(next.hidden, this.snap.hidden) &&
-      sameList(next.collapsed, this.snap.collapsed);
+      sameList(next.collapsed, this.snap.collapsed) &&
+      sameHeights(next.sectionHeights, this.snap.sectionHeights);
     if (same) return;
     this.snap = next;
     try {

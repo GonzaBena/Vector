@@ -178,8 +178,12 @@ export function FolderBrowser({ folder, selected, onSelect, onActivate, label = 
             <span className="file-name">
               <span>{e.name}</span>
               {e.kind === "vctt" && <span className="badge">plantilla</span>}
-              {e.openedBy === "mcp" && <span className="badge claude">abierto por Claude</span>}
-              {e.openedBy === "editor" && <span className="badge">abierto</span>}
+              {(e.mcpActive || e.openedBy === "mcp") && (
+                <span className="badge claude">
+                  {e.mcpClient ? `en uso por ${e.mcpClient} (MCP)` : "en uso por IA (MCP)"}
+                </span>
+              )}
+              {!e.mcpActive && e.openedBy === "editor" && <span className="badge">abierto</span>}
             </span>
             <span className="file-meta">{e.kind === "dir" ? "carpeta" : formatWhen(e.mtimeMs)}</span>
             <span className="file-meta">{e.kind === "dir" ? "" : formatBytes(e.size)}</span>

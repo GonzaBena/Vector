@@ -54,7 +54,7 @@ const WITH_DETAIL = new Set(["FILE_NOT_FOUND", "FILE_EXISTS", "FILE_CHANGED", "F
 function text(n: Notice): string {
   switch (n.kind) {
     case "ai-edit":
-      return `Claude editó «${n.label}»`;
+      return `${n.clientName ?? "IA (MCP)"} editó «${n.label}»`;
     case "saved":
       return `Guardado · ${baseName(n.path)} · ${formatBytes(n.bytes)}`;
     case "exported":
@@ -80,18 +80,22 @@ const TONE: Record<Notice["kind"], string> = {
   closed: "info",
 };
 
-/** The label of the last AI edit, for the top bar's pill (null until there is one). */
-export function useLastAiEdit(): string | null {
+export type LastAiEdit = { label: string; clientName?: string };
+
+/** The label (and optional client name) of the last AI edit, for the top bar's pill. */
+export function useLastAiEdit(): LastAiEdit | null {
   const store = useDocStore();
-  const [label, setLabel] = useState<string | null>(null);
+  const [edit, setEdit] = useState<LastAiEdit | null>(null);
   useEffect(
     () =>
       store.onNotice((n) => {
-        if (n.kind === "ai-edit") setLabel(n.label);
+        if (n.kind === "ai-edit") {
+          setEdit({ label: n.label, ...(n.clientName !== undefined ? { clientName: n.clientName } : {}) });
+        }
       }),
     [store],
   );
-  return label;
+  return edit;
 }
 
 type Toast = { id: number; notice: Notice };

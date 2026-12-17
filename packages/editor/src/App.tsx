@@ -74,7 +74,7 @@ type LayoutProps = { registry: ActionRegistry | undefined; store: DocStore; view
 function Layout({ registry, store, view, flows }: LayoutProps) {
   const [clipboard] = useState(() => new Clipboard());
   const actions = useMemo(() => registry ?? defaultRegistry(flows, clipboard), [registry, flows, clipboard]);
-  const { home, cloud } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  const { home, cloud, server } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const [selection] = useState(() => new Selection());
   // The canvas publishes its text measurer here (it has the fonts); the context bar reads it.
   const [measure] = useState<{ current: MeasureText }>(() => ({ current: measureFrame }));
@@ -140,6 +140,10 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   }, [doc.path, store]);
 
   const hasDoc = doc.document !== null;
+  const mcpDocs = useMemo(
+    () => (server?.openDocuments ?? []).filter((d) => d.mcpActive === true || d.openedBy === "mcp"),
+    [server],
+  );
 
   return (
     <div className={hasDoc ? "app" : "app is-empty"}>
@@ -155,6 +159,9 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           if (firstConflict !== undefined) flows.show({ kind: "cloudConflict", item: firstConflict });
           else flows.show({ kind: "cloud" });
         }}
+        mcpDocs={mcpDocs}
+        onOpenMcpDoc={(path) => void flows.openPath(path)}
+        onMcpClick={() => flows.show({ kind: "claude" })}
       />
       {hasDoc && <ContextBar selection={selection} measure={measure} flows={flows} />}
       <div className="app-body">

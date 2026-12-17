@@ -21,6 +21,7 @@ import {
   newId,
   resizePageAnchorCommands,
   resolveDocument,
+  resolveTraceOptions,
   summarizeDocument,
   type Asset,
   type Command,
@@ -36,6 +37,7 @@ import { planPaste } from "./paste";
 import { imageSize, sniffImage } from "./render/images";
 import { renderPng } from "./render/png";
 import { pdfInfo } from "./pdf/pdf";
+import { traceImageBytes } from "./trace/vtracer";
 import {
   toVectorError,
   VectorError,
@@ -43,6 +45,7 @@ import {
   type GetNodeResult,
   type ResultOf,
   type SessionOperation,
+  type TraceImageResult,
 } from "./protocol";
 
 export type SessionDeps = {
@@ -73,6 +76,7 @@ const SESSION_OPS = new Set<string>([
   "redo",
   "importImage",
   "importPdf",
+  "traceImage",
   "pasteNodes",
   "renderPreview",
   "export",
@@ -221,6 +225,8 @@ export class DocumentSession {
         return this.importImage(op);
       case "importPdf":
         return this.importPdf(op);
+      case "traceImage":
+        return this.traceImage(op);
       case "pasteNodes":
         return this.pasteNodes(op);
       case "renderPreview":
@@ -633,5 +639,34 @@ export class DocumentSession {
       }
     }
     return { out };
+  }
+
+  private async traceImage(op: Of<"traceImage">): Promise<TraceImageResult> {
+    const found = findNode(this.doc, op.nodeId);
+    if (!found) throw new VectorError("NODE_NOT_FOUND", op.nodeId);
+    if (found.node.type !== "image") {
+      throw new VectorError("INVALID_OPERATION", `el nodo "${op.nodeId}" no es una imagen (es ${found.node.type})`);
+    }
+    const image = found.node;
+    const bytes = this.bytes.get(image.asset);
+    if (!bytes) throw new VectorError("INVALID_IMAGE", `faltan los bytes del asset "${image.asset}"`);
+
+    const assetName = this.doc.assets[image.asset]?.name;
+    const resolved = resolveTraceOptions(op.options);
+    const built = await traceImageBytes(bytes, image, this.doc.colorMode, op.options, {
+      ...(image.name ?? assetName ? { baseName: image.name ?? assetName } : {}),
+    });
+
+    const cmds: Command[] = [
+      { type: "createNode", parentId: found.parent.id, index: found.index + 1, node: built.group },
+    ];
+    if (resolved.sourceAction === "hide") {
+      cmds.push({ type: "updateNode", id: image.id, patch: { visible: false } });
+    } else if (resolved.sourceAction === "delete") {
+      cmds.push({ type: "deleteNode", id: image.id });
+    }
+
+    const res = await this.edit(op.label ?? "Calco de imagen", cmds, { ids: [built.group.id] });
+    return { ...res, groupId: built.group.id, stats: built.stats };
   }
 }

@@ -31,8 +31,17 @@ export type RenderPngOptions = {
 };
 
 const MM_PER_INCH = 25.4;
+const PREVIEW_MAX_PX = 256;
 const NODE_MARGIN_MM = 2;
 const WHITE: Color = { space: "rgb", r: 255, g: 255, b: 255, a: 1 };
+
+/** Renders the standard 256 px white-background thumbnail PNG used in `.vct` previews and galleries. */
+export async function renderPreviewPng(file: VctFile): Promise<Uint8Array> {
+  const { width, height } = file.document.page;
+  const dpi = (PREVIEW_MAX_PX * MM_PER_INCH) / Math.max(width, height, 1);
+  const { png } = await renderPng(file, { dpi, maxPx: PREVIEW_MAX_PX, includeReferences: false });
+  return png;
+}
 
 function findSummary(nodes: SummaryNode[], id: string): SummaryNode | undefined {
   for (const n of nodes) {

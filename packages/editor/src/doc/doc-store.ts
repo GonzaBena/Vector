@@ -28,7 +28,7 @@ export type DocSnapshot = {
 };
 
 export type Notice =
-  | { kind: "ai-edit"; label: string; op: string }
+  | { kind: "ai-edit"; label: string; op: string; clientName?: string }
   | { kind: "saved"; path: string; bytes: number }
   | { kind: "exported"; path: string; bytes: number }
   /** `message`: the editor's own wording (shown instead of the code). */
@@ -317,7 +317,14 @@ export class DocStore {
         // Every change reaches the hub after its autosave was written (or failed: then the
         // editor's own edit carries a warning; an MCP one cannot be told apart here).
         this.update({ dirty: e.dirty, ...(e.dirty && e.version > this.known ? { autosavedAt: Date.now() } : {}) });
-        if (e.source === "mcp") this.notify({ kind: "ai-edit", label: e.label ?? e.op, op: e.op });
+        if (e.source === "mcp") {
+          this.notify({
+            kind: "ai-edit",
+            label: e.label ?? e.op,
+            op: e.op,
+            ...(e.clientName !== undefined ? { clientName: e.clientName } : {}),
+          });
+        }
         if (e.version > this.known) void this.refreshQuietly();
         return;
       case "moved":

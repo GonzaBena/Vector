@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, realpath, rename, rmdir, stat, unlink } from 
 import { basename, dirname, extname, join, posix, resolve, sep } from "node:path";
 import { FontLibrary, readVct, VctError, type ColorMode } from "@vector/core";
 import { isEnoent, nodeFsFacade, uniqueTmp, writeAtomic } from "../fs";
+import { renderPreviewPng } from "../render/png";
 
 export type CloudItemKind = "project" | "template";
 
@@ -114,6 +115,8 @@ export function validateCloudFontName(rawName: string): string {
   return name;
 }
 
+const MAX_RENDERED_PREVIEWS = 64;
+
 /**
  * Sandboxed file storage for Vector Cloud (`projects/`, `templates/`, `fonts/`).
  * Uses atomic writes, strict path containment, SHA-256 optimistic concurrency, and an in-memory
@@ -123,6 +126,7 @@ export class CloudStorage {
   readonly rootDir: string;
   private readonly itemCache = new Map<string, CachedItem>();
   private readonly fontCache = new Map<string, CachedFont>();
+  private readonly renderedPreviews = new Map<string, Uint8Array>();
   private resolvedRoot: string | undefined;
 
   constructor(rootDir: string) {
@@ -231,7 +235,7 @@ export class CloudStorage {
       widthMm: parsed.document.page.width,
       heightMm: parsed.document.page.height,
       colorMode: parsed.document.colorMode,
-      hasPreview: parsed.preview !== undefined && parsed.preview.byteLength > 0,
+      hasPreview: true,
     };
     this.itemCache.set(absPath, entry);
     const { name, folder } = validateCloudItemId(kind, id);
@@ -311,7 +315,10 @@ export class CloudStorage {
     return { bytes, hash: sha256(bytes), mtimeMs: st.mtimeMs };
   }
 
-  /** Extracts the embedded `preview.png` from a cloud item, along with the file's SHA-256 hash. */
+  /**
+   * Returns the embedded `preview.png` of a cloud item (or renders a 256 px preview on demand
+   * if the `.vct`/`.vctt` did not embed one), along with the file's SHA-256 hash.
+   */
   async getItemPreview(kind: CloudItemKind, rawId: string): Promise<{ png: Uint8Array; hash: string }> {
     const { bytes, hash } = await this.getItem(kind, rawId);
     let parsed;
@@ -320,10 +327,18 @@ export class CloudStorage {
     } catch (e) {
       throw new CloudError(400, "INVALID_VCT", e instanceof Error ? e.message : String(e));
     }
-    if (!parsed.preview || parsed.preview.byteLength === 0) {
-      throw new CloudError(404, "PREVIEW_NOT_FOUND", rawId);
+    if (parsed.preview && parsed.preview.byteLength > 0) {
+      return { png: parsed.preview, hash };
     }
-    return { png: parsed.preview, hash };
+    const cached = this.renderedPreviews.get(hash);
+    if (cached !== undefined) return { png: cached, hash };
+    const png = await renderPreviewPng(parsed);
+    if (this.renderedPreviews.size >= MAX_RENDERED_PREVIEWS) {
+      const oldest = this.renderedPreviews.keys().next().value;
+      if (oldest !== undefined) this.renderedPreviews.delete(oldest);
+    }
+    this.renderedPreviews.set(hash, png);
+    return { png, hash };
   }
 
   /**
@@ -392,7 +407,7 @@ export class CloudStorage {
       widthMm: parsed.document.page.width,
       heightMm: parsed.document.page.height,
       colorMode: parsed.document.colorMode,
-      hasPreview: parsed.preview !== undefined && parsed.preview.byteLength > 0,
+      hasPreview: true,
     };
     this.itemCache.set(absPath, cached);
     return {

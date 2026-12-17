@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createDocument, writeVct } from "@vector/core";
 import { PDFDocument, rgb } from "pdf-lib";
 import { canonicalPath } from "../src/paths";
 import { SystemFonts } from "../src/fonts/system";
@@ -332,5 +333,100 @@ describe("fonts, listings and pdf info", () => {
 
     const onlyTpl = (await get(server.port, `/api/fs/list?${q({ dir, kinds: "vctt" })}`)).json();
     expect(onlyTpl.entries.map((e: { name: string }) => e.name)).toEqual(["base.vctt"]);
+  });
+
+  it("/api/fs/preview and /api/fs/meta serve embedded or rendered PNG thumbnails and document metadata", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+
+    // 1. Document saved by Workspace (has embedded preview.png)
+    const withPrev = join(dir, "con-preview.vct");
+    await workspace.handle(createOp(withPrev), { source: "editor" });
+
+    // 2. Document written without embedded preview.png -> server renders on demand
+    const noPrev = join(dir, "sin-preview.vct");
+    const doc = createDocument({ name: "Sin Preview", width: 100, height: 50, colorMode: "rgb" });
+    await writeFile(noPrev, writeVct({ document: doc, assets: new Map() }));
+
+    const missing = join(dir, "no-existe.vct");
+
+    // Batch metadata
+    const metaRes = await fetch(`${server.url}/api/fs/meta`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ paths: [withPrev, noPrev, missing] }),
+    });
+    expect(metaRes.status).toBe(200);
+    const metaBody = (await metaRes.json()) as {
+      items: Record<string, { exists: boolean; widthMm?: number; heightMm?: number; colorMode?: string; hasPreview?: boolean; mtimeMs?: number }>;
+    };
+    expect(metaBody.items[withPrev]).toMatchObject({
+      exists: true,
+      widthMm: 300,
+      heightMm: 200,
+      colorMode: "cmyk",
+      hasPreview: true,
+    });
+    expect(metaBody.items[noPrev]).toMatchObject({
+      exists: true,
+      widthMm: 100,
+      heightMm: 50,
+      colorMode: "rgb",
+      hasPreview: true,
+    });
+    expect(metaBody.items[missing]).toEqual({ path: missing, exists: false });
+
+    // Embedded preview + ETag/304
+    const p1 = await fetch(`${server.url}/api/fs/preview?${q({ path: withPrev })}`);
+    expect(p1.status).toBe(200);
+    expect(p1.headers.get("content-type")).toBe("image/png");
+    const b1 = Buffer.from(await p1.arrayBuffer());
+    expect(b1.subarray(1, 4).toString()).toBe("PNG");
+    const etag = p1.headers.get("etag")!;
+    expect(etag).toBeTruthy();
+    const p1NotMod = await fetch(`${server.url}/api/fs/preview?${q({ path: withPrev })}`, {
+      headers: { "If-None-Match": etag },
+    });
+    expect(p1NotMod.status).toBe(304);
+
+    // On-demand rendered preview for a .vct without embedded preview.png
+    const p2 = await fetch(`${server.url}/api/fs/preview?${q({ path: noPrev })}`);
+    expect(p2.status).toBe(200);
+    expect(p2.headers.get("content-type")).toBe("image/png");
+    const b2 = Buffer.from(await p2.arrayBuffer());
+    expect(b2.subarray(1, 4).toString()).toBe("PNG");
+    expect(b2.readUInt32BE(16)).toBe(256); // 100x50 -> 256x128
+    expect(b2.readUInt32BE(20)).toBe(128);
+
+    // Missing file -> 404; invalid extension -> 400
+    expect((await get(server.port, `/api/fs/preview?${q({ path: missing })}`)).status).toBe(404);
+    expect((await get(server.port, `/api/fs/preview?${q({ path: join(dir, "notas.txt") })}`)).status).toBe(400);
+  });
+
+  it("reports mcpActive and mcpClient in /api/server/info and /api/fs/list when an AI uses MCP", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    const docPath = join(dir, "ai-doc.vct");
+    await workspace.handle(createOp(docPath), { source: "mcp", clientName: "Antigravity" });
+
+    const info = (await get(server.port, "/api/server/info")).json();
+    expect(info.openDocuments).toEqual([
+      expect.objectContaining({
+        path: docPath,
+        openedBy: "mcp",
+        mcpActive: true,
+        mcpClient: "Antigravity",
+      }),
+    ]);
+
+    const listing = (await get(server.port, `/api/fs/list?${q({ dir })}`)).json();
+    expect(listing.entries).toEqual([
+      expect.objectContaining({
+        name: "ai-doc.vct",
+        openedBy: "mcp",
+        mcpActive: true,
+        mcpClient: "Antigravity",
+      }),
+    ]);
   });
 });

@@ -257,10 +257,12 @@ export function objectContextItems(
 ): ContextMenuEntry[] {
   const pick = (ids: string[]) =>
     ids.map((id) => actionEntry(registry, id, state, ctx)).filter((x): x is ContextMenuItem => x !== null);
+  const traceItem = actionEntry(registry, "image.trace", state, ctx);
   return [
     ...pick(["edit.cut", "edit.copy", "edit.paste", "edit.pasteInPlace", "edit.duplicate", "edit.delete"]),
     { kind: "separator" },
     ...pick(["object.group", "object.ungroup", "object.clip", "object.releaseClip", "object.toPath"]),
+    ...(traceItem && !traceItem.disabled ? [traceItem] : []),
     orderSubmenu(registry, state, ctx),
     { kind: "separator" },
     ...pick(["object.lock", "object.hide"]),

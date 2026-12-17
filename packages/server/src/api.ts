@@ -2,13 +2,16 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { readVct, TraceOptionsSchema, type ColorMode } from "@vector/core";
 import { canonicalPath } from "./paths";
 import { discoverCloudServers, type CloudPairingManager } from "./cloud/pairing";
-import { CloudError, type CloudItemKind } from "./cloud/storage";
+import { CloudError, normalizeEtag, type CloudItemKind } from "./cloud/storage";
 import type { CloudSyncManager, ConflictStrategy } from "./cloud/sync";
 import type { SystemFonts } from "./fonts/system";
+import { isEnoent } from "./fs";
 import { pdfInfo, rasterizePdfPage } from "./pdf/pdf";
 import { toVectorError } from "./protocol";
+import { renderPreviewPng } from "./render/png";
 import type { OperationSource, Workspace } from "./workspace";
 
 export type ServerInfo = {
@@ -19,8 +22,9 @@ export type ServerInfo = {
   cloudEnabled?: boolean;
   cloudMcpEnabled?: boolean;
   projectDir?: string;
-  openDocuments: { path: string; dirty: boolean; openedBy?: OperationSource }[];
+  openDocuments: { path: string; dirty: boolean; openedBy?: OperationSource; mcpActive?: boolean; mcpClient?: string }[];
   mcpClients: number;
+  mcpClientNames?: string[];
   editorClients: number;
 };
 
@@ -44,8 +48,142 @@ export type ServerInfo = {
  */
 
 export type FileKind = "vct" | "vctt" | "image" | "pdf" | "svg";
-export type DirEntry = { name: string; kind: "dir" | FileKind; mtimeMs: number; size: number; openedBy?: OperationSource };
+export type DirEntry = {
+  name: string;
+  kind: "dir" | FileKind;
+  mtimeMs: number;
+  size: number;
+  openedBy?: OperationSource;
+  mcpActive?: boolean;
+  mcpClient?: string;
+};
 export type DirListing = { dir: string; parent: string | null; entries: DirEntry[] };
+
+export type FileMeta = {
+  path: string;
+  exists: boolean;
+  widthMm?: number;
+  heightMm?: number;
+  colorMode?: ColorMode;
+  hasPreview?: boolean;
+  mtimeMs?: number;
+  size?: number;
+};
+
+type CachedFileMeta = {
+  mtimeMs: number;
+  size: number;
+  widthMm: number;
+  heightMm: number;
+  colorMode: ColorMode;
+  hasPreview: boolean;
+};
+
+type CachedFilePreview = {
+  mtimeMs: number;
+  size: number;
+  png: Uint8Array;
+};
+
+const MAX_META_CACHE = 128;
+const MAX_PREVIEW_CACHE = 64;
+const MAX_META_PATHS = 50;
+const fileMetaCache = new Map<string, CachedFileMeta>();
+const filePreviewCache = new Map<string, CachedFilePreview>();
+
+function cacheSet<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+async function inspectLocalVct(rawPath: string): Promise<FileMeta> {
+  if (!isAbsolute(rawPath) || !/\.vctt?$/i.test(rawPath)) {
+    return { path: rawPath, exists: false };
+  }
+  let canon: string;
+  let st;
+  try {
+    canon = await canonicalPath(resolve(rawPath));
+    st = await stat(canon);
+    if (!st.isFile()) return { path: rawPath, exists: false };
+  } catch {
+    return { path: rawPath, exists: false };
+  }
+  const hit = fileMetaCache.get(canon);
+  if (hit !== undefined && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+    return {
+      path: rawPath,
+      exists: true,
+      widthMm: hit.widthMm,
+      heightMm: hit.heightMm,
+      colorMode: hit.colorMode,
+      hasPreview: hit.hasPreview,
+      mtimeMs: hit.mtimeMs,
+      size: hit.size,
+    };
+  }
+  try {
+    const bytes = new Uint8Array(await readFile(canon));
+    const parsed = readVct(bytes);
+    const entry: CachedFileMeta = {
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      widthMm: parsed.document.page.width,
+      heightMm: parsed.document.page.height,
+      colorMode: parsed.document.colorMode,
+      hasPreview: true,
+    };
+    cacheSet(fileMetaCache, canon, entry, MAX_META_CACHE);
+    return { path: rawPath, exists: true, ...entry };
+  } catch {
+    return { path: rawPath, exists: true, hasPreview: false, mtimeMs: st.mtimeMs, size: st.size };
+  }
+}
+
+async function readLocalVctPreview(path: string): Promise<{ png: Uint8Array; etag: string }> {
+  let st;
+  try {
+    st = await stat(path);
+    if (!st.isFile()) throw new ApiError(404, "FILE_NOT_FOUND", path);
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    if (isEnoent(e)) throw new ApiError(404, "FILE_NOT_FOUND", path);
+    throw new ApiError(400, "FILE_NOT_FOUND", `${path}: ${message(e)}`);
+  }
+  const etag = `${Math.trunc(st.mtimeMs)}-${st.size}`;
+  const hit = filePreviewCache.get(path);
+  if (hit !== undefined && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+    return { png: hit.png, etag };
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(await readFile(path));
+  } catch (e) {
+    if (isEnoent(e)) throw new ApiError(404, "FILE_NOT_FOUND", path);
+    throw new ApiError(400, "FILE_NOT_FOUND", `${path}: ${message(e)}`);
+  }
+  const parsed = readVct(bytes);
+  const png = parsed.preview && parsed.preview.byteLength > 0 ? parsed.preview : await renderPreviewPng(parsed);
+  cacheSet(filePreviewCache, path, { mtimeMs: st.mtimeMs, size: st.size, png }, MAX_PREVIEW_CACHE);
+  cacheSet(
+    fileMetaCache,
+    path,
+    {
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      widthMm: parsed.document.page.width,
+      heightMm: parsed.document.page.height,
+      colorMode: parsed.document.colorMode,
+      hasPreview: true,
+    },
+    MAX_META_CACHE,
+  );
+  return { png, etag };
+}
 
 const DEFAULT_DPI = 150;
 const MIN_DPI = 36;
@@ -108,8 +246,13 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(data);
 }
 
-function sendBytes(res: ServerResponse, type: string, bytes: Uint8Array): void {
-  res.writeHead(200, { "content-type": type, "content-length": bytes.byteLength, "cache-control": "no-store" });
+function sendBytes(res: ServerResponse, type: string, bytes: Uint8Array, extraHeaders: Record<string, string> = {}): void {
+  res.writeHead(200, {
+    "content-type": type,
+    "content-length": bytes.byteLength,
+    "cache-control": "no-store",
+    ...extraHeaders,
+  });
   res.end(bytes);
 }
 
@@ -186,8 +329,13 @@ export async function listDir(
         const entry: DirEntry = { name, kind, mtimeMs: st.mtimeMs, size: st.size };
         if (kind === "vct" || kind === "vctt") {
           const key = await canonicalPath(full);
-          const by = workspace.isOpen(key) ? workspace.openedBy(key) : undefined;
-          if (by !== undefined) entry.openedBy = by;
+          if (workspace.isOpen(key)) {
+            const by = workspace.openedBy(key);
+            if (by !== undefined) entry.openedBy = by;
+            if (workspace.isMcpActive(key)) entry.mcpActive = true;
+            const mcpClient = workspace.mcpClient(key);
+            if (mcpClient !== undefined) entry.mcpClient = mcpClient;
+          }
         }
         entries.push(entry);
       }),
@@ -261,6 +409,24 @@ export async function handleApi(
   try {
     if (method === "POST") {
       switch (url.pathname) {
+        case "/api/doc/trace-preview": {
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          const rawPath = body["path"];
+          const nodeId = body["nodeId"];
+          if (typeof rawPath !== "string" || !isAbsolute(rawPath) || !/\.vctt?$/i.test(rawPath)) {
+            throw new ApiError(400, "INVALID_PATH", "path debe ser un archivo .vct/.vctt absoluto");
+          }
+          if (typeof nodeId !== "string" || nodeId.trim() === "") {
+            throw new ApiError(400, "INVALID_OPERATION", "falta nodeId");
+          }
+          const parsedOpts = body["options"] === undefined ? undefined : TraceOptionsSchema.safeParse(body["options"]);
+          if (parsedOpts !== undefined && !parsedOpts.success) {
+            throw new ApiError(400, "INVALID_OPERATION", parsedOpts.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+          }
+          const canon = await canonicalPath(resolve(rawPath));
+          const preview = await workspace.tracePreview(canon, nodeId, parsedOpts?.data);
+          return sendJson(res, 200, preview);
+        }
         case "/api/fonts/upload": {
           const body = await readJsonBody(opts.req!, MAX_FONT_BYTES);
           const name = body["name"];
@@ -272,6 +438,16 @@ export async function handleApi(
           const body = await readJsonBody(opts.req!, MAX_PDF_BYTES);
           const bytes = decodeBase64Field(body, "data", MAX_PDF_BYTES);
           return sendJson(res, 200, await pdfInfo(bytes));
+        }
+        case "/api/fs/meta": {
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          const rawPaths = body["paths"];
+          if (!Array.isArray(rawPaths)) throw new ApiError(400, "INVALID_OPERATION", "falta paths");
+          const unique = [...new Set(rawPaths.filter((p): p is string => typeof p === "string"))].slice(0, MAX_META_PATHS);
+          const entries = await Promise.all(unique.map((p) => inspectLocalVct(p)));
+          const items: Record<string, FileMeta> = {};
+          for (const e of entries) items[e.path] = e;
+          return sendJson(res, 200, { items });
         }
         case "/api/cloud-sync/config": {
           const cs = requireCloudSync();
@@ -378,6 +554,17 @@ export async function handleApi(
       case "/api/fs/list": {
         const dir = params.has("dir") ? absoluteParam(params, "dir") : homedir();
         return sendJson(res, 200, await listDir(workspace, dir, kindsParam(params)));
+      }
+      case "/api/fs/preview": {
+        const path = await vctParam(params);
+        const { png, etag } = await readLocalVctPreview(path);
+        const inm = typeof opts.req?.headers["if-none-match"] === "string" ? opts.req.headers["if-none-match"] : undefined;
+        if (normalizeEtag(inm) === etag) {
+          res.writeHead(304, { etag: `"${etag}"`, "cache-control": "no-store" });
+          res.end();
+          return;
+        }
+        return sendBytes(res, "image/png", png, { etag: `"${etag}"` });
       }
       case "/api/doc/asset": {
         const path = await vctParam(params);

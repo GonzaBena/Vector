@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { SECTION_LABELS, type LayoutState, type PanelColumn, type SectionId } from "../view/layout-state";
 
 /** Crisp 14×14 studio icon for each sidebar panel section. */
@@ -52,6 +52,9 @@ export function PanelSection({
   bounded = false,
   dragging = false,
   dropEdge = null,
+  isLastOpen = false,
+  hasCustomHeight = false,
+  style,
   children,
 }: {
   id: SectionId;
@@ -62,6 +65,11 @@ export function PanelSection({
   bounded?: boolean;
   dragging?: boolean;
   dropEdge?: "before" | "after" | null;
+  /** True when this is the last open section in its column (absorbs remaining vertical space). */
+  isLastOpen?: boolean;
+  /** True when the user dragged a custom vertical height for this section. */
+  hasCustomHeight?: boolean;
+  style?: CSSProperties;
   children: ReactNode;
 }) {
   const label = SECTION_LABELS[id];
@@ -70,6 +78,8 @@ export function PanelSection({
   const cls = [
     "panel-section",
     bounded && "is-bounded",
+    isLastOpen && "is-last-open",
+    hasCustomHeight && "has-custom-height",
     dragging && "is-dragging",
     dropEdge !== null && `drop-${dropEdge}`,
   ]
@@ -83,6 +93,7 @@ export function PanelSection({
       data-section={id}
       data-column={column}
       data-collapsed={collapsed ? "true" : "false"}
+      style={style}
     >
       <div className="section-head-row">
         <button

@@ -28,4 +28,12 @@ export function registerImageActions(r: ActionRegistry, flows: FileFlows): void 
     title: (s) => (selectedImageId(s) === null ? "Seleccioná una imagen" : undefined),
     run: () => flows.show({ kind: "imageSize" }),
   });
+  r.register({
+    id: "image.trace",
+    label: "Calco de imagen…",
+    menu: "imagen",
+    enabled: (s) => selectedImageId(s) !== null,
+    title: (s) => (selectedImageId(s) === null ? "Seleccioná una imagen para vectorizar" : undefined),
+    run: () => flows.show({ kind: "imageTrace" }),
+  });
 }
