@@ -219,7 +219,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
               if (id === "capas") return <LayersPanel selection={selection} registry={actions} />;
               if (id === "propiedades") return <PropertiesPanel selection={selection} measure={measure} fonts={fonts} flows={flows} />;
               if (id === "alinear") return <AlignSection selection={selection} measure={measure} />;
-              return <VariablesPanel flows={flows} selection={selection} />;
+              return <VariablesPanel flows={flows} selection={selection} fonts={fonts} />;
             }}
           />
         )}

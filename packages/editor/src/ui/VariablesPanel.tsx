@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import {
   cmyk,
   isEditable,
@@ -14,17 +14,21 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import type { FileFlows } from "../actions/file";
+import { viewCenter } from "../actions/import-export";
 import { pendingGuards } from "../actions/registry";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import { isPlaceableVariable, placeVariable, VARIABLE_DRAG_MIME } from "../edit/place-variable";
 import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import { fetchAsset } from "../net/api";
+import type { FontSupport } from "../tools/types";
+import { ViewContext } from "../view/view-state";
 import { ColorField } from "./ColorField";
 import { Dialog } from "./dialogs/Dialog";
 import { Field } from "./Field";
 import { variableNumber } from "./fields";
 
-type Props = { flows: FileFlows; selection: Selection };
+type Props = { flows: FileFlows; selection: Selection; fonts?: { current: FontSupport | undefined } };
 type Type = Variable["type"];
 
 const TYPES: [Type, string][] = [["text", "Texto"], ["number", "Número"], ["color", "Color"], ["image", "Imagen"]];
@@ -42,6 +46,24 @@ const PEN_ICON = (
 const CLOSE_ICON = (
   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
     <path d="M4 4l8 8M12 4l-8 8" />
+  </svg>
+);
+
+const GRIP_ICON = (
+  <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor" aria-hidden="true">
+    <circle cx="2" cy="2" r="1.1" />
+    <circle cx="6" cy="2" r="1.1" />
+    <circle cx="2" cy="6" r="1.1" />
+    <circle cx="6" cy="6" r="1.1" />
+    <circle cx="2" cy="10" r="1.1" />
+    <circle cx="6" cy="10" r="1.1" />
+  </svg>
+);
+
+const PLACE_ICON = (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2" />
+    <path d="M8 5.2v5.6M5.2 8h5.6" />
   </svg>
 );
 
@@ -103,9 +125,10 @@ function ImageValue({ doc, path, value, label, onPick, flows }: {
   );
 }
 
-/** Variables: compact single-row list (`nombre`, `tipo`, editar, eliminar) + modals to add and edit. */
-export function VariablesPanel({ flows, selection }: Props) {
+/** Variables: compact single-row list (`nombre`, `tipo`, insertar, editar, eliminar) + modals to add and edit. */
+export function VariablesPanel({ flows, selection, fonts }: Props) {
   const store = useDocStore();
+  const view = useContext(ViewContext);
   const { document: doc, path } = useDocSnapshot();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -116,6 +139,11 @@ export function VariablesPanel({ flows, selection }: Props) {
   const run = async (build: (d: VectorDocument) => Command[], label: string) => {
     await pendingGuards();
     await execEdit(store, build, label);
+  };
+
+  const placeOnCanvas = (name: string) => {
+    const at = view ? viewCenter(view.viewport) : { x: doc.page.width / 2, y: doc.page.height / 2 };
+    void placeVariable(store, selection, name, at, fonts?.current ? { fonts: fonts.current } : undefined);
   };
 
   const doRemove = (name: string) => {
@@ -176,6 +204,7 @@ export function VariablesPanel({ flows, selection }: Props) {
               key={v.name}
               variable={v}
               used={variableUsage(doc, v.name).length}
+              onPlace={() => placeOnCanvas(v.name)}
               onEdit={() => setEditing(v.name)}
               onRemove={() => askRemove(v.name)}
             />
@@ -223,22 +252,61 @@ export function VariablesPanel({ flows, selection }: Props) {
 type RowProps = {
   variable: Variable;
   used: number;
+  onPlace(): void;
   onEdit(): void;
   onRemove(): void;
 };
 
-function VariableRow({ variable: v, used, onEdit, onRemove }: RowProps) {
+function VariableRow({ variable: v, used, onPlace, onEdit, onRemove }: RowProps) {
+  const [dragging, setDragging] = useState(false);
+  const placeable = isPlaceableVariable(v);
+  const rowTitle = placeable
+    ? `${v.name} · ${typeLabel(v.type)} · usada en ${objects(used)} (arrastrá a la hoja para insertar · doble clic para editar)`
+    : `${v.name} · ${typeLabel(v.type)} · usada en ${objects(used)} (doble clic para editar)`;
+
   return (
-    <li className="var-row">
+    <li
+      className={`var-row${placeable ? " is-draggable" : ""}${dragging ? " is-dragging" : ""}`}
+      draggable={placeable}
+      onDragStart={
+        placeable
+          ? (e) => {
+              if ((e.target as HTMLElement | null)?.closest("button")) {
+                e.preventDefault();
+                return;
+              }
+              e.dataTransfer.setData(VARIABLE_DRAG_MIME, v.name);
+              if (v.type === "text" || v.type === "number") {
+                e.dataTransfer.setData("text/plain", `{{${v.name}}}`);
+              }
+              e.dataTransfer.effectAllowed = "copy";
+              setDragging(true);
+            }
+          : undefined
+      }
+      onDragEnd={placeable ? () => setDragging(false) : undefined}
+    >
       <div className="var-head">
-        <span
-          className="var-name"
-          title={`${v.name} · ${typeLabel(v.type)} · usada en ${objects(used)} (doble clic para editar)`}
-          onDoubleClick={onEdit}
-        >
+        {placeable && (
+          <span className="var-grip" aria-hidden="true" title="Arrastrá a la hoja para insertar">
+            {GRIP_ICON}
+          </span>
+        )}
+        <span className="var-name" title={rowTitle} onDoubleClick={onEdit}>
           {v.name}
         </span>
         <span className="var-type">{typeLabel(v.type)}</span>
+        {placeable && (
+          <button
+            type="button"
+            className="var-icon-btn"
+            aria-label={`Insertar ${v.name} en la hoja`}
+            title="Insertar en la hoja (o arrastrá al lienzo)"
+            onClick={onPlace}
+          >
+            {PLACE_ICON}
+          </button>
+        )}
         <button
           type="button"
           className="var-icon-btn"
@@ -484,7 +552,12 @@ function AddForm({ doc, path, flows, onAdd, onCancel }: {
           />
         </label>
         <div id="var-problem" className={name === "" ? "hint" : "field-error"}>
-          {problem ?? `Se inserta en textos como {{${name}}} o se vincula a propiedades.`}
+          {problem ??
+            (init.type === "image"
+              ? "Arrastrala a la hoja para crear la imagen o vinculala a una existente."
+              : init.type === "color"
+                ? "Se vincula al relleno o trazo de cualquier objeto."
+                : `Se inserta como {{${name}}} o arrastrándola a la hoja.`)}
         </div>
 
         <div className="lbl">

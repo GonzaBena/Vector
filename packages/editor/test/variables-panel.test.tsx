@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { createDocument, createGroup, createRect, createText, rgb, type SceneNode, type Variable, type VectorDocument } from "@vector/core";
+import { createDocument, createGroup, createRect, createText, rgb, type ImageNode, type SceneNode, type TextNode, type Variable, type VectorDocument } from "@vector/core";
 import type { FileFlows } from "../src/actions/file";
 import { actionGuards } from "../src/actions/registry";
 import type { DocStore } from "../src/doc/doc-store";
 import { DocStoreContext } from "../src/doc/store-context";
+import { buildPlaceVariableCommands, VARIABLE_DRAG_MIME } from "../src/edit/place-variable";
 import { Selection } from "../src/edit/selection";
 import { measureFrame } from "../src/tools/types";
 import { PropertiesPanel } from "../src/ui/PropertiesPanel";
@@ -327,5 +328,88 @@ describe("insert variable in a text", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Insertar variable" }), { target: { value: "numero" } });
     await settle();
     expect((store.execs[0]!.commands[0] as unknown as { patch: { content: string } }).patch.content).toBe("Chau{{numero}}");
+  });
+});
+
+describe("variables panel: drag & place on canvas", () => {
+  it("marks image, text and number rows draggable with the variable MIME payload, and leaves color non-draggable", () => {
+    setup([]);
+    const rowOf = (name: string) => screen.getByText(name, { selector: ".var-name" }).closest("li")!;
+    expect(rowOf("foto").draggable).toBe(true);
+    expect(rowOf("numero").draggable).toBe(true);
+    expect(rowOf("ancho").draggable).toBe(true);
+    expect(rowOf("fondo").draggable).toBe(false);
+
+    const imgData = new Map<string, string>();
+    fireEvent.dragStart(rowOf("foto"), {
+      dataTransfer: { setData: (k: string, v: string) => imgData.set(k, v), effectAllowed: "" },
+    });
+    expect(imgData.get(VARIABLE_DRAG_MIME)).toBe("foto");
+    expect(imgData.has("text/plain")).toBe(false);
+
+    const txtData = new Map<string, string>();
+    fireEvent.dragStart(rowOf("numero"), {
+      dataTransfer: { setData: (k: string, v: string) => txtData.set(k, v), effectAllowed: "" },
+    });
+    expect(txtData.get(VARIABLE_DRAG_MIME)).toBe("numero");
+    expect(txtData.get("text/plain")).toBe("{{numero}}");
+  });
+
+  it("clicking Insertar en la hoja creates a bound image node and selects it", async () => {
+    const { store, selection } = setup([]);
+    fireEvent.click(screen.getByRole("button", { name: "Insertar foto en la hoja" }));
+    await settle();
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.label).toBe("Insertar variable");
+    const created = store.doc.layers[0]!.children[0] as ImageNode;
+    expect(created.type).toBe("image");
+    expect(created.asset).toBe("img1");
+    expect(created.name).toBe("foto");
+    expect(created.bindings).toEqual([{ property: "asset", variable: "foto" }]);
+    expect(selection.ids).toEqual([created.id]);
+    // Centered on the default A4 page (210 × 297 mm) when no viewport is provided.
+    expect(created.transform.x + created.width / 2).toBeCloseTo(105, 5);
+    expect(created.transform.y + created.height / 2).toBeCloseTo(148.5, 5);
+  });
+
+  it("clicking Insertar en la hoja for a text variable creates a point text with {{name}}", async () => {
+    const { store, selection } = setup([]);
+    fireEvent.click(screen.getByRole("button", { name: "Insertar numero en la hoja" }));
+    await settle();
+    const created = store.doc.layers[0]!.children[0] as TextNode;
+    expect(created.type).toBe("text");
+    expect(created.content).toBe("{{numero}}");
+    expect(created.name).toBe("numero");
+    expect(selection.ids).toEqual([created.id]);
+  });
+
+  it("clamps oversized image variables proportionally to the page and creates a new layer if all layers are locked", () => {
+    const doc = createDocument();
+    doc.layers[0]!.locked = true;
+    doc.assets = {
+      big: { id: "big", kind: "image", mime: "image/png", path: "big.png", name: "big.png", width: 6000, height: 9000 },
+    };
+    const v: Variable = { name: "poster", type: "image", value: "big" };
+    doc.variables = [v];
+    const built = buildPlaceVariableCommands(doc, new Selection(), v, { x: 100, y: 120 });
+    expect(built.kind).toBe("ok");
+    if (built.kind !== "ok") return;
+    expect(built.commands[0]!.type).toBe("createLayer");
+    const createNode = built.commands[1];
+    expect(createNode?.type).toBe("createNode");
+    if (createNode?.type !== "createNode") return;
+    const created = createNode.node as ImageNode;
+    expect(created.height).toBeCloseTo(doc.page.height, 5);
+    expect(created.width).toBeCloseTo((doc.page.height * 6000) / 9000, 5);
+    expect(created.transform.x + created.width / 2).toBeCloseTo(100, 5);
+    expect(created.transform.y + created.height / 2).toBeCloseTo(120, 5);
+  });
+
+  it("returns an error when the image variable references a missing asset", () => {
+    const doc = createDocument();
+    const v: Variable = { name: "rota", type: "image", value: "missing" };
+    doc.variables = [v];
+    const built = buildPlaceVariableCommands(doc, new Selection(), v, { x: 10, y: 10 });
+    expect(built.kind).toBe("error");
   });
 });

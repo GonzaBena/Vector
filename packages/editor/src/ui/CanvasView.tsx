@@ -27,6 +27,7 @@ import type { FileFlows } from "../actions/file";
 import { dropPdfFile } from "../actions/import-export";
 import { actionGuards, inTextField, pendingGuards, type ActionRegistry } from "../actions/registry";
 import { imageMime } from "../edit/clipboard";
+import { hasVariableDrag, placeVariable, VARIABLE_DRAG_MIME } from "../edit/place-variable";
 import { execGuardedEdit } from "../edit/run-edit";
 import { AssetCache } from "../doc/assets";
 import type { DocStore } from "../doc/doc-store";
@@ -800,12 +801,42 @@ function mountSurface(m: Mount): () => void {
   host.addEventListener("wheel", onWheel, { passive: false });
   offs.push(() => host.removeEventListener("wheel", onWheel));
 
-  // Dropping PNG/JPG files adds an image each, centered where they were dropped (one `Importar`);
+  // Dropping a variable from VariablesPanel creates a linked node right where it landed;
+  // dropping PNG/JPG files adds an image each, centered where they were dropped (one `Importar`);
   // dropping a PDF imports directly if single-page or opens DropPdfDialog to pick a page.
+  const clearVarDrop = () => {
+    host.classList.remove("is-var-drop");
+  };
   const onDragOver = (e: DragEvent) => {
+    if (hasVariableDrag(e.dataTransfer)) {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      host.classList.add("is-var-drop");
+      const r = scene.getBoundingClientRect();
+      view.cursor.set(vp.toPage({ x: e.clientX - r.left, y: e.clientY - r.top }));
+      invalidate(false);
+      return;
+    }
     if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
   };
+  const onDragLeave = (e: DragEvent) => {
+    if (host.contains(e.relatedTarget as Node | null)) return;
+    if (host.classList.contains("is-var-drop")) {
+      clearVarDrop();
+      view.cursor.set(null);
+      invalidate(false);
+    }
+  };
   const onDrop = (e: DragEvent) => {
+    clearVarDrop();
+    const varName = typeof e.dataTransfer?.getData === "function" ? e.dataTransfer.getData(VARIABLE_DRAG_MIME) : "";
+    if (varName) {
+      e.preventDefault();
+      const r = scene.getBoundingClientRect();
+      const at = vp.toPage({ x: e.clientX - r.left, y: e.clientY - r.top });
+      void placeVariable(store, m.selection, varName, at, { fonts: fontSupport });
+      return;
+    }
     const files = Array.from(e.dataTransfer?.files ?? []);
     if (files.length === 0) return;
     e.preventDefault();
@@ -823,10 +854,15 @@ function mountSurface(m: Mount): () => void {
     void (pending === null ? run() : pending.then(run));
   };
   host.addEventListener("dragover", onDragOver);
+  host.addEventListener("dragleave", onDragLeave);
   host.addEventListener("drop", onDrop);
+  window.addEventListener("dragend", clearVarDrop);
   offs.push(() => {
+    clearVarDrop();
     host.removeEventListener("dragover", onDragOver);
+    host.removeEventListener("dragleave", onDragLeave);
     host.removeEventListener("drop", onDrop);
+    window.removeEventListener("dragend", clearVarDrop);
   });
 
   // Keys go to the tool before the shortcuts (capture phase): a tool that uses one prevents its

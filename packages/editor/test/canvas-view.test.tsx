@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createRect, createText } from "@vector/core";
+import { createRect, createText, type ImageNode } from "@vector/core";
 import { App } from "../src/App";
+import { VARIABLE_DRAG_MIME } from "../src/edit/place-variable";
 import type { FileApi } from "../src/net/api";
 import { ROTATE_CURSOR } from "../src/view/cursors";
 import { OVERFLOW_COLOR } from "../src/view/draw";
@@ -632,5 +633,66 @@ describe("zoom mode toggle and selective overflow overlay", () => {
     } finally {
       fetchMock.mockRestore();
     }
+  });
+
+  it("dropping an image variable onto the canvas highlights the host and creates a bound ImageNode where dropped", async () => {
+    const { store, hub } = fakeStore();
+    hub.document.assets = {
+      logo1: { id: "logo1", kind: "image", mime: "image/png", path: "assets/logo1.png", name: "logo.png", width: 600, height: 300 },
+    };
+    hub.document.variables = [{ name: "logo", type: "image", value: "logo1" }];
+    render(<App store={store} api={idleApi} />);
+    await act(async () => {
+      await store.open(hub.path);
+    });
+
+    const host = document.querySelector(".canvas-host") as HTMLDivElement;
+    expect(host).toBeTruthy();
+
+    const dt = {
+      types: [VARIABLE_DRAG_MIME],
+      dropEffect: "none",
+      files: [],
+      getData: (type: string) => (type === VARIABLE_DRAG_MIME ? "logo" : ""),
+    };
+
+    const over = new Event("dragover", { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(over, "dataTransfer", { value: dt });
+    Object.defineProperty(over, "clientX", { value: 500 });
+    Object.defineProperty(over, "clientY", { value: 400 });
+    act(() => void host.dispatchEvent(over));
+    expect(over.defaultPrevented).toBe(true);
+    expect(host.classList.contains("is-var-drop")).toBe(true);
+
+    const drop = new Event("drop", { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(drop, "dataTransfer", { value: dt });
+    Object.defineProperty(drop, "clientX", { value: 500 });
+    Object.defineProperty(drop, "clientY", { value: 400 });
+    act(() => void host.dispatchEvent(drop));
+    expect(drop.defaultPrevented).toBe(true);
+    expect(host.classList.contains("is-var-drop")).toBe(false);
+
+    await waitFor(() => {
+      expect(hub.requests.some((r) => r.op === "commands")).toBe(true);
+    });
+    const execReq = hub.requests.find((r) => r.op === "commands") as {
+      op: "commands";
+      label: string;
+      commands: Array<{ type: string; parentId: string; node: ImageNode }>;
+    };
+    expect(execReq.label).toBe("Insertar variable");
+    expect(execReq.commands).toHaveLength(1);
+    expect(execReq.commands[0]!.type).toBe("createNode");
+    const node = execReq.commands[0]!.node;
+    expect(node.type).toBe("image");
+    expect(node.name).toBe("logo");
+    expect(node.asset).toBe("logo1");
+    expect(node.bindings).toEqual([{ property: "asset", variable: "logo" }]);
+    // 600×300 px at 300 dpi = 50.8 × 25.4 mm
+    expect(node.width).toBeCloseTo(50.8, 3);
+    expect(node.height).toBeCloseTo(25.4, 3);
+    // Dropped at canvas center (500, 400) which matches page center (105, 148.5 mm)
+    expect(node.transform.x + node.width / 2).toBeCloseTo(105, 1);
+    expect(node.transform.y + node.height / 2).toBeCloseTo(148.5, 1);
   });
 });
