@@ -87,6 +87,8 @@ type RowData = {
   depth: number;
   /** Hidden itself or inside something hidden. */
   dim: boolean;
+  /** True when this row is the clipping mask (`children[0]` of a `clip: true` group). */
+  isClipMask?: boolean;
   /** Color of the owning layer (so children show a subtle Illustrator-style color rail). */
   layerColor: string | undefined;
 };
@@ -98,6 +100,90 @@ type DropTarget =
   | { kind: "nodes"; rowId: string; zone: DropZone; parentId: string; index: number; expandId?: string };
 
 const DRAG_THRESHOLD_PX = 4;
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+const noopSubscribe = () => () => {};
+
+/**
+ * Computes the next `flipped` set with all ancestor layers and groups of `targetIds` (plus
+ * `scope` itself and its ancestors) unfolded. Returns `current` unchanged when already open.
+ */
+function unfoldForSelection(
+  doc: VectorDocument,
+  current: ReadonlySet<string>,
+  targetIds: readonly string[],
+  scope: string | null,
+): ReadonlySet<string> {
+  if (targetIds.length === 0 && scope === null) return current;
+  const want = new Set(targetIds);
+  if (scope !== null) want.add(scope);
+
+  let next: Set<string> | null = null;
+  const openLayer = (id: string) => {
+    const set = next ?? current;
+    if (!set.has(id)) return;
+    if (next === null) next = new Set(current);
+    next.delete(id);
+  };
+  const openGroup = (id: string) => {
+    const set = next ?? current;
+    if (set.has(id)) return;
+    if (next === null) next = new Set(current);
+    next.add(id);
+  };
+
+  const walk = (nodes: readonly SceneNode[]): boolean => {
+    let found = false;
+    for (const node of nodes) {
+      let matched = want.has(node.id);
+      if (node.type === "group") {
+        if (node.id === scope) openGroup(node.id);
+        if (walk(node.children)) {
+          openGroup(node.id);
+          matched = true;
+        }
+      }
+      if (matched) found = true;
+    }
+    return found;
+  };
+
+  for (const layer of doc.layers) {
+    if (walk(layer.children)) openLayer(layer.id);
+  }
+
+  return next ?? current;
+}
+
+function findRowElement(list: HTMLUListElement, id: string): HTMLLIElement | null {
+  for (const el of list.children) {
+    if (el instanceof HTMLLIElement && el.dataset.rowId === id) return el;
+  }
+  return null;
+}
+
+/**
+ * Scrolls `row` into view inside `list` without scrolling outer ancestors.
+ * Does nothing when `row` is already completely visible inside `list`; otherwise centers it
+ * vertically in `list` (falling back to `scrollIntoView` when layout metrics are unavailable).
+ */
+function revealRow(list: HTMLUListElement, row: HTMLLIElement): void {
+  const listRect = list.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  if (listRect.height > 0 && rowRect.height > 0) {
+    if (rowRect.top >= listRect.top && rowRect.bottom <= listRect.bottom) return;
+    const viewportH = list.clientHeight > 0 ? list.clientHeight : listRect.height;
+    const offset = rowRect.top - listRect.top + list.scrollTop;
+    list.scrollTop = Math.max(0, offset - (viewportH - rowRect.height) / 2);
+    return;
+  }
+  if (typeof row.scrollIntoView === "function") {
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+  }
+}
 
 function containsId(node: SceneNode, id: string): boolean {
   if (node.id === id) return true;
@@ -159,6 +245,24 @@ function computeDrop(
   let index: number;
   let expandId: string | undefined;
 
+  const dropIndexFor = (found: { parent: Layer | GroupNode; index: number }, z: "before" | "after"): number => {
+    const inClip = "clip" in found.parent && found.parent.clip;
+    if (!inClip) return z === "before" ? found.index + 1 : found.index;
+    // In a clip group, index 0 (the mask) is displayed on top, followed by children[n-1..1].
+    const maskId = found.parent.children[0]?.id;
+    const draggingMask = maskId !== undefined && drag.ids.includes(maskId);
+    if (found.index === 0) {
+      if (z === "before") return 0;
+      return draggingMask ? 0 : found.parent.children.length;
+    }
+    if (z === "before") {
+      if (draggingMask && found.index === found.parent.children.length - 1) return 0;
+      return found.index + 1;
+    }
+    if (draggingMask && found.index === 1) return 2;
+    return found.index;
+  };
+
   if (targetRow.layer !== null) {
     zone = "into";
     parentId = targetRow.layer.id;
@@ -170,13 +274,13 @@ function computeDrop(
       if (!found) return null;
       zone = "before";
       parentId = found.parent.id;
-      index = found.index + 1;
+      index = dropIndexFor(found, "before");
     } else if (frac > 2 / 3) {
       const found = findNode(doc, targetRow.id);
       if (!found) return null;
       zone = "after";
       parentId = found.parent.id;
-      index = found.index;
+      index = dropIndexFor(found, "after");
     } else {
       zone = "into";
       parentId = targetRow.node.id;
@@ -188,7 +292,7 @@ function computeDrop(
     if (!found) return null;
     zone = frac < 0.5 ? "before" : "after";
     parentId = found.parent.id;
-    index = zone === "before" ? found.index + 1 : found.index;
+    index = dropIndexFor(found, zone);
   } else {
     return null;
   }
@@ -233,7 +337,12 @@ export function LayersPanel({ selection, registry }: Props) {
   const view = useContext(ViewContext);
   const doc = useDocSnapshot().document;
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
+  const scope = useSyncExternalStore(selection.onChange, () => selection.scope);
   const pickedLayers = useSyncExternalStore(selection.onChange, () => selection.pickedLayers);
+  const capasCollapsed = useSyncExternalStore(
+    view ? view.layout.subscribe : noopSubscribe,
+    () => view?.layout.getSnapshot().collapsed.includes("capas") ?? false,
+  );
   // Layers in this set are folded; groups in it are unfolded (groups start folded).
   const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -247,8 +356,51 @@ export function LayersPanel({ selection, registry }: Props) {
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const suppressClickRef = useRef(false);
   const latestRef = useRef<{ doc: VectorDocument | null; rows: RowData[] }>({ doc: null, rows: [] });
+  const prevSelRef = useRef<{ ids: readonly string[]; scope: string | null }>({ ids: [], scope: null });
+  const panelSelIdsRef = useRef<readonly string[] | null>(null);
+  const pendingScrollIdRef = useRef<string | null>(null);
 
   useEffect(() => () => cleanupDragRef.current?.(), []);
+
+  // When selection changes from outside the panel (canvas click, entering a group, Nodes tool,
+  // Variables panel, etc.), unfold ancestor layers/groups and queue scrolling the item into view.
+  useLayoutEffect(() => {
+    if (doc === null) return;
+    const prev = prevSelRef.current;
+    const selChanged = !sameIds(ids, prev.ids) || scope !== prev.scope;
+    if (!selChanged) return;
+    prevSelRef.current = { ids, scope };
+
+    if (panelSelIdsRef.current === ids) {
+      panelSelIdsRef.current = null;
+      return;
+    }
+    panelSelIdsRef.current = null;
+
+    const scopeEntered = scope !== null && scope !== prev.scope;
+    if (ids.length === 0 && !scopeEntered) {
+      pendingScrollIdRef.current = null;
+      return;
+    }
+
+    const prevSet = new Set(prev.ids);
+    const newlyAdded = ids.filter((id) => !prevSet.has(id));
+    pendingScrollIdRef.current = newlyAdded.at(-1) ?? ids.at(-1) ?? scope;
+
+    setFlipped((cur) => unfoldForSelection(doc, cur, ids, scope));
+  }, [doc, ids, scope]);
+
+  // Once the target row is in the DOM (after any unfolding) and Capas is open, scroll it into view.
+  useLayoutEffect(() => {
+    const targetId = pendingScrollIdRef.current;
+    if (targetId === null || capasCollapsed) return;
+    const list = listRef.current;
+    if (list === null) return;
+    const rowEl = findRowElement(list, targetId);
+    if (rowEl === null) return;
+    pendingScrollIdRef.current = null;
+    revealRow(list, rowEl);
+  }, [doc, flipped, ids, scope, capasCollapsed]);
 
   const flip = (id: string) =>
     setFlipped((s) => {
@@ -259,14 +411,29 @@ export function LayersPanel({ selection, registry }: Props) {
 
   const rows: RowData[] = [];
   if (doc !== null) {
-    const visit = (nodes: SceneNode[], depth: number, dim: boolean, layerColor: string | undefined) => {
-      for (let i = nodes.length - 1; i >= 0; i--) {
-        const node = nodes[i]!;
+    const visit = (nodes: SceneNode[], depth: number, dim: boolean, layerColor: string | undefined, inClip = false) => {
+      const pushNode = (node: SceneNode, isClipMask: boolean) => {
         const hidden = dim || !node.visible;
         const color = node.type === "group" && node.labelColor ? node.labelColor : layerColor;
-        rows.push({ id: node.id, layer: null, node, depth, dim: hidden, layerColor: color });
-        if (node.type === "group" && flipped.has(node.id)) visit(node.children, depth + 1, hidden, color);
+        rows.push({
+          id: node.id,
+          layer: null,
+          node,
+          depth,
+          dim: hidden,
+          ...(isClipMask ? { isClipMask: true } : {}),
+          layerColor: color,
+        });
+        if (node.type === "group" && flipped.has(node.id)) visit(node.children, depth + 1, hidden, color, node.clip);
+      };
+      if (inClip && nodes.length > 0) {
+        // Illustrator convention: inside a clipping group, the mask (children[0]) sits on top,
+        // and the clipped content sits below it front-to-back (children[n-1..1]).
+        pushNode(nodes[0]!, true);
+        for (let i = nodes.length - 1; i >= 1; i--) pushNode(nodes[i]!, false);
+        return;
       }
+      for (let i = nodes.length - 1; i >= 0; i--) pushNode(nodes[i]!, false);
     };
     for (let l = doc.layers.length - 1; l >= 0; l--) {
       const layer = doc.layers[l]!;
@@ -334,7 +501,20 @@ export function LayersPanel({ selection, registry }: Props) {
         const movedIds = payload.ids;
         void execGuardedEdit(
           store,
-          (d): Command[] => reparentCommands(d, movedIds, parentId, index),
+          (d): Command[] => {
+            const cmds = reparentCommands(d, movedIds, parentId, index);
+            const dest = findContainer(d, parentId);
+            // Moving a legacy fit:"fill" image into or within a clip group should keep its placed size.
+            if (dest && "clip" in dest && dest.clip) {
+              for (const id of movedIds) {
+                const n = findNode(d, id)?.node;
+                if (n?.type === "image" && n.fit !== "keep") {
+                  cmds.push({ type: "updateNode", id, patch: { fit: "keep" } });
+                }
+              }
+            }
+            return cmds;
+          },
           "Reordenar",
         ).then((done) => {
           if (!done || expandId === undefined) return;
@@ -471,6 +651,7 @@ export function LayersPanel({ selection, registry }: Props) {
     if (!isEditable(doc, row.id)) return;
     if (isMeta) {
       selection.toggle(row.id);
+      panelSelIdsRef.current = selection.ids;
       anchorRef.current = row.id;
       return;
     }
@@ -486,13 +667,16 @@ export function LayersPanel({ selection, registry }: Props) {
           .map((r) => r.id)
           .filter((id) => isEditable(doc, id));
         selection.set(range);
+        panelSelIdsRef.current = selection.ids;
         return;
       }
       selection.toggle(row.id);
+      panelSelIdsRef.current = selection.ids;
       anchorRef.current = row.id;
       return;
     }
     selection.set([row.id]);
+    panelSelIdsRef.current = selection.ids;
     anchorRef.current = row.id;
   };
 
@@ -791,7 +975,10 @@ export function LayersPanel({ selection, registry }: Props) {
     }
 
     const node = row.node!;
-    if (isEditable(doc, node.id) && !selection.ids.includes(node.id)) selection.set([node.id]);
+    if (isEditable(doc, node.id) && !selection.ids.includes(node.id)) {
+      selection.set([node.id]);
+      panelSelIdsRef.current = selection.ids;
+    }
     const actx = view !== null ? { store, view, selection } : null;
     const state = view !== null ? { doc: store.getSnapshot(), view: view.getSnapshot(), selection: selection.ids } : null;
     const pick = (actionIds: string[]) =>
@@ -930,6 +1117,7 @@ export function LayersPanel({ selection, registry }: Props) {
           const cls = [
             "layer-row",
             isLayer ? "layer" : "child",
+            row.isClipMask && "clip-mask",
             chosen && "selected",
             row.dim && "dim",
             isDragging && "dragging",
@@ -999,7 +1187,7 @@ export function LayersPanel({ selection, registry }: Props) {
                   onDone={() => setRenaming(null)}
                 />
               ) : (
-                <span className="name" title={name}>
+                <span className="name" title={row.isClipMask ? `${name} (máscara de recorte)` : name}>
                   {name}
                 </span>
               )}

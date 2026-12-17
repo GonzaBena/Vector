@@ -1,12 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import {
   createDocument,
   createEllipse,
   createGroup,
+  createImage,
   createLayer,
   createRect,
   createText,
+  findNode,
+  type GroupNode,
+  type ImageNode,
   type VectorDocument,
 } from "@vector/core";
 import type { DocStore } from "../src/doc/doc-store";
@@ -584,6 +588,188 @@ describe("layers panel", () => {
       await settle();
       expect(store.execs).toEqual([]);
       expect(store.notices.some((n) => n.kind === "error")).toBe(true);
+    });
+
+    it("displays a clipping group's mask on top (underlined) and lets dragging swap mask and content without fitting legacy images", async () => {
+      const doc = createDocument();
+      const layer = doc.layers[0]!;
+      layer.name = "Arte";
+      const mask = createRect({ name: "marco" });
+      const img = createImage("a1", { name: "perro", width: 20, height: 20, fit: "fill" });
+      const clip = createGroup([mask, img], { name: "recorte", clip: true });
+      layer.children = [clip];
+
+      const { store } = setup(doc);
+      fireEvent.click(within(row("recorte")).getByRole("button", { name: "Desplegar" }));
+
+      // Mask sits on TOP inside the clipping group, with clip-mask styling; image sits below it.
+      expect(rows()).toEqual(["Arte", "recorte · recorte", "marco · rect", "perro · imagen"]);
+      expect(row("marco").classList.contains("clip-mask")).toBe(true);
+      expect(row("perro").classList.contains("clip-mask")).toBe(false);
+
+      // Drag "perro" above "marco": perro becomes children[0] (mask) and switches to fit: "keep".
+      drag("perro", "marco", 0.2);
+      await settle();
+      expect(rows()).toEqual(["Arte", "recorte · recorte", "perro · imagen", "marco · rect"]);
+      expect(row("perro").classList.contains("clip-mask")).toBe(true);
+      expect((findNode(store.doc, clip.id)!.node as GroupNode).children.map((c) => c.id)).toEqual([img.id, mask.id]);
+      expect((findNode(store.doc, img.id)!.node as ImageNode).fit).toBe("keep");
+
+      // Drag "perro" back below "marco": marco becomes children[0] (mask) again.
+      drag("perro", "marco", 0.8);
+      await settle();
+      expect(rows()).toEqual(["Arte", "recorte · recorte", "marco · rect", "perro · imagen"]);
+      expect(row("marco").classList.contains("clip-mask")).toBe(true);
+      expect((findNode(store.doc, clip.id)!.node as GroupNode).children.map((c) => c.id)).toEqual([mask.id, img.id]);
+    });
+  });
+
+  describe("auto-reveal selected elements", () => {
+    it("unfolds nested groups and a folded parent layer when selecting a deep element, highlights it, and scrolls it into view", () => {
+      const doc = createDocument();
+      const layer = doc.layers[0]!;
+      layer.name = "Arte";
+      const leaf = createRect({ name: "estrella" });
+      const inner = createGroup([leaf], { name: "icono" });
+      const outer = createGroup([inner], { name: "logo" });
+      layer.children = [outer];
+
+      const { selection } = setup(doc);
+      // Fold the layer so even the outer group is hidden.
+      fireEvent.click(within(row("Arte")).getByRole("button", { name: "Plegar" }));
+      expect(rows()).toEqual(["Arte · 1"]);
+
+      const scrollSpy = vi.fn();
+      const origScroll = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scrollSpy;
+      try {
+        act(() => selection.set([leaf.id]));
+
+        expect(rows()).toEqual(["Arte", "logo · grupo", "icono · grupo", "estrella · rect"]);
+        expect(row("Arte").getAttribute("aria-expanded")).toBe("true");
+        expect(row("logo").getAttribute("aria-expanded")).toBe("true");
+        expect(row("icono").getAttribute("aria-expanded")).toBe("true");
+        expect(row("estrella").getAttribute("aria-selected")).toBe("true");
+        expect(row("estrella").classList.contains("selected")).toBe(true);
+        expect(scrollSpy).toHaveBeenCalledTimes(1);
+        expect(scrollSpy).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
+      } finally {
+        HTMLElement.prototype.scrollIntoView = origScroll;
+      }
+
+      // Manually folding an ancestor group afterwards stays folded while selection is unchanged.
+      fireEvent.click(within(row("icono")).getByRole("button", { name: "Plegar" }));
+      expect(rows()).toEqual(["Arte", "logo · grupo", "icono · grupo"]);
+    });
+
+    it("unfolds a group and its ancestors when entering it (selection.scope)", () => {
+      const doc = createDocument();
+      const layer = doc.layers[0]!;
+      layer.name = "Arte";
+      const leaf = createRect({ name: "fondo" });
+      const inner = createGroup([leaf], { name: "interior" });
+      const outer = createGroup([inner], { name: "exterior" });
+      layer.children = [outer];
+
+      const { selection } = setup(doc);
+      expect(rows()).toEqual(["Arte", "exterior · grupo"]);
+
+      act(() => selection.enter(inner.id));
+      expect(rows()).toEqual(["Arte", "exterior · grupo", "interior · grupo", "fondo · rect"]);
+      expect(row("exterior").getAttribute("aria-expanded")).toBe("true");
+      expect(row("interior").getAttribute("aria-expanded")).toBe("true");
+    });
+
+    it("selecting a nested group unfolds its ancestors without unfolding the group itself", () => {
+      const doc = createDocument();
+      const layer = doc.layers[0]!;
+      layer.name = "Arte";
+      const leaf = createRect({ name: "detalle" });
+      const inner = createGroup([leaf], { name: "interior" });
+      const outer = createGroup([inner], { name: "exterior" });
+      layer.children = [outer];
+
+      const { selection } = setup(doc);
+      act(() => selection.set([inner.id]));
+
+      expect(rows()).toEqual(["Arte", "exterior · grupo", "interior · grupo"]);
+      expect(row("exterior").getAttribute("aria-expanded")).toBe("true");
+      expect(row("interior").getAttribute("aria-expanded")).toBe("false");
+      expect(row("interior").classList.contains("selected")).toBe(true);
+    });
+
+    it("unfolds multiple folded groups for multi-selection and centers an off-screen row inside the list without jumping when already visible", () => {
+      const doc = createDocument();
+      const layer = doc.layers[0]!;
+      layer.name = "Arte";
+      const a = createRect({ name: "item-a" });
+      const gA = createGroup([a], { name: "grupo-a" });
+      const fillers = Array.from({ length: 12 }, (_, i) => createRect({ name: `relleno-${i}` }));
+      const b = createRect({ name: "item-b" });
+      const gB = createGroup([b], { name: "grupo-b" });
+      layer.children = [gB, ...fillers, gA];
+
+      const { selection } = setup(doc);
+      const list = screen.getByRole("tree", { name: "Capas" }) as HTMLUListElement;
+      const listRect = { top: 100, bottom: 220, height: 120, left: 0, right: 240, width: 240, x: 0, y: 100, toJSON: () => ({}) } as DOMRect;
+      list.getBoundingClientRect = () => listRect;
+      Object.defineProperty(list, "clientHeight", { value: 120, configurable: true });
+      list.scrollTop = 0;
+
+      // Stub row rects dynamically based on DOM index and list.scrollTop (30px per row).
+      const origRect = HTMLElement.prototype.getBoundingClientRect;
+      const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this === list) return listRect;
+        if (this.tagName === "LI" && this.parentElement === list) {
+          const idx = Array.prototype.indexOf.call(list.children, this);
+          const top = 100 + idx * 30 - list.scrollTop;
+          return { top, bottom: top + 30, height: 30, left: 0, right: 240, width: 240, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+        }
+        return origRect.call(this);
+      });
+
+      try {
+        act(() => selection.set([a.id, b.id]));
+        // Both groups unfolded and both items selected.
+        expect(row("item-a").classList.contains("selected")).toBe(true);
+        expect(row("item-b").classList.contains("selected")).toBe(true);
+        // item-b is near the bottom (off-screen from top=100..220), so list scrolled to center it.
+        const bIdx = Array.prototype.indexOf.call(list.children, row("item-b"));
+        expect(list.scrollTop).toBe(bIdx * 30 - (120 - 30) / 2);
+
+        // Selecting an item already completely inside the visible viewport (grupo-b, right above item-b) does not jump scrollTop.
+        const savedScroll = list.scrollTop;
+        act(() => selection.set([gB.id]));
+        expect(list.scrollTop).toBe(savedScroll);
+
+        // Clicking directly on a row in the Layers panel does not force-scroll either, even if partially clipped.
+        fireEvent.click(row("relleno-0"));
+        expect(list.scrollTop).toBe(savedScroll);
+      } finally {
+        rectSpy.mockRestore();
+      }
+    });
+
+    it("unfolds ancestors on initial mount when a nested element is already selected", () => {
+      const doc = createDocument();
+      const layer = doc.layers[0]!;
+      layer.name = "Arte";
+      const leaf = createRect({ name: "preseleccionado" });
+      const group = createGroup([leaf], { name: "contenedor" });
+      layer.children = [group];
+
+      const store = new FakeDocStore(doc);
+      const selection = new Selection();
+      selection.set([leaf.id]);
+
+      render(
+        <DocStoreContext.Provider value={store as unknown as DocStore}>
+          <LayersPanel selection={selection} />
+        </DocStoreContext.Provider>,
+      );
+
+      expect(rows()).toEqual(["Arte", "contenedor · grupo", "preseleccionado · rect"]);
+      expect(row("preseleccionado").classList.contains("selected")).toBe(true);
     });
   });
 });

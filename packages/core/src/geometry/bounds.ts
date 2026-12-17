@@ -1,9 +1,49 @@
-import { findNode } from "../model/tree";
-import type { SceneNode, TextNode, VectorDocument } from "../model/types";
+import { findNode, type Container } from "../model/tree";
+import type { ImageNode, SceneNode, TextNode, Transform, VectorDocument } from "../model/types";
 import { applyToPoint, fromTransform, IDENTITY, multiply, type Matrix } from "./matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "./shapes";
 
 export type Box = { x: number; y: number; width: number; height: number };
+export type ImageFrame = { width: number; height: number; transform: Transform };
+
+/**
+ * Effective local geometry of `img` when auto-fitted (`fit: "fill" | "fit"`) inside a clipping
+ * group (`parent.clip && parent.children[0] !== img`). Returns null when `img` keeps its own
+ * stored geometry (`fit: "keep"`, not clipped, mask is text/group, or asset lacks pixel size).
+ */
+export function fittedImageFrame(
+  assets: VectorDocument["assets"],
+  img: ImageNode,
+  parent: Container,
+): ImageFrame | null {
+  if (img.fit === "keep") return null;
+  if (!("clip" in parent) || !parent.clip) return null;
+  const mask = parent.children[0];
+  if (!mask || mask.id === img.id) return null;
+  if (mask.type === "text" || mask.type === "group") return null;
+  const asset = assets[img.asset];
+  const aw = asset?.width;
+  const ah = asset?.height;
+  if (!aw || !ah) return null;
+  const box = subpathsBounds(transformSubpaths(nodeToSubpaths(mask), fromTransform(mask.transform)));
+  if (!box) return null;
+  const sx = box.width / aw;
+  const sy = box.height / ah;
+  const s = img.fit === "fill" ? Math.max(sx, sy) : Math.min(sx, sy);
+  const w = aw * s;
+  const h = ah * s;
+  return {
+    width: w,
+    height: h,
+    transform: {
+      x: box.x + (box.width - w) / 2,
+      y: box.y + (box.height - h) / 2,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+    },
+  };
+}
 
 // Roots in (0,1) of the derivative of a 1D cubic bezier.
 function cubicExtrema(p0: number, p1: number, p2: number, p3: number): number[] {
@@ -58,7 +98,8 @@ function worldMatrixOf(doc: VectorDocument, id: string): Matrix {
   const found = findNode(doc, id);
   if (!found) throw new Error("NODE_NOT_FOUND");
   const parentM = found.parent.id && "transform" in found.parent ? worldMatrixOf(doc, found.parent.id) : IDENTITY;
-  return multiply(parentM, fromTransform(found.node.transform));
+  const fit = found.node.type === "image" ? fittedImageFrame(doc.assets, found.node, found.parent) : null;
+  return multiply(parentM, fromTransform(fit ? fit.transform : found.node.transform));
 }
 
 /** Product of the node's own and all ancestor group transforms (layers have none). */
@@ -99,6 +140,12 @@ function boundsOf(doc: VectorDocument, node: SceneNode, measureText?: (n: TextNo
     const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
     const x = Math.min(...xs), y = Math.min(...ys);
     return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+  }
+  if (node.type === "image") {
+    const found = findNode(doc, node.id);
+    const fit = found ? fittedImageFrame(doc.assets, node, found.parent) : null;
+    const effective = fit ? { ...node, width: fit.width, height: fit.height } : node;
+    return subpathsBounds(transformSubpaths(nodeToSubpaths(effective), world));
   }
   return subpathsBounds(transformSubpaths(nodeToSubpaths(node), world));
 }

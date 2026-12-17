@@ -359,6 +359,8 @@ export type OverlayScene = Overlay & {
   scope?: Frame;
   /** Accent color for the dashed scope frame (defaults to `ACCENT`). */
   scopeColor?: string;
+  /** Vector contour of the active clipping group's mask (drawn dashed when editing a clip group or its children). */
+  clipMask?: { subpaths: Subpath[]; color?: string };
 };
 
 /**
@@ -433,7 +435,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
     ctx.strokeRect(x, y, m.width * k, m.height * k);
     ctx.restore();
   }
-  if (overlay.scope) drawScope(ctx, frameGeometry(overlay.scope, viewport), overlay.scopeColor ?? ACCENT);
+  if (overlay.scope && !overlay.clipMask) drawScope(ctx, frameGeometry(overlay.scope, viewport), overlay.scopeColor ?? ACCENT);
+  if (overlay.clipMask) drawClipMask(ctx, overlay.clipMask, viewport);
   if (overlay.snapVisuals) {
     drawSnapLinesAndSpacings(ctx, overlay.snapVisuals, viewport);
   } else if (overlay.guides && overlay.guides.length > 0) {
@@ -527,6 +530,33 @@ function drawTextEditing(ctx: CanvasRenderingContext2D, t: NonNullable<Overlay["
 const NODE_PX = 6;
 const CORNER_PX = 7;
 const NODE_HANDLE_PX = 5;
+
+/** Dashed vector outline of an active clipping mask so its exact boundary stays visible while editing. */
+function drawClipMask(ctx: CanvasRenderingContext2D, mask: NonNullable<OverlayScene["clipMask"]>, viewport: Viewport): void {
+  ctx.save();
+  ctx.strokeStyle = mask.color ?? ACCENT;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 3]);
+  ctx.beginPath();
+  const at = (x: number, y: number) => viewport.toScreen({ x, y });
+  for (const sub of mask.subpaths) {
+    for (const s of sub) {
+      if (s.type === "Z") ctx.closePath();
+      else if (s.type === "C") {
+        const a = at(s.x1, s.y1);
+        const b = at(s.x2, s.y2);
+        const p = at(s.x, s.y);
+        ctx.bezierCurveTo(a.x, a.y, b.x, b.y, p.x, p.y);
+      } else {
+        const p = at(s.x, s.y);
+        if (s.type === "M") ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
 
 /** The outline of the objects being edited node by node: 1 px accent line. */
 function drawOutline(ctx: CanvasRenderingContext2D, outline: Subpath[], viewport: Viewport): void {

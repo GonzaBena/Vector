@@ -1,4 +1,4 @@
-import { nodeBounds, nodeWorldMatrix, type Box } from "../geometry/bounds";
+import { fittedImageFrame, nodeBounds, nodeWorldMatrix, type Box } from "../geometry/bounds";
 import { applyToPoint, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
 import type { GroupNode, Point, SceneNode, TextNode, VectorDocument } from "../model/types";
@@ -93,7 +93,13 @@ function textHit(doc: VectorDocument, node: TextNode, p: Point, measureText?: Me
 }
 
 function leafHit(doc: VectorDocument, node: Exclude<SceneNode, { type: "group" | "text" }>, p: Point, tol: number): boolean {
-  const world = flatten(transformSubpaths(nodeToSubpaths(node), nodeWorldMatrix(doc, node.id)));
+  let effective: Exclude<SceneNode, { type: "group" | "text" }> = node;
+  if (node.type === "image") {
+    const found = findNode(doc, node.id);
+    const fit = found ? fittedImageFrame(doc.assets, node, found.parent) : null;
+    if (fit) effective = { ...node, width: fit.width, height: fit.height };
+  }
+  const world = flatten(transformSubpaths(nodeToSubpaths(effective), nodeWorldMatrix(doc, node.id)));
   const { fill, stroke } = node.style;
   const solid = node.type === "image" || node.type === "reference";
   if ((fill || solid) && insideNonzero(world.map((l) => l.pts), p)) return true;
@@ -109,7 +115,9 @@ function nodeHit(doc: VectorDocument, node: SceneNode, p: Point, tol: number, me
     case "group": {
       const [first, ...rest] = node.children;
       if (node.clip) {
-        if (!first || !maskHit(doc, first, p, measureText)) return false;
+        if (!first) return false;
+        if (maskOutlineHit(doc, first, p, tol)) return true;
+        if (!maskHit(doc, first, p, measureText)) return false;
         return rest.some((c) => nodeHit(doc, c, p, tol, measureText));
       }
       return node.children.some((c) => nodeHit(doc, c, p, tol, measureText));

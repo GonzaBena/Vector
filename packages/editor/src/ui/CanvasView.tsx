@@ -8,13 +8,17 @@ import {
   isSelectable,
   layoutText,
   moveGuideCommand,
+  nodeToSubpaths,
   nodeWorldMatrix,
   resolveDocument,
   selectionBox,
+  transformSubpaths,
   type Box,
+  type GroupNode,
   type GuideLine,
   type Matrix,
   type Point,
+  type Subpath,
   type TextNode,
   type VectorDocument,
 } from "@vector/core";
@@ -329,6 +333,34 @@ function mountSurface(m: Mount): () => void {
         const scoped = m.selection.scope !== null ? selectionBox(doc, [m.selection.scope], measureText) : null;
         const selectionColor = selectionAccentColor(doc, ids);
         const scopeColor = m.selection.scope !== null ? selectionAccentColor(doc, [m.selection.scope]) : undefined;
+        let clipMask: { subpaths: Subpath[]; color?: string } | undefined;
+        const activeClipGroup = ((): GroupNode | null => {
+          if (m.selection.scope !== null) {
+            const sn = findNode(doc, m.selection.scope)?.node;
+            if (sn?.type === "group" && sn.clip) return sn;
+          }
+          if (ids.length > 0) {
+            const firstParent = findNode(doc, ids[0]!)?.parent;
+            if (
+              firstParent &&
+              "type" in firstParent &&
+              firstParent.type === "group" &&
+              firstParent.clip &&
+              ids.every((id) => findNode(doc, id)?.parent.id === firstParent.id)
+            ) {
+              return firstParent;
+            }
+          }
+          return null;
+        })();
+        if (activeClipGroup !== null) {
+          const maskNode = activeClipGroup.children[0];
+          if (maskNode && maskNode.type !== "text" && maskNode.type !== "group") {
+            const subpaths = transformSubpaths(nodeToSubpaths(maskNode), nodeWorldMatrix(doc, maskNode.id));
+            const maskColor = selectionAccentColor(doc, [activeClipGroup.id]);
+            clipMask = maskColor !== undefined ? { subpaths, color: maskColor } : { subpaths };
+          }
+        }
         const tool = activeTool();
         const shownFrame = frame && !tool?.frameless ? frame : null;
         const activeOverflowIds = new Set(ids);
@@ -344,6 +376,7 @@ function mountSurface(m: Mount): () => void {
             ...(selectionColor !== undefined ? { selectionColor } : {}),
             ...(scoped ? { scope: scoped } : {}),
             ...(scopeColor !== undefined ? { scopeColor } : {}),
+            ...(clipMask ? { clipMask } : {}),
           },
           vp,
           dpr,

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { createDocument, createGroup, createLine, createPath, createRect, createText } from "../src/model/factory";
-import type { LineNode, RectNode, SceneNode, TextNode, VectorDocument } from "../src/model/types";
+import { createDocument, createGroup, createImage, createLine, createPath, createRect, createText } from "../src/model/factory";
+import type { ImageNode, LineNode, RectNode, SceneNode, TextNode, VectorDocument } from "../src/model/types";
 import { applyCommand } from "../src/commands/apply";
 import type { Command } from "../src/commands/types";
 import { findNode } from "../src/model/tree";
@@ -313,5 +313,56 @@ describe("resizeToSizeCommands", () => {
     // Common box is (0, 0, 20, 20); center is (10, 10). Scaling width to 40 with keepRatio -> (-10, -10, 40, 40)
     const out = run(doc, resizeToSizeCommands(doc, [a.id, b.id], { width: 40 }, { anchor: "center", keepRatio: true }));
     expectBox(selectionBox(out, [a.id, b.id])!.box, -10, -10, 40, 40);
+  });
+});
+
+describe("clipped image fit synchronization", () => {
+  function fittedClipDoc(fit: ImageNode["fit"]) {
+    const mask = createRect({ width: 20, height: 10, transform: tr({ x: 50, y: 30 }) });
+    // Raw stored frame is deliberately distant/small; asset is 100x100 square.
+    const img = createImage("a1", { width: 5, height: 5, transform: tr({ x: 0, y: 0, rotation: 35 }), fit });
+    const g = createGroup([mask, img], { clip: true });
+    const doc = docWith(g);
+    doc.assets = { a1: { id: "a1", kind: "image", mime: "image/png", path: "a.png", name: "a.png", width: 100, height: 100 } };
+    return { doc, mask, img, g };
+  }
+
+  it("selectionBox and nodeBounds match the fitted visual frame for fill and fit modes", () => {
+    const { doc, img } = fittedClipDoc("fill");
+    // 100x100 covering 20x10 at (50, 30) => 20x20 centered at (60, 35) => (50, 25, 20, 20), rot 0.
+    expectBox(bounds(doc, img.id), 50, 25, 20, 20);
+    const sel = selectionBox(doc, [img.id])!;
+    expect(sel.rotation).toBeCloseTo(0, 9);
+    expectBox(sel.box, 0, 0, 20, 20);
+    expect(applyToPoint(sel.matrix, { x: 0, y: 0 })).toEqual({ x: 50, y: 25 });
+
+    const fitCase = fittedClipDoc("fit");
+    // 100x100 contained in 20x10 at (50, 30) => 10x10 centered => (55, 30, 10, 10).
+    expectBox(bounds(fitCase.doc, fitCase.img.id), 55, 30, 10, 10);
+  });
+
+  it("moving, resizing, and rotating a fitted clipped image bakes its visual geometry and switches to fit keep", () => {
+    const { doc, img } = fittedClipDoc("fill");
+
+    const moved = run(doc, moveCommands(doc, [img.id], 4, -2));
+    const movedImg = node<ImageNode>(moved, img.id);
+    expect(movedImg.fit).toBe("keep");
+    expectBox(bounds(moved, img.id), 54, 23, 20, 20);
+
+    const resized = run(doc, resizeCommands(doc, [img.id], "se", { x: 70, y: 45 }, { x: 80, y: 55 }));
+    const resizedImg = node<ImageNode>(resized, img.id);
+    expect(resizedImg.fit).toBe("keep");
+    expectBox(bounds(resized, img.id), 50, 25, 30, 30);
+
+    const sized = run(doc, resizeToSizeCommands(doc, [img.id], { width: 40 }, { anchor: "center", keepRatio: true }));
+    const sizedImg = node<ImageNode>(sized, img.id);
+    expect(sizedImg.fit).toBe("keep");
+    expectBox(bounds(sized, img.id), 40, 15, 40, 40);
+
+    const rotated = run(doc, rotateCommands(doc, [img.id], { x: 60, y: 35 }, 90));
+    const rotatedImg = node<ImageNode>(rotated, img.id);
+    expect(rotatedImg.fit).toBe("keep");
+    expect(rotatedImg.transform.rotation).toBeCloseTo(90, 9);
+    expectBox(bounds(rotated, img.id), 50, 25, 20, 20);
   });
 });

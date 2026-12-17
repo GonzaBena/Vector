@@ -116,11 +116,11 @@ describe("orderCommands", () => {
 });
 
 describe("clipping masks and nodeInPage", () => {
-  it("clipCommands makes the topmost sibling the mask and fits the image", async () => {
+  it("clipCommands makes the topmost sibling the mask, keeps image size by default, and fits when fit is fill", async () => {
     const { createImage } = await import("../src/model/factory");
     const { resolveDocument } = await import("../src/variables/resolve");
     const { clipCommands } = await import("../src/edit/structure");
-    const img = createImage("a1");
+    const img = createImage("a1", { width: 12, height: 8, transform: tr({ x: 3, y: 4 }) });
     const mask = createRect({ width: 20, height: 10 });
     const doc = docWith(img, mask);
     doc.assets = { a1: { width: 100, height: 100 } } as never;
@@ -129,10 +129,19 @@ describe("clipping masks and nodeInPage", () => {
     const g = findNode(next, groupId)!.node as GroupNode;
     expect(g.clip).toBe(true);
     expect(g.children.map((c) => c.id)).toEqual([mask.id, img.id]);
-    const r = resolveDocument(next).doc;
-    const ri = (findNode(r, groupId)!.node as GroupNode).children[1] as { width: number; height: number };
-    expect(ri.width).toBeCloseTo(20);
-    expect(ri.height).toBeCloseTo(20);
+    // Default fit is "keep": image preserves its own size and position inside the mask.
+    const rKeep = resolveDocument(next).doc;
+    const riKeep = (findNode(rKeep, groupId)!.node as GroupNode).children[1] as { width: number; height: number; transform: { x: number; y: number } };
+    expect(riKeep.width).toBeCloseTo(12);
+    expect(riKeep.height).toBeCloseTo(8);
+    expect(riKeep.transform.x).toBeCloseTo(3);
+    expect(riKeep.transform.y).toBeCloseTo(4);
+    // Explicit fit: "fill" scales the image to cover the mask.
+    const filled = applyCommand(next, { type: "updateNode", id: img.id, patch: { fit: "fill" } }).doc;
+    const rFill = resolveDocument(filled).doc;
+    const riFill = (findNode(rFill, groupId)!.node as GroupNode).children[1] as { width: number; height: number };
+    expect(riFill.width).toBeCloseTo(20);
+    expect(riFill.height).toBeCloseTo(20);
   });
   it("clipCommands rejects non-siblings and single ids", async () => {
     const { clipCommands } = await import("../src/edit/structure");

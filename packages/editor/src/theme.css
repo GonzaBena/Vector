@@ -1788,6 +1788,10 @@ select.vin {
 .layer-row.layer .name {
   font-weight: 600;
 }
+.layer-row.clip-mask .name {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .layer-row .name {
   flex: 1;
   min-width: 0;

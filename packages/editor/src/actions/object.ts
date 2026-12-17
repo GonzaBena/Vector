@@ -151,7 +151,18 @@ export function registerObjectActions(r: ActionRegistry): void {
             if (!canGroup(doc, ids)) return [];
             const made = clipCommands(doc, ids);
             group = made.groupId;
-            return [made.command];
+            // Images in older documents may carry the legacy `fit: "fill"` default: keep their
+            // placed size/position when clipping unless the user explicitly opts into Cubrir/Encajar.
+            const maskId = ids
+              .map((id) => findNode(doc, id)!)
+              .reduce((a, b) => (b.index > a.index ? b : a)).node.id;
+            const keepCmds: Command[] = ids
+              .filter((id) => id !== maskId)
+              .flatMap((id): Command[] => {
+                const n = findNode(doc, id)?.node;
+                return n?.type === "image" && n.fit !== "keep" ? [{ type: "updateNode", id, patch: { fit: "keep" } }] : [];
+              });
+            return [made.command, ...keepCmds];
           },
           "Máscara de recorte",
         ).then((done) => {

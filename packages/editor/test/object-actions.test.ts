@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   createDocument,
   createGroup,
+  createImage,
   createLayer,
   createRect,
   findNode,
   nodeWorldMatrix,
   type Command,
   type GroupNode,
+  type ImageNode,
 } from "@vector/core";
 import { registerObjectActions } from "../src/actions/object";
 import { ActionRegistry, type ActionContext, type EditorState } from "../src/actions/registry";
@@ -320,6 +322,21 @@ describe("clipping masks", () => {
     expect(group.clip).toBe(true);
     expect(group.children[0]!.id).toBe(b.id);
     expect(selection.ids).toEqual([group.id]);
+  });
+
+  it("Crear máscara de recorte keeps legacy fit:fill images in free mode (fit:keep) so they do not stretch", async () => {
+    const doc = createDocument();
+    const img = createImage("a1", { name: "foto", width: 20, height: 15, fit: "fill" });
+    const rect = createRect({ name: "marco", width: 50, height: 50 });
+    doc.layers[0]!.children = [img, rect];
+    const fake = new FakeDocStore(doc);
+    const selection = new Selection();
+    const registry = new ActionRegistry();
+    registerObjectActions(registry);
+    selection.set([img.id, rect.id]);
+    await registry.get("object.clip")!.run({ store: fake as unknown as DocStore, view: new ViewState(), selection });
+    const clippedImg = findNode(fake.doc, img.id)!.node as ImageNode;
+    expect(clippedImg.fit).toBe("keep");
   });
 
   it("is disabled with one object, or objects of two layers", () => {

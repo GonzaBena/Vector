@@ -109,7 +109,7 @@ export function createImage(
   p: Partial<ImageNode> = {},
   mode: ColorMode = "rgb",
 ): ImageNode {
-  return { ...base(null, mode), type: "image", asset, width: 10, height: 10, fit: "fill", ...defined(p) };
+  return { ...base(null, mode), type: "image", asset, width: 10, height: 10, fit: "keep", ...defined(p) };
 }
 
 export function createReference(

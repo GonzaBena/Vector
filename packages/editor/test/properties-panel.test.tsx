@@ -612,18 +612,42 @@ describe("image section", () => {
     expect(within(s).queryByRole("button", { name: "Encajar" })).toBeNull();
   });
 
-  it("inside a clip group, choosing Encajar sends updateNode {fit: fit} as Ajuste de imagen", async () => {
+  it("inside a clip group, images default to Libre and choosing Encajar sends updateNode {fit: fit} as Ajuste de imagen", async () => {
     const mask = createRect({ name: "marco" });
     const img = createImage("img1");
     const clip = createGroup([mask, img], { clip: true });
     const { store } = setup(withAsset([clip]), [img.id]);
     const s = group("Ajuste en la máscara");
-    expect(within(s).getByRole("button", { name: "Cubrir" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(s).getByRole("button", { name: "Libre" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(s).getByRole("button", { name: "Cubrir" }).getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(within(s).getByRole("button", { name: "Encajar" }));
     await settle();
     expect(store.execs).toHaveLength(1);
     expect(store.execs[0]!.label).toBe("Ajuste de imagen");
     expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: img.id, patch: { fit: "fit" } }]);
+  });
+
+  it("context bar offers Máscara and Contenido buttons for a clipping group to switch selection cleanly", () => {
+    const mask = createRect({ name: "marco" });
+    const img = createImage("img1", { name: "perro" });
+    const clip = createGroup([mask, img], { name: "recorte", clip: true });
+    const { selection } = setup(withAsset([clip]), [clip.id]);
+
+    const bar = document.querySelector(".contextbar")!;
+    const maskBtn = within(bar as HTMLElement).getByRole("button", { name: "Máscara" });
+    const contentBtn = within(bar as HTMLElement).getByRole("button", { name: "Contenido" });
+    expect(maskBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(contentBtn.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(maskBtn);
+    expect(selection.scope).toBe(clip.id);
+    expect(selection.ids).toEqual([mask.id]);
+    expect(within(bar as HTMLElement).getByRole("button", { name: "Máscara" }).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(contentBtn);
+    expect(selection.scope).toBe(clip.id);
+    expect(selection.ids).toEqual([img.id]);
+    expect(within(bar as HTMLElement).getByRole("button", { name: "Contenido" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("the mask itself, even an image, has no fit option", () => {

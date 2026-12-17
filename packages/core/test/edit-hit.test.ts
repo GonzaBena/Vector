@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { createDocument, createEllipse, createGroup, createReference, createRect, createText } from "../src/model/factory";
+import { createDocument, createEllipse, createGroup, createImage, createReference, createRect, createText } from "../src/model/factory";
 import type { SceneNode, VectorDocument } from "../src/model/types";
 import { hitTest, isEditable, isSelectable, nodesInBox } from "../src/edit/hit";
 
@@ -205,5 +205,26 @@ describe("hitTest with scope on a clipping group", () => {
     expect(hitTest(doc, { x: 19.5, y: 5 }, 1, undefined, { scope: g.id })).not.toBe(mask.id);
     img.transform = tr({ x: 500 });
     expect(hitTest(doc, { x: 10, y: 5 }, 1, undefined, { scope: g.id })).toBeNull();
+  });
+  it("hits a clip group on its mask outline even when content does not cover that edge", () => {
+    const mask = filled({ width: 20, height: 10 });
+    const img = createImage("a1", { width: 4, height: 4, transform: tr({ x: 0, y: 0 }), fit: "keep" });
+    const g = createGroup([mask, img], { clip: true });
+    const doc = docWith(g);
+    // Right edge of mask (x=20) has no image behind it, yet clicking the mask outline selects the clip group.
+    expect(hitTest(doc, { x: 20, y: 5 }, 1)).toBe(g.id);
+    // Far outside the mask still misses.
+    expect(hitTest(doc, { x: 30, y: 5 }, 1)).toBeNull();
+  });
+  it("uses fitted geometry for hitTest when a clipped image has fit fill or fit", () => {
+    const mask = filled({ width: 20, height: 10, transform: tr({ x: 50, y: 50 }) });
+    // Stored raw position is far away at (0, 0), 5x5, yet fit: "fill" visually covers the entire mask (50..70, 50..60).
+    const img = createImage("a1", { width: 5, height: 5, transform: tr({ x: 0, y: 0 }), fit: "fill" });
+    const g = createGroup([mask, img], { clip: true });
+    const doc = docWith(g);
+    doc.assets = { a1: { id: "a1", kind: "image", mime: "image/png", path: "a.png", name: "a.png", width: 200, height: 100 } };
+    expect(hitTest(doc, { x: 60, y: 55 }, 1)).toBe(g.id);
+    expect(hitTest(doc, { x: 60, y: 55 }, 1, undefined, { scope: g.id })).toBe(img.id);
+    expect(hitTest(doc, { x: 70, y: 55 }, 1, undefined, { scope: g.id })).toBe(mask.id);
   });
 });

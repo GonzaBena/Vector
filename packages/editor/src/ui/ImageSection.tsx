@@ -4,9 +4,9 @@ import { BindButton, bindState, BoundChip } from "./BindButton";
 type Fit = ImageNode["fit"];
 
 const FITS: [Fit, string][] = [
-  ["fill", "Cubrir"],
-  ["fit", "Encajar"],
   ["keep", "Libre"],
+  ["fit", "Encajar"],
+  ["fill", "Cubrir"],
 ];
 
 type Props = {

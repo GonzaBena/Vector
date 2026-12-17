@@ -1,5 +1,5 @@
 import type { Command } from "../commands/types";
-import { nodeWorldMatrix, subpathsBounds, type Box } from "../geometry/bounds";
+import { fittedImageFrame, nodeWorldMatrix, subpathsBounds, type Box } from "../geometry/bounds";
 import { applyToPoint, fromTransform, IDENTITY, multiply, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths } from "../geometry/shapes";
 import type { Found } from "../model/tree";
@@ -88,6 +88,36 @@ function normalizeAngle(deg: number): number {
   return (r > 180 ? r - 360 : r) + 0; // + 0 turns -0 into 0
 }
 
+function effectiveFound(doc: VectorDocument, f: Found): { node: SceneNode; fitted: boolean } {
+  if (f.node.type !== "image") return { node: f.node, fitted: false };
+  const fit = fittedImageFrame(doc.assets, f.node, f.parent);
+  if (!fit) return { node: f.node, fitted: false };
+  return {
+    node: { ...f.node, width: fit.width, height: fit.height, transform: fit.transform },
+    fitted: true,
+  };
+}
+
+/**
+ * When a user directly transforms an auto-fitted image (`fit: "fill" | "fit"` inside a clip mask),
+ * bake its visual fitted geometry into the patch and switch to `fit: "keep"` so the edit takes
+ * effect smoothly from what the user sees on screen instead of snapping back.
+ */
+function bakeFittedPatch(
+  node: SceneNode,
+  fitted: boolean,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!fitted || node.type !== "image") return patch;
+  return {
+    width: node.width,
+    height: node.height,
+    ...patch,
+    transform: { ...node.transform, ...(patch.transform as Record<string, unknown> | undefined) },
+    fit: "keep",
+  };
+}
+
 /**
  * One object: its local (unrotated) box, its world angle, and its world matrix (map the box's
  * corners with it to draw the handles in page space). Several: union of page bounds, IDENTITY.
@@ -100,13 +130,17 @@ export function selectionBox(
   const found = topmost(doc, ids);
   const only = found[0];
   if (found.length === 1 && only) {
-    const box = contentBox(only.node, IDENTITY, measureText);
+    const { node } = effectiveFound(doc, only);
+    const box = contentBox(node, IDENTITY, measureText);
     if (!box) return null;
     const matrix = nodeWorldMatrix(doc, only.node.id);
     return { box, rotation: normalizeAngle((Math.atan2(matrix[1], matrix[0]) * 180) / Math.PI), matrix };
   }
   let box: Box | null = null;
-  for (const f of found) box = union(box, contentBox(f.node, nodeWorldMatrix(doc, f.node.id), measureText));
+  for (const f of found) {
+    const { node } = effectiveFound(doc, f);
+    box = union(box, contentBox(node, nodeWorldMatrix(doc, f.node.id), measureText));
+  }
   return box && { box, rotation: 0, matrix: IDENTITY };
 }
 
@@ -116,8 +150,13 @@ export function moveCommands(doc: VectorDocument, ids: string[], dx: number, dy:
   for (const f of topmost(doc, ids)) {
     const d = pageDeltaIn(parentMatrix(doc, f), dx, dy);
     if (!d) continue;
-    const t = f.node.transform;
-    out.push({ type: "updateNode", id: f.node.id, patch: { transform: { x: t.x + d.x, y: t.y + d.y } } });
+    const { node, fitted } = effectiveFound(doc, f);
+    const t = node.transform;
+    out.push({
+      type: "updateNode",
+      id: f.node.id,
+      patch: bakeFittedPatch(node, fitted, { transform: { x: t.x + d.x, y: t.y + d.y } }),
+    });
   }
   return out;
 }
@@ -191,11 +230,11 @@ function scalePatch(node: SceneNode, sx: number, sy: number, fixed: Point): Reco
 }
 
 function resizeOne(doc: VectorDocument, f: Found, handle: Handle, from: Point, to: Point, opts: ResizeOptions): Command[] {
+  const { node, fitted } = effectiveFound(doc, f);
   const inv = safeInvert(nodeWorldMatrix(doc, f.node.id));
-  const box = contentBox(f.node, IDENTITY, opts.measureText);
+  const box = contentBox(node, IDENTITY, opts.measureText);
   if (!inv || !box) return [];
   const r = handleScale(box, handle, applyToPoint(inv, from), applyToPoint(inv, to), opts);
-  const node = f.node;
   const resizeFrame =
     node.type === "rect" ||
     node.type === "ellipse" ||
@@ -209,9 +248,13 @@ function resizeOne(doc: VectorDocument, f: Found, handle: Handle, from: Point, t
       x: r.fixed.x - r.anchor.x * r.width,
       y: r.fixed.y - r.anchor.y * r.height,
     });
-    return [{ type: "updateNode", id: node.id, patch: { width: r.width, height: r.height, transform: { x: o.x, y: o.y } } }];
+    return [{
+      type: "updateNode",
+      id: node.id,
+      patch: bakeFittedPatch(node, fitted, { width: r.width, height: r.height, transform: { x: o.x, y: o.y } }),
+    }];
   }
-  return [{ type: "updateNode", id: node.id, patch: scalePatch(node, r.sx, r.sy, r.fixed) }];
+  return [{ type: "updateNode", id: node.id, patch: bakeFittedPatch(node, fitted, scalePatch(node, r.sx, r.sy, r.fixed)) }];
 }
 
 function scaleMany(
@@ -226,7 +269,8 @@ function scaleMany(
   const out: Command[] = [];
   found.forEach((f, i) => {
     const W = worlds[i]!;
-    const local = contentBox(f.node, IDENTITY, measureText);
+    const { node, fitted } = effectiveFound(doc, f);
+    const local = contentBox(node, IDENTITY, measureText);
     const lenX = Math.hypot(W[0], W[1]);
     const lenY = Math.hypot(W[2], W[3]);
     if (!local || lenX === 0 || lenY === 0) return;
@@ -236,10 +280,10 @@ function scaleMany(
     const a = applyToPoint(W, c);
     const d = pageDeltaIn(parentMatrix(doc, f), fixed.x + (a.x - fixed.x) * sx - a.x, fixed.y + (a.y - fixed.y) * sy - a.y);
     if (!d) return;
-    const patch = scalePatch(f.node, lx, ly, c);
-    const base = (patch.transform as { x: number; y: number } | undefined) ?? f.node.transform;
+    const patch = scalePatch(node, lx, ly, c);
+    const base = (patch.transform as { x: number; y: number } | undefined) ?? node.transform;
     patch.transform = { ...(patch.transform as object | undefined), x: base.x + d.x, y: base.y + d.y };
-    out.push({ type: "updateNode", id: f.node.id, patch });
+    out.push({ type: "updateNode", id: f.node.id, patch: bakeFittedPatch(node, fitted, patch) });
   });
   return out;
 }
@@ -252,7 +296,10 @@ function scaleMany(
 function resizeMany(doc: VectorDocument, found: Found[], handle: Handle, from: Point, to: Point, opts: ResizeOptions): Command[] {
   const worlds = found.map((f) => nodeWorldMatrix(doc, f.node.id));
   let common: Box | null = null;
-  for (const [i, f] of found.entries()) common = union(common, contentBox(f.node, worlds[i]!, opts.measureText));
+  for (const [i, f] of found.entries()) {
+    const { node } = effectiveFound(doc, f);
+    common = union(common, contentBox(node, worlds[i]!, opts.measureText));
+  }
   if (!common) return [];
   const { sx, sy, fixed } = handleScale(common, handle, from, to, opts);
   return scaleMany(doc, found, worlds, sx, sy, fixed, opts.measureText);
@@ -295,8 +342,9 @@ export function resizeToSizeCommands(
 
   const only = found[0];
   if (found.length === 1 && only) {
+    const { node, fitted } = effectiveFound(doc, only);
     const W = nodeWorldMatrix(doc, only.node.id);
-    const box = contentBox(only.node, IDENTITY, opts.measureText);
+    const box = contentBox(node, IDENTITY, opts.measureText);
     const scaleX = Math.hypot(W[0], W[1]);
     const scaleY = Math.hypot(W[2], W[3]);
     if (!box || scaleX === 0 || scaleY === 0) return [];
@@ -305,7 +353,6 @@ export function resizeToSizeCommands(
     const localW = next.w / scaleX;
     const localH = next.h / scaleY;
     const fixed = { x: box.x + anchor.x * box.width, y: box.y + anchor.y * box.height };
-    const node = only.node;
     const resizeFrame =
       node.type === "rect" ||
       node.type === "ellipse" ||
@@ -317,16 +364,23 @@ export function resizeToSizeCommands(
         x: fixed.x - anchor.x * localW,
         y: fixed.y - anchor.y * localH,
       });
-      return [{ type: "updateNode", id: node.id, patch: { width: localW, height: localH, transform: { x: o.x, y: o.y } } }];
+      return [{
+        type: "updateNode",
+        id: node.id,
+        patch: bakeFittedPatch(node, fitted, { width: localW, height: localH, transform: { x: o.x, y: o.y } }),
+      }];
     }
     const sx = box.width > 0 ? localW / box.width : 1;
     const sy = box.height > 0 ? localH / box.height : 1;
-    return [{ type: "updateNode", id: node.id, patch: scalePatch(node, sx, sy, fixed) }];
+    return [{ type: "updateNode", id: node.id, patch: bakeFittedPatch(node, fitted, scalePatch(node, sx, sy, fixed)) }];
   }
 
   const worlds = found.map((f) => nodeWorldMatrix(doc, f.node.id));
   let common: Box | null = null;
-  for (const [i, f] of found.entries()) common = union(common, contentBox(f.node, worlds[i]!, opts.measureText));
+  for (const [i, f] of found.entries()) {
+    const { node } = effectiveFound(doc, f);
+    common = union(common, contentBox(node, worlds[i]!, opts.measureText));
+  }
   if (!common) return [];
   const next = resolveSizes(common.width, common.height);
   if (!next) return [];
@@ -365,11 +419,16 @@ export function rotateCommands(doc: VectorDocument, ids: string[], center: Point
   for (const f of topmost(doc, ids)) {
     const invParent = safeInvert(parentMatrix(doc, f));
     if (!invParent) continue;
+    const { node, fitted } = effectiveFound(doc, f);
     // New origin: the page origin rotated around center, brought back to the parent's frame.
     const origin = applyToPoint(nodeWorldMatrix(doc, f.node.id), { x: 0, y: 0 });
     const o = applyToPoint(invParent, applyToPoint(around, origin));
-    const rotation = normalizeAngle(f.node.transform.rotation + degrees);
-    out.push({ type: "updateNode", id: f.node.id, patch: { transform: { x: o.x, y: o.y, rotation } } });
+    const rotation = normalizeAngle(node.transform.rotation + degrees);
+    out.push({
+      type: "updateNode",
+      id: f.node.id,
+      patch: bakeFittedPatch(node, fitted, { transform: { x: o.x, y: o.y, rotation } }),
+    });
   }
   return out;
 }

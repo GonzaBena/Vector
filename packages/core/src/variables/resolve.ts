@@ -1,6 +1,4 @@
-import { fromTransform } from "../geometry/matrix";
-import { subpathsBounds } from "../geometry/bounds";
-import { nodeToSubpaths, transformSubpaths } from "../geometry/shapes";
+import { fittedImageFrame } from "../geometry/bounds";
 import type { Binding, GroupNode, ImageNode, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
 import { FontNotFoundError, type FontLibrary } from "../text/fonts";
 import { layoutTextWithFont, type TextLayout } from "../text/layout";
@@ -93,29 +91,12 @@ function applyBindings(node: SceneNode, ctx: Ctx): void {
 }
 
 /** Fits `img` (not the mask) of a clipping group to the local bounds of the group's mask. */
-function fitImage(img: ImageNode, mask: SceneNode, ctx: Ctx): void {
-  if (img.fit === "keep") return;
-  if (mask.type === "text" || mask.type === "group") return;
-  const asset = ctx.assets[img.asset];
-  const aw = asset?.width;
-  const ah = asset?.height;
-  if (!aw || !ah) return;
-  const box = subpathsBounds(transformSubpaths(nodeToSubpaths(mask), fromTransform(mask.transform)));
-  if (!box) return;
-  const sx = box.width / aw;
-  const sy = box.height / ah;
-  const s = img.fit === "fill" ? Math.max(sx, sy) : Math.min(sx, sy);
-  const w = aw * s;
-  const h = ah * s;
-  img.width = w;
-  img.height = h;
-  img.transform = {
-    x: box.x + (box.width - w) / 2,
-    y: box.y + (box.height - h) / 2,
-    rotation: 0,
-    scaleX: 1,
-    scaleY: 1,
-  };
+function fitImage(img: ImageNode, parent: GroupNode, ctx: Ctx): void {
+  const frame = fittedImageFrame(ctx.assets, img, parent);
+  if (!frame) return;
+  img.width = frame.width;
+  img.height = frame.height;
+  img.transform = frame.transform;
 }
 
 function resolveText(node: SceneNode & { type: "text" }, ctx: Ctx): void {
@@ -159,7 +140,7 @@ function resolveChildren(parent: Layer | GroupNode, ctx: Ctx): void {
     const node = kids[i]!;
     if (node.type === "reference") continue;
     applyBindings(node, ctx);
-    if (node.type === "image" && "clip" in parent && parent.clip && i > 0) fitImage(node, kids[0]!, ctx);
+    if (node.type === "image" && "clip" in parent && parent.clip && i > 0) fitImage(node, parent, ctx);
     if (node.type === "text") resolveText(node, ctx);
     if (node.type === "group") resolveChildren(node, ctx);
   }

@@ -10,6 +10,7 @@ import {
   rotateCommands,
   selectionBox,
   type Command,
+  type GroupNode,
   type SceneNode,
   type VectorDocument,
 } from "@vector/core";
@@ -98,6 +99,47 @@ export function ContextBar({ selection, measure, flows }: Props) {
   const scopeNode = !editingArtboard && doc !== null && scope !== null ? findNode(doc, scope)?.node : undefined;
   const sel = !editingArtboard && doc !== null && ids.length > 0 ? selectionBox(doc, [...ids], measure.current) : null;
   const only = !editingArtboard && doc !== null && ids.length === 1 ? findNode(doc, ids[0]!)?.node : undefined;
+  const clipGroup: GroupNode | null = (() => {
+    if (editingArtboard || doc === null) return null;
+    if (only?.type === "group" && only.clip) return only;
+    if (scopeNode?.type === "group" && scopeNode.clip) return scopeNode;
+    if (ids.length > 0) {
+      const parent = findNode(doc, ids[0]!)?.parent;
+      if (
+        parent &&
+        "type" in parent &&
+        parent.type === "group" &&
+        parent.clip &&
+        ids.every((id) => findNode(doc, id)?.parent.id === parent.id)
+      ) {
+        return parent;
+      }
+    }
+    return null;
+  })();
+  const clipMaskNode = clipGroup && clipGroup.children.length >= 2 ? clipGroup.children[0]! : null;
+  const clipContentIds =
+    clipGroup && doc !== null
+      ? clipGroup.children
+          .slice(1)
+          .map((c) => c.id)
+          .filter((id) => isEditable(doc, id))
+      : [];
+  const editingClipMask = clipMaskNode !== null && ids.length === 1 && ids[0] === clipMaskNode.id;
+  const editingClipContent =
+    clipGroup !== null && ids.length > 0 && clipContentIds.length > 0 && ids.every((id) => clipContentIds.includes(id));
+
+  const selectClipMask = () => {
+    if (doc === null || clipGroup === null || clipMaskNode === null || !isEditable(doc, clipMaskNode.id)) return;
+    if (selection.scope !== clipGroup.id) selection.enter(clipGroup.id);
+    selection.set([clipMaskNode.id]);
+  };
+
+  const selectClipContent = () => {
+    if (doc === null || clipGroup === null || clipContentIds.length === 0) return;
+    if (selection.scope !== clipGroup.id) selection.enter(clipGroup.id);
+    selection.set(clipContentIds);
+  };
 
   const commit = (g: Geometry, text: string): boolean => {
     const n = g.kind.parse(text);
@@ -242,6 +284,30 @@ export function ContextBar({ selection, measure, flows }: Props) {
             <Field label={g.label} number={g.kind} style={{ width: g.width }} value={g.kind.format(g.get(sel))} onCommit={(t) => commit(g, t)} />
           </label>
         ))}
+      {clipGroup !== null && clipMaskNode !== null && doc !== null && (
+        <div className="zoom-mode" role="group" aria-label="Recorte">
+          <button
+            type="button"
+            className={editingClipMask ? "btn pri" : "btn"}
+            aria-pressed={editingClipMask}
+            disabled={!isEditable(doc, clipMaskNode.id)}
+            title="Seleccionar la forma de la máscara para editarla"
+            onClick={selectClipMask}
+          >
+            Máscara
+          </button>
+          <button
+            type="button"
+            className={editingClipContent ? "btn pri" : "btn"}
+            aria-pressed={editingClipContent}
+            disabled={clipContentIds.length === 0}
+            title="Seleccionar el contenido recortado"
+            onClick={selectClipContent}
+          >
+            Contenido
+          </button>
+        </div>
+      )}
       {tool === "zoom" && (
         <div className="zoom-mode" role="group" aria-label="Modo de zoom">
           <button
