@@ -48,6 +48,9 @@ export class FakeDocStore {
   }
   undo = () => Promise.resolve();
   redo = () => Promise.resolve();
+  hasUnsavedChanges = () => this.snap.dirty || !this.snap.persisted;
+  nextUntitledName = () => "Sin título 1";
+  activateTab = () => {};
   onNotice = (_fn: (n: Notice) => void) => () => {};
   report(n: Notice) {
     this.notices.push(n);
@@ -61,7 +64,9 @@ export class FakeDocStore {
   }
   private changed() {
     this.snap = {
+      activeTabId: "tab-1",
       path: "/tmp/caja.vct",
+      persisted: true,
       document: this.doc,
       version: 1,
       dirty: false,
@@ -71,6 +76,20 @@ export class FakeDocStore {
       connection: "open",
       pendingRecovery: null,
       autosavedAt: null,
+      tabs: [
+        {
+          id: "tab-1",
+          path: "/tmp/caja.vct",
+          name: "caja.vct",
+          persisted: true,
+          dirty: false,
+          document: this.doc,
+          version: 1,
+          canUndo: true,
+          canRedo: false,
+          autosavedAt: null,
+        },
+      ],
     };
     for (const fn of [...this.listeners]) fn();
   }

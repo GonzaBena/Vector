@@ -148,7 +148,7 @@ describe("close", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opening another document with unsaved changes asks first", async () => {
+  it("opening another document with unsaved changes opens a new tab without closing or asking", async () => {
     const { store, hub } = await setup({ open: true });
     act(() => hub.emit({ type: "changed", path: hub.path, version: 1, dirty: true, op: "commands", source: "editor" }));
     await waitFor(() => expect(store.getSnapshot().dirty).toBe(true));
@@ -157,12 +157,11 @@ describe("close", () => {
     key({ key: "o", code: "KeyO", ctrlKey: true });
     const d = await dialog("Abrir documento");
     fireEvent.doubleClick(await within(d).findByText("a.vct"));
-    const ask = await dialog("¿Guardar los cambios?");
-    expect(open).not.toHaveBeenCalled();
-    fireEvent.click(within(ask).getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(`${HOME}/a.vct`));
+    await waitFor(() => expect(store.getSnapshot().tabs).toHaveLength(2));
+    expect(store.getSnapshot().path).toBe(`${HOME}/a.vct`);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(close).not.toHaveBeenCalled();
-    expect(open).not.toHaveBeenCalled();
   });
 });
 
@@ -213,7 +212,6 @@ describe("new dialog", () => {
     await setup();
     key({ key: "n", code: "KeyN", ctrlKey: true });
     const d = await dialog("Nuevo documento");
-    await within(d).findByText("cajas");
     const crear = within(d).getByRole("button", { name: "Crear" }) as HTMLButtonElement;
     expect(crear.disabled).toBe(false);
     const ancho = within(d).getByLabelText("Ancho");
@@ -222,23 +220,24 @@ describe("new dialog", () => {
     expect(ancho.getAttribute("aria-invalid")).toBe("true");
   });
 
-  it("Crear creates <folder>/<name>.vct with the size and color mode", async () => {
+  it("Crear creates an in-RAM document with the size and color mode (no folder picker)", async () => {
     const { store } = await setup();
     const create = vi.spyOn(store, "create").mockResolvedValue();
     key({ key: "n", code: "KeyN", ctrlKey: true });
     const d = await dialog("Nuevo documento");
-    await within(d).findByText("cajas");
+    expect(within(d).queryByLabelText("Carpeta")).toBeNull();
     const ancho = within(d).getByLabelText("Ancho") as HTMLInputElement;
     expect(ancho.value).toBe("297");
     expect(ancho.parentElement!.querySelector(".unit")!.textContent).toBe("mm");
     expect((within(d).getByLabelText("Alto") as HTMLInputElement).value).toBe("210");
     expect(within(d).getByRole("button", { name: "CMYK" }).getAttribute("aria-pressed")).toBe("true");
+    expect((within(d).getByLabelText("Nombre") as HTMLInputElement).value).toBe("Sin título 1");
     fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "caja-08" } });
     fireEvent.change(within(d).getByLabelText("Alto"), { target: { value: "100,5" } });
     fireEvent.click(within(d).getByRole("button", { name: "RGB" }));
     fireEvent.click(within(d).getByRole("button", { name: "Crear" }));
     await waitFor(() =>
-      expect(create).toHaveBeenCalledWith({ path: `${HOME}/caja-08.vct`, name: "caja-08", width: 297, height: 100.5, colorMode: "rgb" }),
+      expect(create).toHaveBeenCalledWith({ name: "caja-08", width: 297, height: 100.5, colorMode: "rgb" }),
     );
   });
 
@@ -247,7 +246,6 @@ describe("new dialog", () => {
     const create = vi.spyOn(store, "create").mockResolvedValue();
     key({ key: "n", code: "KeyN", ctrlKey: true });
     const d = await dialog("Nuevo documento");
-    await within(d).findByText("cajas");
     const ancho = within(d).getByLabelText("Ancho") as HTMLInputElement;
     fireEvent.change(ancho, { target: { value: "-20 cm" } });
     expect(ancho.value).toBe("20 cm");
@@ -260,12 +258,11 @@ describe("new dialog", () => {
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ width: 25.4, height: 210 })));
   });
 
-  it("a name that exists in the folder disables Crear", async () => {
+  it("an empty or invalid name disables Crear", async () => {
     await setup();
     key({ key: "n", code: "KeyN", ctrlKey: true });
     const d = await dialog("Nuevo documento");
-    await within(d).findByText("cajas");
-    fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "caja" } });
+    fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "   " } });
     expect((within(d).getByRole("button", { name: "Crear" }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(d).getByLabelText("Nombre").getAttribute("aria-invalid")).toBe("true");
   });
@@ -427,18 +424,16 @@ describe("review fixes", () => {
     expect(close).not.toHaveBeenCalled();
   });
 
-  it("dirty + Guardar saves, then opens the new one, without closing", async () => {
+  it("dirty + Ctrl+W + Guardar saves and closes the tab", async () => {
     const { store, hub } = await setup({ open: true });
     await makeDirty(store, hub);
     const calls: string[] = [];
     vi.spyOn(store, "save").mockImplementation(async () => void calls.push("save"));
-    const close = vi.spyOn(store, "close");
-    vi.spyOn(store, "open").mockImplementation(async (p: string) => void calls.push(`open ${p}`));
-    key({ key: "o", code: "KeyO", ctrlKey: true });
-    fireEvent.doubleClick(await within(await dialog("Abrir documento")).findByText("a.vct"));
+    const close = vi.spyOn(store, "close").mockImplementation(async () => void calls.push("close"));
+    key({ key: "w", code: "KeyW", ctrlKey: true });
     fireEvent.click(within(await dialog("¿Guardar los cambios?")).getByRole("button", { name: "Guardar" }));
-    await waitFor(() => expect(calls).toEqual(["save", `open ${HOME}/a.vct`]));
-    expect(close).not.toHaveBeenCalled();
+    await waitFor(() => expect(calls).toEqual(["save", "close"]));
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it("a network failure listing a recent's folder shows Spanish text, no raw code", async () => {
@@ -489,16 +484,13 @@ describe("review fixes", () => {
     expect(flows.getSnapshot().recent[0]).toBe(store.getSnapshot().path);
   });
 
-  it("an MCP close while the unsaved dialog is up drops the dialog and still opens what was asked", async () => {
+  it("an MCP close while the unsaved close dialog is up drops the dialog cleanly", async () => {
     const { store, hub } = await setup({ open: true });
     await makeDirty(store, hub);
-    const open = vi.spyOn(store, "open");
-    key({ key: "o", code: "KeyO", ctrlKey: true });
-    fireEvent.doubleClick(await within(await dialog("Abrir documento")).findByText("a.vct"));
+    key({ key: "w", code: "KeyW", ctrlKey: true });
     await dialog("¿Guardar los cambios?");
     act(() => hub.emit({ type: "closed", path: hub.path }));
-    await waitFor(() => expect(open).toHaveBeenCalledWith(`${HOME}/a.vct`));
-    await waitFor(() => expect(store.getSnapshot().path).toBe(`${HOME}/a.vct`));
+    await waitFor(() => expect(store.getSnapshot().path).toBeNull());
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -629,5 +621,103 @@ describe("URL hash document persistence", () => {
     window.history.replaceState(null, "", `${window.location.pathname}${encodeDocHash("/home/u/otro.vct")}`);
     fireEvent(window, new HashChangeEvent("hashchange"));
     await waitFor(() => expect(open).toHaveBeenCalledWith("/home/u/otro.vct"));
+  });
+});
+
+describe("in-RAM documents and multi-tab bar", () => {
+  it("creating a new document creates an unsaved in-RAM tab above the ruler and asks before closing even when unedited", async () => {
+    const { store } = await setup();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    fireEvent.click(within(d).getByRole("button", { name: "Crear" }));
+
+    await waitFor(() => expect(store.getSnapshot().document).not.toBeNull());
+    expect(store.getSnapshot().persisted).toBe(false);
+    expect(store.getSnapshot().dirty).toBe(true);
+    expect(window.location.hash).toBe("");
+    expect(document.title).toContain("Sin título 1");
+    expect(document.title).toContain("sin guardar");
+
+    // Tab bar renders with the untitled tab, unsaved dot, and `+` button.
+    const tablist = screen.getByRole("tablist", { name: "Documentos abiertos" });
+    const tab = within(tablist).getByRole("tab", { name: /Sin título 1/ });
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(within(tab).getByLabelText("Sin guardar")).toBeTruthy();
+
+    // Trying to close immediately (without editing) prompts "¿Guardar antes de cerrar?".
+    fireEvent.click(within(tab).getByRole("button", { name: "Cerrar Sin título 1" }));
+    const ask = await dialog("¿Guardar antes de cerrar?");
+    expect(ask.textContent).toContain("todavía no fue guardado en disco");
+    fireEvent.click(within(ask).getByRole("button", { name: "No guardar" }));
+    await waitFor(() => expect(store.getSnapshot().tabs).toHaveLength(0));
+    expect(store.getSnapshot().path).toBeNull();
+  });
+
+  it("closing an in-RAM document with Guardar… chains SaveAsDialog and closes the tab after saving", async () => {
+    const { store } = await setup();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    fireEvent.click(within(await dialog("Nuevo documento")).getByRole("button", { name: "Crear" }));
+    await waitFor(() => expect(store.getSnapshot().persisted).toBe(false));
+
+    // Ctrl+W -> Guardar… -> Guardar como -> Guardar -> saves to disk and closes the tab.
+    key({ key: "w", code: "KeyW", ctrlKey: true });
+    const ask = await dialog("¿Guardar antes de cerrar?");
+    fireEvent.click(within(ask).getByRole("button", { name: "Guardar…" }));
+    const saveAs = await dialog("Guardar como");
+    await within(saveAs).findByText("cajas");
+    fireEvent.change(within(saveAs).getByLabelText("Nombre"), { target: { value: "mi-diseno" } });
+    fireEvent.click(within(saveAs).getByRole("button", { name: "Guardar" }));
+
+    await waitFor(() => expect(store.getSnapshot().tabs).toHaveLength(0));
+    const recent = JSON.parse(localStorage.getItem("vector.recent")!) as string[];
+    expect(recent[0]).toBe(`${HOME}/mi-diseno.vct`);
+  });
+
+  it("Ctrl+S on an in-RAM document opens Guardar como and promotes the tab to disk", async () => {
+    const { store } = await setup();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    fireEvent.click(within(await dialog("Nuevo documento")).getByRole("button", { name: "Crear" }));
+    await waitFor(() => expect(store.getSnapshot().persisted).toBe(false));
+    const tabId = store.getSnapshot().activeTabId;
+
+    key({ key: "s", code: "KeyS", ctrlKey: true });
+    const saveAs = await dialog("Guardar como");
+    await within(saveAs).findByText("cajas");
+    fireEvent.change(within(saveAs).getByLabelText("Nombre"), { target: { value: "nuevo-guardado" } });
+    fireEvent.click(within(saveAs).getByRole("button", { name: "Guardar" }));
+
+    await waitFor(() => expect(store.getSnapshot().path).toBe(`${HOME}/nuevo-guardado.vct`));
+    expect(store.getSnapshot().activeTabId).toBe(tabId);
+    expect(store.getSnapshot().persisted).toBe(true);
+    expect(store.getSnapshot().dirty).toBe(false);
+    expect(window.location.hash).toBe(encodeDocHash(`${HOME}/nuevo-guardado.vct`));
+  });
+
+  it("supports switching between multiple open tabs, middle-click close, + button, and beforeunload across tabs", async () => {
+    const { store, hub } = await setup({ open: true });
+    // Open a second file via Abrir…
+    key({ key: "o", code: "KeyO", ctrlKey: true });
+    fireEvent.doubleClick(await within(await dialog("Abrir documento")).findByText("a.vct"));
+    await waitFor(() => expect(store.getSnapshot().tabs).toHaveLength(2));
+
+    // Create a third in-RAM tab via the `+` button on the tab bar.
+    const tablist = screen.getByRole("tablist", { name: "Documentos abiertos" });
+    fireEvent.click(within(tablist).getByRole("button", { name: "Nuevo documento" }));
+    fireEvent.click(within(await dialog("Nuevo documento")).getByRole("button", { name: "Crear" }));
+    await waitFor(() => expect(store.getSnapshot().tabs).toHaveLength(3));
+
+    // Switch to the clean first tab (`caja.vct`): beforeunload must STILL warn because the 3rd tab is unsaved in RAM!
+    const tabCaja = within(tablist).getByRole("tab", { name: /caja\.vct/ });
+    fireEvent.click(tabCaja);
+    await waitFor(() => expect(store.getSnapshot().path).toBe(hub.path));
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+
+    // Middle-click on clean inactive tab `a.vct` closes it directly without switching away from `caja.vct`.
+    const tabA = within(tablist).getByRole("tab", { name: /^a\.vct/ });
+    fireEvent(tabA, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+    await waitFor(() => expect(store.getSnapshot().tabs).toHaveLength(2));
+    expect(store.getSnapshot().path).toBe(hub.path);
   });
 });

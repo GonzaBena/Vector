@@ -264,4 +264,56 @@ describe("DocStore", () => {
     await until(() => store.getSnapshot().path === null, 3000, "the close event");
     expect(notices.filter((n) => n.kind === "closed")).toEqual([{ kind: "closed", path }]);
   });
+
+  it("supports multiple open tabs simultaneously, background MCP updates, and promoting an in-RAM doc on Save As", async () => {
+    const server = await serve();
+    const { store, path } = await setup(server);
+    const pathB = join(path, "..", "segundo.vct");
+
+    // 1. Create a disk doc + a second disk doc + an in-RAM untitled doc (3 open tabs).
+    await store.create(createArgs(path));
+    await store.create({ path: pathB, name: "Segundo", width: 200, height: 150, colorMode: "rgb" });
+    await store.create({ name: "Sin título 1", width: 297, height: 210, colorMode: "cmyk" });
+
+    const snap3 = store.getSnapshot();
+    expect(snap3.tabs).toHaveLength(3);
+    expect(snap3.persisted).toBe(false);
+    expect(snap3.dirty).toBe(true);
+    expect(snap3.path?.startsWith("untitled:")).toBe(true);
+    expect(store.hasUnsavedChanges()).toBe(true);
+    const untitledTabId = snap3.activeTabId!;
+
+    // 2. Switch to first tab; background MCP edit on second tab updates its dirty flag while staying on tab 1.
+    const tab1 = snap3.tabs[0]!;
+    const tab2 = snap3.tabs[1]!;
+    store.activateTab(tab1.id);
+    expect(store.getSnapshot().path).toBe(path);
+
+    const mcp = await McpClient.connect(server);
+    const stB = await mcp.request({ op: "state", path: pathB });
+    const layerB = (stB.result as { document: VectorDocument }).document.layers[0]!.id;
+    await mcp.request({
+      op: "commands",
+      path: pathB,
+      label: "Fondo MCP",
+      commands: [{ type: "createNode", parentId: layerB, node: { ...createRect({}, "rgb"), id: "bg-rect" } }],
+    });
+    await until(() => store.getSnapshot().tabs.find((t) => t.id === tab2.id)?.dirty === true, 3000, "background tab dirty");
+    expect(store.getSnapshot().activeTabId).toBe(tab1.id);
+
+    // 3. Switch back to untitled tab and save it to disk: tab id stays stable while path & persisted update.
+    store.activateTab(untitledTabId);
+    const savedTarget = join(path, "..", "guardado.vct");
+    await store.save({ saveAs: savedTarget });
+    const afterSave = store.getSnapshot();
+    expect(afterSave.activeTabId).toBe(untitledTabId);
+    expect(afterSave.path).toBe(savedTarget);
+    expect(afterSave.persisted).toBe(true);
+    expect(afterSave.dirty).toBe(false);
+
+    // 4. Closing an inactive tab leaves the active tab focused.
+    await store.close(false, path);
+    expect(store.getSnapshot().tabs).toHaveLength(2);
+    expect(store.getSnapshot().activeTabId).toBe(untitledTabId);
+  });
 });

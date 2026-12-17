@@ -211,25 +211,22 @@ describe("Vector Cloud UI", () => {
     expect(nd.textContent).toContain("Desde plantilla: funko-base.vctt");
   });
 
-  it("Nuevo documento lists global templates and can create a document directly in Mi Nube", async () => {
-    const { store, cloud } = await setupCloud();
+  it("Nuevo documento lists global templates and creates from a template in RAM", async () => {
+    const { store } = await setupCloud();
     const fromTemplate = vi.spyOn(store, "fromTemplate").mockResolvedValue();
 
     fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Nuevo…/ }));
     const d = await screen.findByRole("dialog", { name: "Nuevo documento" });
 
-    // Pick global template chip
+    // Pick global template chip (no folder/cloud picker in Nuevo; destination is chosen on first Save)
     const chip = await within(d).findByRole("option", { name: /funko-base/ });
     fireEvent.click(chip);
-    // Pick Mi Nube destination
-    fireEvent.click(within(d).getByRole("button", { name: "Mi Nube" }));
     fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "caja-07" } });
     fireEvent.click(within(d).getByRole("button", { name: "Crear" }));
 
-    await waitFor(() => expect(cloud.prepareTarget).toHaveBeenCalledWith("project", "caja-07.vct"));
     await waitFor(() =>
-      expect(fromTemplate).toHaveBeenCalledWith("/cache/templates/funko-base.vctt", "/cache/projects/caja-07.vct", "caja-07"),
+      expect(fromTemplate).toHaveBeenCalledWith("/cache/templates/funko-base.vctt", undefined, "caja-07"),
     );
   });
 

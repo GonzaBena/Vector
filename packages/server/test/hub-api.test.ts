@@ -429,4 +429,39 @@ describe("fonts, listings and pdf info", () => {
       }),
     ]);
   });
+
+  it("supports /api/server/info and /api/doc/asset for in-RAM untitled sessions", async () => {
+    const { server, workspace } = await serve();
+    const dir = await tmp();
+    const imgPath = join(dir, "pixel.png");
+    await writeFile(
+      imgPath,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    const key = "untitled:ram_1";
+    await workspace.handle(
+      { op: "create", path: key, name: "Sin título 1", width: 200, height: 150, colorMode: "rgb" },
+      { source: "editor" },
+    );
+    const imp = await workspace.handle({ op: "importImage", path: key, imagePath: imgPath });
+    expect(imp.assetId).toBeDefined();
+
+    const info = (await get(server.port, "/api/server/info")).json();
+    expect(info.openDocuments).toEqual([
+      expect.objectContaining({
+        path: key,
+        name: "Sin título 1",
+        dirty: true,
+        unsaved: true,
+        openedBy: "editor",
+      }),
+    ]);
+
+    const asset = await get(server.port, `/api/doc/asset?${q({ path: key, id: imp.assetId! })}`);
+    expect(asset.status).toBe(200);
+    expect(asset.type).toBe("image/png");
+  });
 });

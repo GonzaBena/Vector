@@ -40,8 +40,11 @@ type PendingSubscribe = Waiter<string> & { path: string; cancelled?: boolean };
 
 const unavailable = () => new HubError("HUB_UNAVAILABLE", "sin conexión con el servidor");
 
-/** What the hub accepts as a document or template path (it canonicalizes the rest). */
-const isVctPath = (p: string) => /^([A-Za-z]:)?[\\/]/.test(p) && /\.vctt?$/i.test(p);
+/** True for an in-RAM unsaved document key (`untitled:<id>`). */
+export const isUntitledPath = (p: string): boolean => /^untitled:[A-Za-z0-9_-]{1,64}$/.test(p);
+
+/** What the hub accepts as a document or template path (it canonicalizes disk paths). */
+const isVctPath = (p: string) => (/^([A-Za-z]:)?[\\/]/.test(p) && /\.vctt?$/i.test(p)) || isUntitledPath(p);
 
 export class HubClient {
   status: HubStatus = "connecting";

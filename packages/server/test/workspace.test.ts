@@ -1052,3 +1052,90 @@ describe("templates (.vctt) and save copy", () => {
     await rejects(w.handle({ op: "export", path: tplPath, format: "pdf", outPath: join(dir, "x.vctt") }), "INVALID_PATH");
   });
 });
+
+describe("in-RAM untitled sessions", () => {
+  it("create with untitled:<id> keeps everything in RAM (dirty, not persisted, zero files on disk) until saveAs", async () => {
+    const dir = await tmp();
+    const key = "untitled:doc_1";
+    const w = workspace();
+    const events: WorkspaceEvent[] = [];
+    w.onEvent((e) => events.push(e));
+
+    const created = await w.handle({
+      op: "create",
+      path: key,
+      name: "Borrador 1",
+      width: 210,
+      height: 297,
+      colorMode: "rgb",
+    });
+    expect(created.summary.name).toBe("Borrador 1");
+    expect(w.isOpen(key)).toBe(true);
+    expect(w.isDirty(key)).toBe(true);
+    expect(w.isPersisted(key)).toBe(false);
+    expect(w.documentName(key)).toBe("Borrador 1");
+
+    const st0 = await w.handle({ op: "state", path: key });
+    expect(st0).toMatchObject({ path: key, dirty: true, persisted: false, version: 0 });
+
+    // Editing in RAM works without creating any autosave or lock files on disk.
+    await w.handle({ op: "createNode", path: key, node: { type: "rect" } });
+    expect(w.isDirty(key)).toBe(true);
+    expect(w.isPersisted(key)).toBe(false);
+
+    // Save without saveAs is rejected for an unsaved RAM session.
+    await rejects(w.handle({ op: "save", path: key }), "INVALID_OPERATION");
+
+    // Save with copy:true writes a template/copy on disk while leaving the RAM session untouched.
+    const tplPath = join(dir, "mi-plantilla.vctt");
+    await w.handle({ op: "save", path: key, saveAs: tplPath, copy: true });
+    expect(await exists(tplPath)).toBe(true);
+    expect(w.isOpen(key)).toBe(true);
+    expect(w.isPersisted(key)).toBe(false);
+    expect(w.isDirty(key)).toBe(true);
+
+    // Save with saveAs persists the RAM session to disk, re-keys it, emits moved, and clears dirty.
+    const destPath = join(dir, "borrador.vct");
+    const saved = await w.handle({ op: "save", path: key, saveAs: destPath });
+    expect(saved.path).toBe(destPath);
+    expect(await exists(destPath)).toBe(true);
+    expect(w.isOpen(key)).toBe(false);
+    expect(w.isOpen(destPath)).toBe(true);
+    expect(w.isPersisted(destPath)).toBe(true);
+    expect(w.isDirty(destPath)).toBe(false);
+    expect(events.some((e) => e.type === "moved" && e.from === key && e.to === destPath)).toBe(true);
+    const stSaved = await w.handle({ op: "state", path: destPath });
+    expect(stSaved).toMatchObject({ path: destPath, dirty: false, persisted: true });
+  });
+
+  it("newFromTemplate into untitled:<id> clones the template into RAM and close frees it cleanly", async () => {
+    const dir = await tmp();
+    const tplPath = join(dir, "base.vctt");
+    const w = workspace();
+    await w.handle(createOp(tplPath));
+    await w.handle({ op: "createNode", path: tplPath, node: { type: "ellipse" } });
+    await w.handle({ op: "save", path: tplPath });
+    await w.handle({ op: "close", path: tplPath });
+
+    const key = "untitled:from_tpl";
+    const created = await w.handle({ op: "newFromTemplate", path: key, templatePath: tplPath, name: "Copia RAM" });
+    expect(created.summary.name).toBe("Copia RAM");
+    expect(created.summary.layers[0]!.children).toHaveLength(1);
+    expect(w.isPersisted(key)).toBe(false);
+    expect(w.isDirty(key)).toBe(true);
+
+    // Closing drops the RAM session without error; subsequent ops report NOT_OPEN.
+    await w.handle({ op: "close", path: key, discard: true });
+    expect(w.isOpen(key)).toBe(false);
+    await rejects(w.handle({ op: "state", path: key }), "NOT_OPEN");
+  });
+
+  it("rejects open on untitled:<id> and saveAs to untitled:<id>", async () => {
+    const dir = await tmp();
+    const diskPath = join(dir, "real.vct");
+    const w = workspace();
+    await w.handle(createOp(diskPath));
+    await rejects(w.handle({ op: "open", path: "untitled:nope" }), "INVALID_PATH");
+    await rejects(w.handle({ op: "save", path: diskPath, saveAs: "untitled:nope" }), "INVALID_PATH");
+  });
+});

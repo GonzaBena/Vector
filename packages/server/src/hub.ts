@@ -9,7 +9,7 @@ import { handleCloudApi } from "./cloud/api";
 import { CloudPairingManager, isTrustedTailscaleUser, startLanBeacon, type LanBeacon } from "./cloud/pairing";
 import type { CloudStorage } from "./cloud/storage";
 import type { CloudSyncManager } from "./cloud/sync";
-import { canonicalPath } from "./paths";
+import { canonicalPath, isDocPath, isUntitledPath } from "./paths";
 import { parseOperation, toVectorError, type Operation } from "./protocol";
 import type { Workspace } from "./workspace";
 
@@ -178,7 +178,8 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   }
 
   async function normalizeVct(path: unknown): Promise<string | undefined> {
-    if (typeof path !== "string" || !isAbsolute(path) || !/\.vctt?$/i.test(path)) return undefined;
+    if (typeof path !== "string" || !isDocPath(path)) return undefined;
+    if (isUntitledPath(path)) return path;
     return canon(() => canonicalPath(resolve(path)));
   }
 
@@ -248,7 +249,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
         if (op.op === "save") {
           const savedPath = (result as { path?: string }).path ?? op.saveAs ?? op.path;
           await opts.cloudSync.notifyLocalSaved(savedPath, { waitPushMs: 2500 }).catch(() => undefined);
-        } else if (op.op === "create" || op.op === "newFromTemplate") {
+        } else if ((op.op === "create" || op.op === "newFromTemplate") && !isUntitledPath(op.path)) {
           await opts.cloudSync.notifyLocalSaved(op.path, { waitPushMs: 2500 }).catch(() => undefined);
         }
       }
@@ -533,9 +534,13 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
             const by = workspace.openedBy(path);
             const mcpActive = workspace.isMcpActive(path);
             const mcpClient = workspace.mcpClient(path);
+            const persisted = workspace.isPersisted(path);
+            const name = workspace.documentName(path);
             return {
               path,
               dirty: workspace.isDirty(path),
+              ...(name !== undefined ? { name } : {}),
+              ...(!persisted ? { unsaved: true } : {}),
               ...(by !== undefined ? { openedBy: by } : {}),
               ...(mcpActive ? { mcpActive: true } : {}),
               ...(mcpClient !== undefined ? { mcpClient } : {}),

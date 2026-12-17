@@ -6,6 +6,12 @@ import { findNode, isEditable, type VectorDocument } from "@vector/core";
  * document change. Also tracks one or more picked layers in the Layers panel so users can delete
  * or group multiple layers at once.
  */
+export type SelectionSnapshot = {
+  ids: readonly string[];
+  scope: string | null;
+  layers: readonly string[];
+};
+
 export class Selection {
   private current: readonly string[] = [];
   private chosenLayers: readonly string[] = [];
@@ -144,6 +150,21 @@ export class Selection {
       if (doc.layers.some((l) => l.id === id)) return id;
     }
     return doc.layers.at(-1)?.id ?? null;
+  }
+
+  /** Captures the current selection + group scope + picked layers (for switching document tabs). */
+  snapshot(): SelectionSnapshot {
+    return { ids: [...this.current], scope: this.entered, layers: [...this.chosenLayers] };
+  }
+
+  /** Restores a previously captured selection for another tab and prunes it against `doc`. */
+  restore(snap: SelectionSnapshot | undefined, doc: VectorDocument | null): void {
+    this.entered = snap?.scope ?? null;
+    this.current = snap ? [...snap.ids] : [];
+    this.chosenLayers = snap ? [...snap.layers] : [];
+    if (doc !== null) this.prune(doc);
+    else this.known = null;
+    this.changed();
   }
 
   /** Bound: usable as `useSyncExternalStore`'s subscribe. */

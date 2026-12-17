@@ -1,5 +1,5 @@
 import type { ColorMode, EffectKind, Point } from "@vector/core";
-import type { DocStore } from "../doc/doc-store";
+import { docDisplayName, type DocStore } from "../doc/doc-store";
 import {
   ApiError,
   type CloudConfigPatch,
@@ -11,32 +11,31 @@ import {
   type PdfInfo,
   type ServerInfo,
 } from "../net/api";
-import { HubError } from "../net/hub-client";
-import type { Action, ActionRegistry, EditorState } from "./registry";
+import { HubError, isUntitledPath } from "../net/hub-client";
+import { pendingGuards, type Action, type ActionRegistry, type EditorState } from "./registry";
+
+export { docDisplayName, isUntitledPath };
 
 /**
- * The Archivo menu's flows: which dialog is up, the recent documents, and what each answer does.
- * An external store (`subscribe`/`getSnapshot`) the dialogs render from. Everything goes through
- * the DocStore (hub) or the `/api` (folder listings): the editor never touches the disk.
+ * The Archivo menu's flows: which dialog is up, the recent documents, open tab management, and
+ * what each answer does. An external store (`subscribe`/`getSnapshot`) the dialogs render from.
+ * Everything goes through the DocStore (hub) or `/api` (folder listings): the editor never touches
+ * the disk.
  */
 
 export type DialogState =
   | { kind: "open" }
   | { kind: "new"; template?: string; preset?: string }
-  /** `pickImage`: only add the image to the document (no node) and hand its asset id over (an image variable's value). */
-  | { kind: "import"; pickImage?: (assetId: string) => void }
+  /** `pickImage`: only add the image to the document (no node) and hand its asset id over (an image variable's value or image replacement). */
+  | { kind: "import"; pickImage?: (assetId: string) => void; title?: string; confirmLabel?: string }
   | { kind: "dropPdf"; fileName: string; pdfData: string; info: PdfInfo; center?: Point }
   | { kind: "export" }
-  | { kind: "saveAs"; dir?: string; name?: string; asTemplate?: boolean }
+  | { kind: "saveAs"; dir?: string; name?: string; asTemplate?: boolean; afterSave?: "close" }
   | { kind: "fileChanged"; path: string }
-  | { kind: "fileExists"; target: string; copy?: boolean }
+  | { kind: "fileExists"; target: string; copy?: boolean; afterSave?: "close" }
   | { kind: "recovery"; path: string }
-  /**
-   * `then`: what the user asked for once the document is dealt with. `close` (Ctrl+W): Guardar
-   * saves and closes. `switch` (opening another one): Guardar saves and the old document stays open
-   * on the server; No guardar always closes it dropping the changes (the only way to discard them).
-   */
-  | { kind: "unsaved"; path: string; mode: "close" | "switch"; then: () => Promise<void> }
+  /** Asking before closing a tab that has unsaved changes or was never saved to disk (`!persisted`). */
+  | { kind: "unsaved"; tabId: string; path: string; name: string; persisted: boolean }
   | { kind: "colorMode"; mode: ColorMode }
   | { kind: "document" }
   | { kind: "preferences" }
@@ -65,9 +64,6 @@ export type FlowsSnapshot = {
 };
 
 export type NewDocument = {
-  dir?: string;
-  /** When set, the new document is created inside Vector Cloud under this relative `.vct` id. */
-  cloudId?: string;
   name: string;
   width: number;
   height: number;
@@ -78,6 +74,7 @@ export type NewDocument = {
 
 export const RECENT_KEY = "vector.recent";
 export const LAST_DIR_KEY = "vector.lastDir";
+export const OPEN_TABS_KEY = "vector.openTabs";
 export const MAX_RECENT = 8;
 
 // ---------- paths (POSIX: the server runs on Linux) ----------
@@ -126,10 +123,10 @@ export function parseDocHash(hash: string): string | null {
   }
 }
 
-/** Updates the browser URL hash to reflect the open document without adding history entries. */
+/** Updates the browser URL hash to reflect the open disk document without adding history entries. */
 function writeDocHash(path: string | null): void {
   if (typeof window === "undefined" || !window.history?.replaceState) return;
-  const nextHash = path === null ? "" : encodeDocHash(path);
+  const nextHash = path === null || isUntitledPath(path) ? "" : encodeDocHash(path);
   if (window.location.hash === nextHash) return;
   const base = `${window.location.pathname}${window.location.search}`;
   try {
@@ -147,6 +144,14 @@ const codeOf = (e: unknown): string | undefined => (e instanceof HubError || e i
 function browserStorage(): Storage | null {
   try {
     return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function browserSessionStorage(): Storage | null {
+  try {
+    return globalThis.sessionStorage ?? null;
   } catch {
     return null;
   }
@@ -172,9 +177,25 @@ function writeItem(storage: Storage | null, key: string, value: string): void {
 function readRecent(storage: Storage | null): string[] {
   try {
     const v: unknown = JSON.parse(readItem(storage, RECENT_KEY) ?? "[]");
-    return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string").slice(0, MAX_RECENT) : [];
+    return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string" && !isUntitledPath(p)).slice(0, MAX_RECENT) : [];
   } catch {
     return [];
+  }
+}
+
+type SavedTabSession = { paths: string[]; active: string | null };
+
+function readSavedTabs(storage: Storage | null): SavedTabSession | null {
+  try {
+    const raw = readItem(storage, OPEN_TABS_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { paths?: unknown; active?: unknown };
+    if (!Array.isArray(v.paths)) return null;
+    const paths = v.paths.filter((p): p is string => typeof p === "string" && p.length > 0);
+    if (paths.length === 0) return null;
+    return { paths, active: typeof v.active === "string" ? v.active : null };
+  } catch {
+    return null;
   }
 }
 
@@ -183,6 +204,7 @@ export class FileFlows {
   private readonly listeners = new Set<() => void>();
   private lastRecovery: string | null;
   private lastPath: string | null;
+  private lastTabId: string | null;
   /** A save in flight: another one is not sent meanwhile. */
   private saving = false;
 
@@ -190,10 +212,13 @@ export class FileFlows {
     readonly store: DocStore,
     readonly api: FileApi,
     private readonly storage: Storage | null = browserStorage(),
+    private readonly session: Storage | null = browserSessionStorage(),
   ) {
     this.snap = { dialog: null, home: null, recent: readRecent(storage), cloud: null, server: null };
-    this.lastRecovery = store.getSnapshot().pendingRecovery;
-    this.lastPath = store.getSnapshot().path;
+    const s = store.getSnapshot();
+    this.lastRecovery = s.pendingRecovery;
+    this.lastPath = s.path;
+    this.lastTabId = s.activeTabId;
   }
 
   subscribe = (fn: () => void): (() => void) => {
@@ -205,29 +230,55 @@ export class FileFlows {
 
   /**
    * Starts following the store and asks the server for the home folder. Returns the stop function.
-   * A document that needs recovering shows its dialog. When the document goes away or changes
-   * under a dialog about it (Claude closed it, another client saved it elsewhere) the dialog goes
-   * too; an unsaved-changes dialog that was switching documents goes on with the switch.
+   * Restores tabs from URL hash / sessionStorage on page reload. A document that needs recovering
+   * shows its dialog. When the active tab changes under a document-scoped dialog, the dialog closes.
    */
   start(): () => void {
     let live = true;
+    let restoring = false;
+
+    const persistTabs = () => {
+      if (restoring) return;
+      const s = this.store.getSnapshot();
+      writeItem(
+        this.session,
+        OPEN_TABS_KEY,
+        JSON.stringify({ paths: s.tabs.map((t) => t.path), active: s.path }),
+      );
+    };
+
     const off = this.store.subscribe(() => {
       const s = this.store.getSnapshot();
       const p = s.pendingRecovery;
       if (p !== this.lastRecovery && p !== null) this.show({ kind: "recovery", path: p });
       this.lastRecovery = p;
-      if (s.path !== this.lastPath) {
+      const tabChanged = s.activeTabId !== this.lastTabId;
+      const pathChanged = s.path !== this.lastPath;
+      if (tabChanged || pathChanged) {
+        this.lastTabId = s.activeTabId;
         this.lastPath = s.path;
         writeDocHash(s.path);
-        this.documentChanged();
+        if (tabChanged) this.documentChanged();
       }
+      persistTabs();
     });
-    const currentPath = this.store.getSnapshot().path;
-    if (currentPath !== null) {
-      writeDocHash(currentPath);
+
+    const currentSnap = this.store.getSnapshot();
+    if (currentSnap.path !== null) {
+      writeDocHash(currentSnap.path);
     } else if (typeof window !== "undefined") {
       const hashPath = parseDocHash(window.location.hash);
-      if (hashPath !== null) {
+      const saved = readSavedTabs(this.session);
+      if (saved !== null) {
+        restoring = true;
+        void this.restoreTabs(saved, hashPath).finally(() => {
+          restoring = false;
+          if (!live) return;
+          persistTabs();
+          const s = this.store.getSnapshot();
+          if (s.path === null && s.pendingRecovery === null) writeDocHash(null);
+        });
+      } else if (hashPath !== null) {
         void this.load(hashPath).then(() => {
           if (!live) return;
           const s = this.store.getSnapshot();
@@ -235,6 +286,7 @@ export class FileFlows {
         });
       }
     }
+
     const onHashChange = () => {
       if (typeof window === "undefined") return;
       const target = parseDocHash(window.location.hash);
@@ -242,6 +294,7 @@ export class FileFlows {
       if (target !== null && target !== current) void this.openPath(target);
     };
     if (typeof window !== "undefined") window.addEventListener("hashchange", onHashChange);
+
     this.api.listDir().then(
       (l) => {
         if (live) this.update({ home: l.dir });
@@ -288,6 +341,33 @@ export class FileFlows {
     };
   }
 
+  private async restoreTabs(saved: SavedTabSession, hashPath: string | null): Promise<void> {
+    let liveUntitled: Set<string> | null = null;
+    if (saved.paths.some((p) => isUntitledPath(p)) && this.api.serverInfo) {
+      try {
+        const info = await this.api.serverInfo();
+        liveUntitled = new Set(info.openDocuments.map((d) => d.path).filter(isUntitledPath));
+      } catch {
+        liveUntitled = new Set();
+      }
+    }
+    for (const p of saved.paths) {
+      if (isUntitledPath(p)) {
+        if (liveUntitled?.has(p)) await this.store.attach(p);
+      } else {
+        await this.store.open(p).catch(() => undefined);
+      }
+    }
+    if (hashPath !== null) {
+      await this.load(hashPath);
+      return;
+    }
+    if (saved.active !== null) {
+      const match = this.store.getSnapshot().tabs.find((t) => t.path === saved.active);
+      if (match !== undefined) this.store.activateTab(match.id);
+    }
+  }
+
   private documentChanged(): void {
     const d = this.snap.dialog;
     if (d === null) return;
@@ -297,12 +377,10 @@ export class FileFlows {
       d.kind === "colorMode" ||
       d.kind === "import" ||
       d.kind === "dropPdf" ||
-      d.kind === "export"
-    )
+      d.kind === "export" ||
+      d.kind === "unsaved"
+    ) {
       this.dismiss();
-    else if (d.kind === "unsaved") {
-      this.dismiss();
-      if (d.mode === "switch") void d.then();
     }
   }
 
@@ -338,7 +416,7 @@ export class FileFlows {
   // ---------- recent ----------
 
   addRecent(path: string | null): void {
-    if (path === null) return;
+    if (path === null || isUntitledPath(path)) return;
     this.setRecent([path, ...this.snap.recent.filter((p) => p !== path)].slice(0, MAX_RECENT));
   }
 
@@ -351,13 +429,28 @@ export class FileFlows {
     this.update({ recent });
   }
 
-  // ---------- opening ----------
+  // ---------- tabs ----------
 
-  /** Opens `path` (after asking about unsaved changes in the current document). */
+  /** Commits any pending on-canvas text edit and switches to `tabId`. */
+  async selectTab(tabId: string): Promise<void> {
+    const pending = pendingGuards();
+    if (pending !== null) await pending;
+    this.store.activateTab(tabId);
+  }
+
+  // ---------- opening & creating ----------
+
+  /** Opens `path` in a new tab (or focuses its existing tab if already open). */
   async openPath(path: string): Promise<void> {
     this.dismiss();
-    if (path === this.store.getSnapshot().path) return;
-    await this.replaceCurrent(() => this.load(path));
+    const pending = pendingGuards();
+    if (pending !== null) await pending;
+    const existing = this.store.getSnapshot().tabs.find((t) => t.path === path);
+    if (existing !== undefined) {
+      this.store.activateTab(existing.id);
+      return;
+    }
+    await this.load(path);
   }
 
   /** Opens a recent document; one that no longer exists is reported and taken off the list. */
@@ -385,36 +478,20 @@ export class FileFlows {
     await this.openPath(path);
   }
 
+  /** Creates a new document in RAM (no file written to disk until the user saves) in a new tab. */
   async create(d: NewDocument): Promise<void> {
     this.dismiss();
-    let path: string;
-    if (d.cloudId !== undefined) {
-      if (!this.api.cloud) {
-        this.store.report({ kind: "error", code: "CLOUD_NOT_CONFIGURED", message: "la nube no está disponible" });
-        return;
+    const pending = pendingGuards();
+    if (pending !== null) await pending;
+    try {
+      if (d.template !== undefined) {
+        await this.store.fromTemplate(d.template, undefined, d.name);
+      } else {
+        await this.store.create({ name: d.name, width: d.width, height: d.height, colorMode: d.colorMode });
       }
-      try {
-        const target = await this.api.cloud.prepareTarget("project", d.cloudId);
-        path = target.path;
-      } catch (e) {
-        this.store.reportError(e);
-        return;
-      }
-    } else {
-      if (d.dir === undefined) return;
-      path = joinPath(d.dir, vctName(d.name));
+    } catch (e) {
+      this.store.reportError(e);
     }
-    await this.replaceCurrent(async () => {
-      try {
-        if (d.template !== undefined) await this.store.fromTemplate(d.template, path, d.name);
-        else await this.store.create({ path, name: d.name, width: d.width, height: d.height, colorMode: d.colorMode });
-      } catch (e) {
-        this.store.reportError(e);
-        return;
-      }
-      this.addRecent(this.store.getSnapshot().path);
-      if (d.cloudId !== undefined) void this.refreshCloud();
-    });
   }
 
   // ---------- cloud ----------
@@ -484,7 +561,13 @@ export class FileFlows {
   }
 
   /** Saves the current document to Mi Nube (`project`) or Plantillas globales (`template`). */
-  async saveToCloud(kind: CloudItemKind, id: string, overwrite = false, copy = false): Promise<void> {
+  async saveToCloud(
+    kind: CloudItemKind,
+    id: string,
+    overwrite = false,
+    copy = false,
+    afterSave?: "close",
+  ): Promise<void> {
     if (!this.api.cloud) return;
     this.dismiss();
     let targetPath: string;
@@ -495,7 +578,7 @@ export class FileFlows {
       this.store.reportError(e);
       return;
     }
-    await this.saveAs(targetPath, overwrite, copy);
+    await this.saveAs(targetPath, overwrite, copy, afterSave);
   }
 
   async resolveCloudConflict(kind: CloudItemKind, id: string, strategy: ConflictStrategy): Promise<void> {
@@ -534,21 +617,16 @@ export class FileFlows {
     else this.addRecent(s.path);
   }
 
-  /**
-   * Runs `next` (opening or creating another document) right away, unless the current document
-   * has unsaved changes: then after the unsaved-changes dialog. The current document is not
-   * closed on the server (Claude may have it open too); the store just stops following it.
-   */
-  private async replaceCurrent(next: () => Promise<void>): Promise<void> {
-    const s = this.store.getSnapshot();
-    if (s.path !== null && s.dirty) return this.show({ kind: "unsaved", path: s.path, mode: "switch", then: next });
-    await next();
-  }
-
   // ---------- saving ----------
 
   async save(): Promise<void> {
-    if (this.store.getSnapshot().path === null) return;
+    const s = this.store.getSnapshot();
+    if (s.path === null) return;
+    if (!s.persisted) {
+      const name = s.document?.name;
+      this.show({ kind: "saveAs", ...(name ? { name } : {}) });
+      return;
+    }
     await this.trySave({});
   }
 
@@ -558,17 +636,26 @@ export class FileFlows {
     await this.trySave({ force: true });
   }
 
-  async saveAs(target: string, overwrite = false, copy = false): Promise<void> {
+  async saveAs(target: string, overwrite = false, copy = false, afterSave?: "close"): Promise<void> {
     this.dismiss();
-    await this.trySave({
-      saveAs: target,
-      ...(overwrite ? { overwrite: true } : {}),
-      ...(copy ? { copy: true } : {}),
-    });
+    const ok = await this.trySave(
+      {
+        saveAs: target,
+        ...(overwrite ? { overwrite: true } : {}),
+        ...(copy ? { copy: true } : {}),
+      },
+      afterSave,
+    );
+    if (ok && afterSave === "close" && !copy) {
+      await this.closeQuietly(false);
+    }
   }
 
   /** Resolves true when saved; a conflict opens its dialog, other errors become a notice. */
-  private async trySave(opts: { saveAs?: string; force?: boolean; overwrite?: boolean; copy?: boolean }): Promise<boolean> {
+  private async trySave(
+    opts: { saveAs?: string; force?: boolean; overwrite?: boolean; copy?: boolean },
+    afterSave?: "close",
+  ): Promise<boolean> {
     if (this.saving) return false;
     const path = this.store.getSnapshot().path;
     this.saving = true;
@@ -578,7 +665,12 @@ export class FileFlows {
       const code = codeOf(e);
       if (code === "FILE_CHANGED" && path !== null) this.show({ kind: "fileChanged", path });
       else if (code === "FILE_EXISTS" && opts.saveAs !== undefined) {
-        this.show({ kind: "fileExists", target: opts.saveAs, ...(opts.copy ? { copy: true } : {}) });
+        this.show({
+          kind: "fileExists",
+          target: opts.saveAs,
+          ...(opts.copy ? { copy: true } : {}),
+          ...(afterSave ? { afterSave } : {}),
+        });
       } else this.store.reportError(e);
       return false;
     } finally {
@@ -596,38 +688,57 @@ export class FileFlows {
 
   // ---------- closing ----------
 
-  /** Ctrl+W: closes the document on the server; with unsaved changes, asks first. */
-  async close(): Promise<void> {
+  /** Ctrl+W: closes the active document (or `tabId` if specified); asks if dirty or not saved to disk. */
+  async close(tabId?: string): Promise<void> {
+    const pending = pendingGuards();
+    if (pending !== null) await pending;
     const s = this.store.getSnapshot();
-    if (s.path === null) return;
-    if (s.dirty) return this.show({ kind: "unsaved", path: s.path, mode: "close", then: () => Promise.resolve() });
-    await this.closeQuietly(false);
+    const tab = tabId !== undefined ? s.tabs.find((t) => t.id === tabId) : s.tabs.find((t) => t.id === s.activeTabId);
+    if (tab === undefined) return;
+    if (tab.dirty || !tab.persisted) {
+      if (tab.id !== s.activeTabId) this.store.activateTab(tab.id);
+      this.show({ kind: "unsaved", tabId: tab.id, path: tab.path, name: tab.name, persisted: tab.persisted });
+      return;
+    }
+    await this.closeQuietly(false, tab.path);
+  }
+
+  /** Alias for closing a specific tab from the tab bar. */
+  closeTab(tabId: string): Promise<void> {
+    return this.close(tabId);
   }
 
   /**
-   * The unsaved-changes dialog's answers: Guardar saves (then closes, for Ctrl+W, or goes on with
-   * the switch); No guardar closes dropping the changes, then goes on.
+   * The unsaved-changes dialog's answers:
+   * - For a persisted document: saves in place and closes.
+   * - For an in-RAM document (`!persisted`): opens `SaveAsDialog` with `afterSave: "close"`.
    */
   async closeSaving(): Promise<void> {
     const d = this.snap.dialog;
     if (d?.kind !== "unsaved") return;
     this.dismiss();
+    if (!d.persisted) {
+      this.store.activateTab(d.tabId);
+      this.show({ kind: "saveAs", name: d.name, afterSave: "close" });
+      return;
+    }
     if (!(await this.trySave({}))) return;
-    if (d.mode === "close" && !(await this.closeQuietly(false))) return;
-    await d.then();
+    await this.closeQuietly(false, d.path);
   }
 
   async closeDiscarding(): Promise<void> {
     const d = this.snap.dialog;
     if (d?.kind !== "unsaved") return;
     this.dismiss();
-    if (await this.closeQuietly(true)) await d.then();
+    await this.closeQuietly(true, d.path);
   }
 
   /** Resolves true once the document is closed (NOT_OPEN: someone else already closed it). */
-  private async closeQuietly(discard: boolean): Promise<boolean> {
+  private async closeQuietly(discard: boolean, targetPath?: string): Promise<boolean> {
     try {
-      await this.store.close(discard || undefined);
+      const isCurrent = targetPath === undefined || targetPath === this.store.getSnapshot().path;
+      if (isCurrent) await this.store.close(discard || undefined);
+      else await this.store.close(discard || undefined, targetPath);
       return true;
     } catch (e) {
       if (codeOf(e) === "NOT_OPEN") return true;

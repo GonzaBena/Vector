@@ -165,6 +165,8 @@ export async function fetchFont(family: string, weight: number, style: "normal" 
 export type OpenDocumentInfo = {
   path: string;
   dirty: boolean;
+  name?: string;
+  unsaved?: boolean;
   openedBy?: "mcp" | "editor";
   mcpActive?: boolean;
   mcpClient?: string;

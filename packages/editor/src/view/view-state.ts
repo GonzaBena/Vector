@@ -6,6 +6,7 @@ import { Preferences, type PreferencesData } from "./preferences";
 import { Viewport } from "./viewport";
 
 export type ZoomMode = "in" | "out";
+export type TabCamera = { zoom: number; panX: number; panY: number };
 
 export type ViewSnapshot = {
   zoom: number;
@@ -64,6 +65,7 @@ export class ViewState {
   readonly prefs: Preferences;
   /** How the side panel is laid out (its width; later, which sections it shows). */
   readonly layout: LayoutState;
+  private readonly tabCameras = new Map<string, TabCamera>();
   private snap: ViewSnapshot;
   private readonly listeners = new Set<() => void>();
 
@@ -136,6 +138,18 @@ export class ViewState {
 
   toggleGrid(): void {
     this.update({ grid: !this.snap.grid });
+  }
+
+  saveTabCamera(tabId: string, cam: TabCamera): void {
+    this.tabCameras.set(tabId, { zoom: cam.zoom, panX: cam.panX, panY: cam.panY });
+  }
+
+  getTabCamera(tabId: string): TabCamera | undefined {
+    return this.tabCameras.get(tabId);
+  }
+
+  deleteTabCamera(tabId: string): void {
+    this.tabCameras.delete(tabId);
   }
 
   private update(patch: Partial<ViewSnapshot>): void {

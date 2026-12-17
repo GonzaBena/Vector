@@ -62,10 +62,19 @@ export class AssetCache {
   private disposed = false;
   private placeholder: unknown;
 
+  path: string;
+
   constructor(
-    readonly path: string,
+    path: string,
     private readonly deps: AssetDeps = DEFAULT_DEPS,
-  ) {}
+  ) {
+    this.path = path;
+  }
+
+  /** Updates the document key after a `Save As` re-keys an open session (e.g. `untitled:` → disk). */
+  setPath(path: string): void {
+    this.path = path;
+  }
 
   /** Some download is still in flight. */
   get loading(): boolean {

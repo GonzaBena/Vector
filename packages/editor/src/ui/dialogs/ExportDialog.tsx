@@ -26,16 +26,20 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
   const store = flows.store;
   const snap = store.getSnapshot();
   const docPath = snap.path ?? "";
+  const persisted = snap.persisted && docPath !== "";
   const page = snap.document?.page ?? { width: 0, height: 0 };
   const [format, setFormat] = useState<ExportFormat>("pdf");
   const [dpiText, setDpiText] = useState("150");
   const [refs, setRefs] = useState(false);
-  const [name, setName] = useState(() => withExt(stem(baseName(docPath)), "pdf"));
+  const [name, setName] = useState(() =>
+    withExt(persisted ? stem(baseName(docPath)) : (snap.document?.name?.trim() || "sin-titulo"), "pdf"),
+  );
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const kind = FORMATS.find((f) => f.id === format)!.kind;
-  const folder = useFolder(flows, flows.getItem(exportDirKey(docPath)) ?? dirName(docPath), {
+  const initialDir = persisted ? (flows.getItem(exportDirKey(docPath)) ?? dirName(docPath)) : flows.lastDir;
+  const folder = useFolder(flows, initialDir, {
     kinds: [kind],
     remember: () => {},
   });

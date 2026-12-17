@@ -45,7 +45,16 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
         />
       );
     case "import":
-      return <ImportDialog flows={flows} view={view} selection={selection} {...(d.pickImage ? { pickImage: d.pickImage } : {})} />;
+      return (
+        <ImportDialog
+          flows={flows}
+          view={view}
+          selection={selection}
+          {...(d.pickImage ? { pickImage: d.pickImage } : {})}
+          {...(d.title !== undefined ? { title: d.title } : {})}
+          {...(d.confirmLabel !== undefined ? { confirmLabel: d.confirmLabel } : {})}
+        />
+      );
     case "dropPdf":
       return (
         <DropPdfDialog
@@ -60,28 +69,38 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
     case "export":
       return <ExportDialog flows={flows} />;
     case "saveAs": {
-      const path = flows.store.getSnapshot().path;
-      const dir = d.dir ?? (path === null ? undefined : dirName(path));
-      const name = d.name ?? (path === null ? undefined : stem(baseName(path)));
+      const snap = flows.store.getSnapshot();
+      const path = snap.path;
+      const persisted = snap.persisted && path !== null;
+      const dir = d.dir ?? (persisted ? dirName(path) : flows.lastDir);
+      const name = d.name ?? (persisted ? stem(baseName(path)) : (snap.document?.name ?? "sin-titulo"));
       // A new key per request: coming back from "Ya existe" starts over with the name typed.
       return (
         <SaveAsDialog
-          key={`${d.asTemplate ? "tpl" : "doc"}/${dir}/${name}`}
+          key={`${d.asTemplate ? "tpl" : "doc"}/${d.afterSave ?? ""}/${dir}/${name}`}
           flows={flows}
           {...(dir === undefined ? {} : { dir })}
           {...(name === undefined ? {} : { name })}
           {...(d.asTemplate ? { asTemplate: true } : {})}
+          {...(d.afterSave ? { afterSave: d.afterSave } : {})}
         />
       );
     }
     case "fileChanged":
       return <FileChangedDialog flows={flows} path={d.path} />;
     case "fileExists":
-      return <FileExistsDialog flows={flows} target={d.target} {...(d.copy ? { copy: true } : {})} />;
+      return (
+        <FileExistsDialog
+          flows={flows}
+          target={d.target}
+          {...(d.copy ? { copy: true } : {})}
+          {...(d.afterSave ? { afterSave: d.afterSave } : {})}
+        />
+      );
     case "recovery":
       return <RecoveryDialog key={d.path} flows={flows} path={d.path} />;
     case "unsaved":
-      return <UnsavedCloseDialog flows={flows} path={d.path} />;
+      return <UnsavedCloseDialog flows={flows} path={d.path} name={d.name} persisted={d.persisted} />;
     case "colorMode":
       return <ColorModeDialog flows={flows} mode={d.mode} />;
     case "document":

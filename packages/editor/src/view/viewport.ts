@@ -94,6 +94,14 @@ export class Viewport {
     this.changed();
   }
 
+  /** Restores a saved camera (`zoom`, `panX`, `panY`) when switching back to an open document tab. */
+  restore(cam: { zoom: number; panX: number; panY: number }): void {
+    this.zoom = clampZoom(cam.zoom);
+    this.panX = cam.panX;
+    this.panY = cam.panY;
+    this.changed();
+  }
+
   onChange(fn: () => void): () => void {
     this.listeners.add(fn);
     return () => void this.listeners.delete(fn);

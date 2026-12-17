@@ -1,12 +1,22 @@
 import { baseName, type FileFlows } from "../../actions/file";
 import { Dialog } from "./Dialog";
 
-/** Closing (or leaving) a document with unsaved changes: Guardar, No guardar (`close(true)`) or Cancelar. */
-export function UnsavedCloseDialog({ flows, path }: { flows: FileFlows; path: string }) {
-  const name = baseName(path);
+/** Closing a document with unsaved changes or never saved to disk: Guardar / Guardar…, No guardar or Cancelar. */
+export function UnsavedCloseDialog({
+  flows,
+  path,
+  name,
+  persisted,
+}: {
+  flows: FileFlows;
+  path: string;
+  name: string;
+  persisted: boolean;
+}) {
+  const displayName = persisted ? baseName(path) : name;
   return (
     <Dialog
-      title="¿Guardar los cambios?"
+      title={persisted ? "¿Guardar los cambios?" : "¿Guardar antes de cerrar?"}
       onCancel={() => flows.dismiss()}
       onDefault={() => void flows.closeSaving()}
       footer={
@@ -18,17 +28,28 @@ export function UnsavedCloseDialog({ flows, path }: { flows: FileFlows; path: st
             Cancelar
           </button>
           <button type="button" className="btn pri" data-autofocus onClick={() => void flows.closeSaving()}>
-            Guardar
+            {persisted ? "Guardar" : "Guardar…"}
           </button>
         </>
       }
     >
-      <p>
-        <b>{name}</b> tiene cambios sin guardar.
-      </p>
-      <p>
-        Si no los guardás, quedan solo en <code>{`${name}.autosave.discarded`}</code>.
-      </p>
+      {persisted ? (
+        <>
+          <p>
+            <b>{displayName}</b> tiene cambios sin guardar.
+          </p>
+          <p>
+            Si no los guardás, quedan solo en <code>{`${displayName}.autosave.discarded`}</code>.
+          </p>
+        </>
+      ) : (
+        <>
+          <p>
+            <b>{displayName}</b> todavía no fue guardado en disco.
+          </p>
+          <p>Si lo cerrás sin guardar, el documento se perderá.</p>
+        </>
+      )}
     </Dialog>
   );
 }

@@ -3,7 +3,7 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { readVct, TraceOptionsSchema, type ColorMode } from "@vector/core";
-import { canonicalPath } from "./paths";
+import { canonicalPath, isDocPath, isUntitledPath } from "./paths";
 import { discoverCloudServers, type CloudPairingManager } from "./cloud/pairing";
 import { CloudError, normalizeEtag, type CloudItemKind } from "./cloud/storage";
 import type { CloudSyncManager, ConflictStrategy } from "./cloud/sync";
@@ -22,7 +22,15 @@ export type ServerInfo = {
   cloudEnabled?: boolean;
   cloudMcpEnabled?: boolean;
   projectDir?: string;
-  openDocuments: { path: string; dirty: boolean; openedBy?: OperationSource; mcpActive?: boolean; mcpClient?: string }[];
+  openDocuments: {
+    path: string;
+    dirty: boolean;
+    name?: string;
+    unsaved?: boolean;
+    openedBy?: OperationSource;
+    mcpActive?: boolean;
+    mcpClient?: string;
+  }[];
   mcpClients: number;
   mcpClientNames?: string[];
   editorClients: number;
@@ -269,6 +277,13 @@ async function vctParam(params: URLSearchParams): Promise<string> {
   return canonicalPath(path);
 }
 
+async function docSessionParam(params: URLSearchParams): Promise<string> {
+  const raw = params.get("path");
+  if (raw === null || raw === "") throw new ApiError(400, "INVALID_PATH", "falta path");
+  if (isUntitledPath(raw)) return raw;
+  return vctParam(params);
+}
+
 function stringParam(params: URLSearchParams, name: string): string {
   const v = params.get(name);
   if (v === null || v === "") throw new ApiError(400, "INVALID_OPERATION", `falta ${name}`);
@@ -413,8 +428,8 @@ export async function handleApi(
           const body = await readJsonBody(opts.req!, 64 * 1024);
           const rawPath = body["path"];
           const nodeId = body["nodeId"];
-          if (typeof rawPath !== "string" || !isAbsolute(rawPath) || !/\.vctt?$/i.test(rawPath)) {
-            throw new ApiError(400, "INVALID_PATH", "path debe ser un archivo .vct/.vctt absoluto");
+          if (typeof rawPath !== "string" || !isDocPath(rawPath)) {
+            throw new ApiError(400, "INVALID_PATH", "path debe ser un archivo .vct/.vctt absoluto o un documento en memoria");
           }
           if (typeof nodeId !== "string" || nodeId.trim() === "") {
             throw new ApiError(400, "INVALID_OPERATION", "falta nodeId");
@@ -423,7 +438,7 @@ export async function handleApi(
           if (parsedOpts !== undefined && !parsedOpts.success) {
             throw new ApiError(400, "INVALID_OPERATION", parsedOpts.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
           }
-          const canon = await canonicalPath(resolve(rawPath));
+          const canon = isUntitledPath(rawPath) ? rawPath : await canonicalPath(resolve(rawPath));
           const preview = await workspace.tracePreview(canon, nodeId, parsedOpts?.data);
           return sendJson(res, 200, preview);
         }
@@ -567,12 +582,12 @@ export async function handleApi(
         return sendBytes(res, "image/png", png, { etag: `"${etag}"` });
       }
       case "/api/doc/asset": {
-        const path = await vctParam(params);
+        const path = await docSessionParam(params);
         const { bytes, mime } = await openAsset(workspace, path, stringParam(params, "id"));
         return sendBytes(res, mime, bytes);
       }
       case "/api/doc/reference": {
-        const path = await vctParam(params);
+        const path = await docSessionParam(params);
         const asset = stringParam(params, "asset");
         const page = pageParam(params);
         const dpi = dpiParam(params);

@@ -64,24 +64,43 @@ async function blur(page: Page): Promise<void> {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 }
 
+async function createAndSave(
+  page: import("@playwright/test").Page,
+  dir: string,
+  name: string,
+  opts: { width?: string; height?: string; mode?: "CMYK" | "RGB" } = {},
+): Promise<void> {
+  await page.getByRole("button", { name: "Nuevo…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Nuevo documento" });
+  await dialog.getByRole("textbox", { name: "Nombre", exact: true }).fill(name);
+  await dialog.getByRole("textbox", { name: "Ancho", exact: true }).fill(opts.width ?? "297");
+  await dialog.getByRole("textbox", { name: "Alto", exact: true }).fill(opts.height ?? "210");
+  if (opts.mode) await dialog.getByRole("button", { name: opts.mode }).click();
+  await dialog.getByRole("button", { name: "Crear" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveTitle(`• ${name} (sin guardar) — Vector`);
+
+  // First Ctrl+S opens Guardar como… to persist the in-RAM document to disk.
+  await page.keyboard.press("Control+s");
+  const saveAs = page.getByRole("dialog", { name: "Guardar como" });
+  const carpeta = saveAs.getByRole("textbox", { name: "Carpeta", exact: true });
+  await expect(carpeta).not.toHaveValue("");
+  await carpeta.fill(dir);
+  await carpeta.press("Enter");
+  await saveAs.getByRole("textbox", { name: "Nombre", exact: true }).fill(name);
+  await expect(saveAs.getByText(`Se guarda en ${join(dir, `${name}.vct`)}`)).toBeVisible();
+  await saveAs.getByRole("button", { name: "Guardar" }).click();
+  await expect(saveAs).toBeHidden();
+  await expect(page).toHaveTitle(`${name}.vct — Vector`);
+}
+
 test("draw, move, color and save a rectangle; Claude's edit shows up and Ctrl+Z takes it out", async ({ page }) => {
   const dir = await tmp();
   const path = join(dir, "caja.vct");
   await page.goto(server.url);
 
-  // 1. Nuevo: CMYK, 297 × 210 mm, in the temp folder.
-  await page.getByRole("button", { name: "Nuevo…" }).click();
-  const dialog = page.getByRole("dialog", { name: "Nuevo documento" });
-  await dialog.getByRole("textbox", { name: "Nombre", exact: true }).fill("caja");
-  await dialog.getByRole("textbox", { name: "Ancho", exact: true }).fill("297");
-  await dialog.getByRole("textbox", { name: "Alto", exact: true }).fill("210");
-  await dialog.getByRole("button", { name: "CMYK" }).click();
-  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).fill(dir);
-  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).press("Enter");
-  await expect(dialog.getByText(/Se crea .*caja\.vct/)).toBeVisible();
-  await dialog.getByRole("button", { name: "Crear" }).click();
-  await expect(dialog).toBeHidden();
-  await expect(page).toHaveTitle("caja.vct — Vector");
+  // 1. Nuevo (en RAM) + primer Ctrl+S (Guardar como) en la carpeta temporal.
+  await createAndSave(page, dir, "caja", { width: "297", height: "210", mode: "CMYK" });
 
   const mcp = await McpClient.connect(server);
   const created = await serverState(mcp, path);
@@ -189,17 +208,7 @@ test("import, clip mask, text with variable, pen path, copy/paste, save and expo
   await copyFile(redPng, join(dir, "rojo.png"));
   await page.goto(server.url);
 
-  await page.getByRole("button", { name: "Nuevo…" }).click();
-  const dialog = page.getByRole("dialog", { name: "Nuevo documento" });
-  await dialog.getByRole("textbox", { name: "Nombre", exact: true }).fill("caja2");
-  await dialog.getByRole("textbox", { name: "Ancho", exact: true }).fill("297");
-  await dialog.getByRole("textbox", { name: "Alto", exact: true }).fill("210");
-  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).fill(dir);
-  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).press("Enter");
-  await expect(dialog.getByText(/Se crea .*caja2\.vct/)).toBeVisible();
-  await dialog.getByRole("button", { name: "Crear" }).click();
-  await expect(dialog).toBeHidden();
-  await expect(page).toHaveTitle("caja2.vct — Vector");
+  await createAndSave(page, dir, "caja2", { width: "297", height: "210" });
   const mcp = await McpClient.connect(server);
 
   // 1. Archivo › Importar: the PNG from the temp folder.
@@ -331,17 +340,8 @@ test("3c polish: preferences, context menu, layer drag reorder, continue open pe
   const path = join(dir, "polish.vct");
   await page.goto(server.url);
 
-  // Create a new document.
-  await page.getByRole("button", { name: "Nuevo…" }).click();
-  const dialog = page.getByRole("dialog", { name: "Nuevo documento" });
-  await dialog.getByRole("textbox", { name: "Nombre", exact: true }).fill("polish");
-  await dialog.getByRole("textbox", { name: "Ancho", exact: true }).fill("297");
-  await dialog.getByRole("textbox", { name: "Alto", exact: true }).fill("210");
-  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).fill(dir);
-  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).press("Enter");
-  await expect(dialog.getByText(/Se crea .*polish\.vct/)).toBeVisible();
-  await dialog.getByRole("button", { name: "Crear" }).click();
-  await expect(dialog).toBeHidden();
+  // Create and save a new document.
+  await createAndSave(page, dir, "polish", { width: "297", height: "210" });
   const mcp = await McpClient.connect(server);
 
   // 1. Preferences (Ctrl+,): set arrow step to 2 mm and verify nudge moves by 2 mm.
@@ -456,16 +456,7 @@ test("plan 4: hide a panel section, drag a guide from the ruler and change the c
   const dir = await tmp();
   const path = join(dir, "plan4.vct");
   await page.goto(server.url);
-  await page.getByRole("button", { name: "Nuevo…" }).click();
-  const dialog = page.getByRole("dialog", { name: "Nuevo documento" });
-  await dialog.getByRole("textbox", { name: "Nombre", exact: true }).fill("plan4");
-  await dialog.getByRole("textbox", { name: "Ancho", exact: true }).fill("297");
-  await dialog.getByRole("textbox", { name: "Alto", exact: true }).fill("210");
-  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).fill(dir);
-  await dialog.getByRole("textbox", { name: "Carpeta", exact: true }).press("Enter");
-  await expect(dialog.getByText(/Se crea .*plan4\.vct/)).toBeVisible();
-  await dialog.getByRole("button", { name: "Crear" }).click();
-  await expect(dialog).toBeHidden();
+  await createAndSave(page, dir, "plan4", { width: "297", height: "210" });
   const mcp = await McpClient.connect(server);
   const menus = page.getByRole("navigation", { name: "Menú principal" });
 
@@ -495,4 +486,54 @@ test("plan 4: hide a panel section, drag a guide from the ruler and change the c
   await size.getByRole("textbox", { name: "Alto", exact: true }).blur();
   await size.getByRole("button", { name: "Aceptar" }).click();
   await expect.poll(async () => (await serverState(mcp, path)).document.page).toMatchObject({ width: 200, height: 100 });
+});
+
+test("in-RAM new documents, unsaved close prompt, and multi-tab bar above the top ruler", async ({ page }) => {
+  const dir = await tmp();
+  await page.goto(server.url);
+
+  // 1. Create first document in RAM (no folder picker, marked unsaved).
+  await page.getByRole("button", { name: "Nuevo…" }).click();
+  const dlg1 = page.getByRole("dialog", { name: "Nuevo documento" });
+  await expect(dlg1.getByRole("textbox", { name: "Carpeta", exact: true })).toHaveCount(0);
+  await dlg1.getByRole("button", { name: "Crear" }).click();
+  await expect(dlg1).toBeHidden();
+  await expect(page).toHaveTitle("• Sin título 1 (sin guardar) — Vector");
+
+  // Tab bar sits directly above the top ruler.
+  const tabBar = page.getByRole("tablist", { name: "Documentos abiertos" });
+  await expect(tabBar).toBeVisible();
+  const tabBox = (await tabBar.boundingBox())!;
+  const topRulerBox = (await page.locator(".ruler-top").boundingBox())!;
+  expect(tabBox.y + tabBox.height).toBeLessThanOrEqual(topRulerBox.y + 1);
+
+  // 2. Create a second in-RAM document via the `+` button in the tab bar (both stay open).
+  await tabBar.getByRole("button", { name: "Nuevo documento" }).click();
+  const dlg2 = page.getByRole("dialog", { name: "Nuevo documento" });
+  await expect(dlg2.getByRole("textbox", { name: "Nombre", exact: true })).toHaveValue("Sin título 2");
+  await dlg2.getByRole("button", { name: "Crear" }).click();
+  await expect(dlg2).toBeHidden();
+  await expect(tabBar.getByRole("tab")).toHaveCount(2);
+
+  // 3. Switch back to Tab 1 and save it to disk via Ctrl+S -> Guardar como.
+  await tabBar.getByRole("tab", { name: /Sin título 1/ }).click();
+  await expect(page).toHaveTitle("• Sin título 1 (sin guardar) — Vector");
+  await page.keyboard.press("Control+s");
+  const saveAs = page.getByRole("dialog", { name: "Guardar como" });
+  await saveAs.getByRole("textbox", { name: "Carpeta", exact: true }).fill(dir);
+  await saveAs.getByRole("textbox", { name: "Carpeta", exact: true }).press("Enter");
+  await saveAs.getByRole("textbox", { name: "Nombre", exact: true }).fill("primero");
+  await expect(saveAs.getByText(`Se guarda en ${join(dir, "primero.vct")}`)).toBeVisible();
+  await saveAs.getByRole("button", { name: "Guardar" }).click();
+  await expect(saveAs).toBeHidden();
+  await expect(page).toHaveTitle("primero.vct — Vector");
+
+  // 4. Close the unsaved second tab -> prompts "¿Guardar antes de cerrar?" -> No guardar discards it.
+  await tabBar.getByRole("button", { name: "Cerrar Sin título 2" }).click();
+  const ask = page.getByRole("dialog", { name: "¿Guardar antes de cerrar?" });
+  await expect(ask).toBeVisible();
+  await ask.getByRole("button", { name: "No guardar" }).click();
+  await expect(ask).toBeHidden();
+  await expect(tabBar.getByRole("tab")).toHaveCount(1);
+  await expect(page).toHaveTitle("primero.vct — Vector");
 });

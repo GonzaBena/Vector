@@ -120,16 +120,19 @@ export class DocumentSession {
   private readonly bytes: Map<string, Uint8Array>;
   private readonly preview: Uint8Array | undefined;
   private isDirty = false;
+  private isPersisted: boolean;
   private ver = 0;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     file: VctFile,
     private readonly deps: SessionDeps,
+    opts: { persisted?: boolean } = {},
   ) {
     this.history = new History(file.document);
     this.bytes = new Map(file.assets);
     this.preview = file.preview;
+    this.isPersisted = opts.persisted ?? true;
   }
 
   get file(): VctFile {
@@ -146,6 +149,10 @@ export class DocumentSession {
     return this.isDirty;
   }
 
+  get persisted(): boolean {
+    return this.isPersisted;
+  }
+
   /** 0 when opened; +1 for every change of the document (edit, undo, redo, embedFonts). */
   get version(): number {
     return this.ver;
@@ -159,6 +166,7 @@ export class DocumentSession {
   /** Called by the Workspace after a successful save. */
   markSaved(): void {
     this.isDirty = false;
+    this.isPersisted = true;
   }
 
   /** Called by the Workspace when the content differs from disk without an edit (a recovered autosave). */
@@ -194,6 +202,7 @@ export class DocumentSession {
           document: this.doc,
           version: this.ver,
           dirty: this.isDirty,
+          persisted: this.isPersisted,
           canUndo: this.history.canUndo(),
           canRedo: this.history.canRedo(),
         };

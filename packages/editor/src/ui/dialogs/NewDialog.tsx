@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ColorMode } from "@vector/core";
-import { baseName, joinPath, stem, tildePath, vctName, type FileFlows } from "../../actions/file";
+import { baseName, joinPath, stem, type FileFlows } from "../../actions/file";
 import type { CloudIndexEntry, DirEntry } from "../../net/api";
 import { Affix, filtered, useRefuse } from "../Field";
 import { formatLength, size } from "../fields";
@@ -11,11 +11,11 @@ import { FolderBrowser, useFolder } from "./FolderBrowser";
 const QUICK_NEW_PRESETS = ["a4-l", "a4-p", "a3-l", "a5-p", "letter-p", "sq-200"] as const;
 
 const BAD_NAME = /[/\0]/;
-const BAD_FOLDER = /(^\/|\/$|\.\.|\\|\0)/;
 
 /**
- * *Nuevo documento*: name, size in mm (297 × 210), color mode (CMYK), destination (Local or Mi Nube)
- * and, optionally, a global cloud template or local `.vctt`/`.vct` template.
+ * *Nuevo documento*: name, size in mm (297 × 210), color mode (CMYK) and, optionally, a global
+ * cloud template or local `.vctt`/`.vct` template. Creates the document in RAM (no disk file until
+ * the user saves).
  */
 export function NewDialog({
   flows,
@@ -26,14 +26,9 @@ export function NewDialog({
   initialTemplate?: string;
   initialPreset?: string;
 }) {
-  const snap = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
-  const cloudEnabled = flows.api.cloud !== undefined && snap.cloud?.enabled === true;
   const startPreset = initialPreset ? PAGE_PRESETS.find((p) => p.id === initialPreset) : undefined;
 
-  const folder = useFolder(flows);
-  const [dest, setDest] = useState<"local" | "cloud">("local");
-  const [cloudFolder, setCloudFolder] = useState("");
-  const [name, setName] = useState("sin-titulo");
+  const [name, setName] = useState(() => flows.store.nextUntitledName());
   const [width, setWidth] = useState(() => (startPreset ? formatLength(startPreset.width) : "297"));
   const [height, setHeight] = useState(() => (startPreset ? formatLength(startPreset.height) : "210"));
   const [mode, setMode] = useState<ColorMode>("cmyk");
@@ -56,26 +51,17 @@ export function NewDialog({
     };
   }, [flows]);
 
-  const dir = folder.listing?.dir;
   const nameText = stem(name.trim());
-  const fileName = vctName(nameText);
-  const cleanCloudFolder = cloudFolder.trim().replace(/^\/+|\/+$/g, "");
-  const cloudFolderOk = cleanCloudFolder === "" || !BAD_FOLDER.test(cleanCloudFolder);
-  const cloudId = cleanCloudFolder === "" ? fileName : `${cleanCloudFolder}/${fileName}`;
-
-  const existsLocal = dest === "local" && (folder.listing?.entries.some((e) => e.name === fileName) ?? false);
-  const nameOk = nameText !== "" && !BAD_NAME.test(nameText) && nameText !== "." && nameText !== ".." && !existsLocal;
+  const nameOk = nameText !== "" && !BAD_NAME.test(nameText) && nameText !== "." && nameText !== "..";
   const w = size.parse(width);
   const h = size.parse(height);
   const sizeOk = (n: number | null) => n !== null && n > 0;
   const templateOk = !useTemplate || template !== null;
-  const destOk = dest === "cloud" ? cloudEnabled && cloudFolderOk : dir !== undefined;
-  const ok = destOk && nameOk && templateOk && (useTemplate || (sizeOk(w) && sizeOk(h)));
+  const ok = nameOk && templateOk && (useTemplate || (sizeOk(w) && sizeOk(h)));
 
   const create = () => {
     if (!ok) return;
     void flows.create({
-      ...(dest === "cloud" ? { cloudId } : { dir: dir! }),
       name: nameText,
       width: w ?? 0,
       height: h ?? 0,
@@ -107,7 +93,6 @@ export function NewDialog({
   return (
     <Dialog
       title="Nuevo documento"
-      className="xl"
       onCancel={() => flows.dismiss()}
       onDefault={create}
       canDefault={ok}
@@ -122,188 +107,136 @@ export function NewDialog({
         </>
       }
     >
-      <div className="dlg-cols">
-        <div className="dlg-col">
-          <label className="lbl">
-            Nombre
-            <input
-              className="vin"
-              data-autofocus
-              value={name}
-              spellCheck={false}
-              aria-invalid={!nameOk}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          {existsLocal && <div className="field-error">Ya existe un archivo con ese nombre en esta carpeta</div>}
+      <label className="lbl">
+        Nombre
+        <input
+          className="vin"
+          data-autofocus
+          value={name}
+          spellCheck={false}
+          aria-invalid={!nameOk}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
 
-          <div className="dlg-card">
-            <div className="dlg-card-title">Página y color</div>
-            <div className="preset-pills" role="group" aria-label="Formatos rápidos">
-              {QUICK_NEW_PRESETS.map((id) => {
-                const p = PAGE_PRESETS.find((x) => x.id === id);
-                if (!p) return null;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    disabled={useTemplate}
-                    className={activePreset === p.id ? "preset-pill active" : "preset-pill"}
-                    onClick={() => {
-                      setWidth(formatLength(p.width));
-                      setHeight(formatLength(p.height));
-                    }}
-                  >
-                    {p.label.split(" (")[0]}
-                  </button>
-                );
-              })}
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
-              <SizeInput label="Ancho" text={width} setText={setWidth} disabled={useTemplate} ok={useTemplate || sizeOk(w)} />
-              <SizeInput label="Alto" text={height} setText={setHeight} disabled={useTemplate} ok={useTemplate || sizeOk(h)} />
+      <div className="dlg-card">
+        <div className="dlg-card-title">Página y color</div>
+        <div className="preset-pills" role="group" aria-label="Formatos rápidos">
+          {QUICK_NEW_PRESETS.map((id) => {
+            const p = PAGE_PRESETS.find((x) => x.id === id);
+            if (!p) return null;
+            return (
               <button
+                key={p.id}
                 type="button"
-                className="btn"
-                style={{ height: 30, padding: "0 9px" }}
-                aria-label="Invertir orientación"
-                title="Invertir orientación"
-                disabled={useTemplate || width === height}
+                disabled={useTemplate}
+                className={activePreset === p.id ? "preset-pill active" : "preset-pill"}
                 onClick={() => {
-                  const prevW = width;
-                  setWidth(height);
-                  setHeight(prevW);
+                  setWidth(formatLength(p.width));
+                  setHeight(formatLength(p.height));
                 }}
               >
-                ⇄
+                {p.label.split(" (")[0]}
               </button>
-            </div>
-            <div className="lbl" role="group" aria-label="Modo de color">
-              Modo de color
-              <div className="seg-group">
-                {(["rgb", "cmyk"] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    className="seg-btn"
-                    aria-pressed={mode === m}
-                    disabled={useTemplate}
-                    onClick={() => setMode(m)}
-                  >
-                    {m === "rgb" ? "RGB" : "CMYK"}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {globalTemplates.length > 0 && (
-            <div className="lbl">
-              Plantillas globales
-              <div className="cloud-tpl-strip" role="listbox" aria-label="Plantillas globales">
-                {globalTemplates.map((t) => {
-                  const active = useTemplate && template === t.localPath;
-                  const preview = t.hasPreview && flows.api.cloud ? flows.api.cloud.previewUrl("template", t.id, t.localHash) : null;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      className={`cloud-tpl-chip${active ? " selected" : ""}`}
-                      onClick={() => {
-                        if (active) {
-                          setUseTemplate(false);
-                          setTemplate(null);
-                        } else if (t.localPath) {
-                          setTemplate(t.localPath);
-                          setUseTemplate(true);
-                        }
-                      }}
-                    >
-                      {preview && <img src={preview} alt="" loading="lazy" decoding="async" />}
-                      <span>
-                        <b>{stem(t.name)}</b>
-                        <small>
-                          {Math.round(t.widthMm)}×{Math.round(t.heightMm)} mm · {t.colorMode.toUpperCase()}
-                        </small>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div className="template-row">
-            <label className="chk">
-              <input
-                type="checkbox"
-                checked={useTemplate}
-                onChange={(e) => {
-                  if (e.target.checked && template === null) setPicking(true);
-                  else setUseTemplate(e.target.checked);
-                }}
-              />
-              {template === null ? "Desde plantilla" : `Desde plantilla: ${baseName(template)}`}
-            </label>
-            {template !== null && (
-              <button type="button" className="btn" onClick={() => setPicking(true)}>
-                Elegir otra…
-              </button>
-            )}
-          </div>
+            );
+          })}
         </div>
-
-        <div className="dlg-col">
-          <div className="lbl">
-            Guardar en
-            {cloudEnabled && (
-              <div className="seg-group">
-                <button
-                  type="button"
-                  className="seg-btn"
-                  aria-pressed={dest === "local"}
-                  onClick={() => setDest("local")}
-                >
-                  Local
-                </button>
-                <button
-                  type="button"
-                  className="seg-btn"
-                  aria-pressed={dest === "cloud"}
-                  onClick={() => setDest("cloud")}
-                >
-                  Mi Nube
-                </button>
-              </div>
-            )}
-            {dest === "local" ? (
-              <>
-                <FolderBrowser folder={folder} selected={null} onSelect={() => {}} label="Carpeta" />
-                {dir !== undefined && nameOk && (
-                  <span className="hint">Se crea {tildePath(joinPath(dir, fileName), flows.getSnapshot().home)}</span>
-                )}
-              </>
-            ) : (
-              <>
-                <input
-                  className="vin"
-                  aria-label="Carpeta en la nube (opcional)"
-                  placeholder="Carpeta en la nube (opcional, ej. funko)"
-                  value={cloudFolder}
-                  aria-invalid={!cloudFolderOk}
-                  spellCheck={false}
-                  onChange={(e) => setCloudFolder(e.target.value)}
-                />
-                {nameOk && cloudFolderOk && (
-                  <span className="hint">Se crea en Mi Nube: {cloudId} (disponible offline en caché local)</span>
-                )}
-              </>
-            )}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
+          <SizeInput label="Ancho" text={width} setText={setWidth} disabled={useTemplate} ok={useTemplate || sizeOk(w)} />
+          <SizeInput label="Alto" text={height} setText={setHeight} disabled={useTemplate} ok={useTemplate || sizeOk(h)} />
+          <button
+            type="button"
+            className="btn"
+            style={{ height: 30, padding: "0 9px" }}
+            aria-label="Invertir orientación"
+            title="Invertir orientación"
+            disabled={useTemplate || width === height}
+            onClick={() => {
+              const prevW = width;
+              setWidth(height);
+              setHeight(prevW);
+            }}
+          >
+            ⇄
+          </button>
+        </div>
+        <div className="lbl" role="group" aria-label="Modo de color">
+          Modo de color
+          <div className="seg-group">
+            {(["rgb", "cmyk"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className="seg-btn"
+                aria-pressed={mode === m}
+                disabled={useTemplate}
+                onClick={() => setMode(m)}
+              >
+                {m === "rgb" ? "RGB" : "CMYK"}
+              </button>
+            ))}
           </div>
         </div>
       </div>
+
+      {globalTemplates.length > 0 && (
+        <div className="lbl">
+          Plantillas globales
+          <div className="cloud-tpl-strip" role="listbox" aria-label="Plantillas globales">
+            {globalTemplates.map((t) => {
+              const active = useTemplate && template === t.localPath;
+              const preview = t.hasPreview && flows.api.cloud ? flows.api.cloud.previewUrl("template", t.id, t.localHash) : null;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={`cloud-tpl-chip${active ? " selected" : ""}`}
+                  onClick={() => {
+                    if (active) {
+                      setUseTemplate(false);
+                      setTemplate(null);
+                    } else if (t.localPath) {
+                      setTemplate(t.localPath);
+                      setUseTemplate(true);
+                    }
+                  }}
+                >
+                  {preview && <img src={preview} alt="" loading="lazy" decoding="async" />}
+                  <span>
+                    <b>{stem(t.name)}</b>
+                    <small>
+                      {Math.round(t.widthMm)}×{Math.round(t.heightMm)} mm · {t.colorMode.toUpperCase()}
+                    </small>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="template-row">
+        <label className="chk">
+          <input
+            type="checkbox"
+            checked={useTemplate}
+            onChange={(e) => {
+              if (e.target.checked && template === null) setPicking(true);
+              else setUseTemplate(e.target.checked);
+            }}
+          />
+          {template === null ? "Desde plantilla" : `Desde plantilla: ${baseName(template)}`}
+        </label>
+        {template !== null && (
+          <button type="button" className="btn" onClick={() => setPicking(true)}>
+            Elegir otra…
+          </button>
+        )}
+      </div>
+
+      <span className="hint">Se crea en memoria sin escribir en disco hasta que elijas Guardar.</span>
     </Dialog>
   );
 }

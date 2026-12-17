@@ -1,20 +1,43 @@
 import { applyCommand, type ColorMode, type Command, type VectorDocument } from "@vector/core";
 import { ApiError } from "../net/api";
-import { HubError, type HubClient, type HubStatus, type WorkspaceEvent } from "../net/hub-client";
+import { HubError, isUntitledPath, type HubClient, type HubStatus, type WorkspaceEvent } from "../net/hub-client";
 
 /**
- * The editor's view of the open document. The server's Workspace owns it (document, history,
- * autosave): the store sends operations through the hub, listens to the events of its path and
- * then asks for `state`. Follows the `subscribe`/`getSnapshot` pattern of `useSyncExternalStore`:
- * every change makes a new snapshot object.
+ * The editor's view of all open documents (tabs). The server's Workspace owns each session
+ * (document, history, autosave): the store keeps subscribed to every open tab's path, sends
+ * operations on the active tab through the hub, and projects the active tab onto top-level
+ * snapshot fields for seamless consumption by canvas/panels/actions.
  *
  * Ordering: the hub may deliver the event of an edit before the edit's response, so refreshes are
- * coalesced (one `state` in flight, re-run if asked again meanwhile) and a `state` older than the
- * version already shown is ignored. Only `changed` events with `source: "mcp"` are AI edits.
+ * coalesced per tab (one `state` in flight, re-run if asked again meanwhile) and a `state` older
+ * than the version already shown is ignored. Only `changed` events with `source: "mcp"` are AI edits.
  */
 
+export type TabSnapshot = {
+  /** Stable local tab id (survives `untitled:xxx` → `/real/path.vct` re-keying on first save). */
+  id: string;
+  /** Canonical filesystem path or virtual in-RAM key (`untitled:<id>`). */
+  path: string;
+  /** Human-readable label shown in the tab bar and menus. */
+  name: string;
+  /** False while the document exists only in RAM (never saved to disk yet). */
+  persisted: boolean;
+  /** True when there are unsaved changes (always true while `!persisted`). */
+  dirty: boolean;
+  document: VectorDocument | null;
+  version: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  /** When the last change reached the autosave (ms since the epoch), if persisted & autosaved. */
+  autosavedAt: number | null;
+};
+
 export type DocSnapshot = {
+  /** Active tab id, or null when no documents are open. */
+  activeTabId: string | null;
   path: string | null;
+  /** True when the active document is backed by a file on disk (or when no document is open). */
+  persisted: boolean;
   document: VectorDocument | null;
   version: number;
   dirty: boolean;
@@ -25,6 +48,8 @@ export type DocSnapshot = {
   pendingRecovery: string | null;
   /** When the last change reached the autosave (ms since the epoch), if any did. */
   autosavedAt: number | null;
+  /** All open tabs in display order. */
+  tabs: readonly TabSnapshot[];
 };
 
 export type Notice =
@@ -36,7 +61,7 @@ export type Notice =
   | { kind: "autosave-failed"; detail: string }
   | { kind: "closed"; path: string };
 
-export type CreateArgs = { path: string; name: string; width: number; height: number; colorMode: ColorMode };
+export type CreateArgs = { path?: string; name: string; width: number; height: number; colorMode: ColorMode };
 export type SaveOptions = { saveAs?: string; force?: boolean; overwrite?: boolean; copy?: boolean };
 
 type StateResult = {
@@ -44,44 +69,73 @@ type StateResult = {
   document: VectorDocument;
   version: number;
   dirty: boolean;
+  persisted?: boolean;
   canUndo: boolean;
   canRedo: boolean;
 };
 type Warned = { warning?: string };
 
-const EMPTY_DOC = {
-  path: null,
-  document: null,
-  version: 0,
-  dirty: false,
-  canUndo: false,
-  canRedo: false,
-  preview: null,
-} as const;
+type TabRecord = {
+  id: string;
+  path: string;
+  name: string;
+  persisted: boolean;
+  document: VectorDocument | null;
+  version: number;
+  dirty: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  autosavedAt: number | null;
+  /** Last known version for this tab; -1 = unknown (just opened or reconnected). */
+  known: number;
+  refreshing: Promise<void> | null;
+  refreshAgain: boolean;
+  stale: boolean;
+};
 
 const isCode = (e: unknown, code: string) => e instanceof HubError && e.code === code;
 
+const fileBaseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+export function docDisplayName(path: string, docName?: string | null): string {
+  if (isUntitledPath(path)) {
+    const trimmed = docName?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : "Sin título";
+  }
+  return fileBaseName(path);
+}
+
+let untitledSeq = 0;
+function makeUntitledPath(): string {
+  const rand =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 10)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return `untitled:${++untitledSeq}_${rand}`;
+}
+
 export class DocStore {
-  private snap: DocSnapshot;
+  private snap!: DocSnapshot;
+  private tabsSnap: readonly TabSnapshot[] = [];
   private display: VectorDocument | null = null;
-  /**
-   * The version the shown document is known to be at; -1 = unknown (just opened, or the
-   * connection came back and the server may have a new session): the next `state` is taken as is.
-   */
-  private known = -1;
-  private refreshing: Promise<void> | null = null;
-  private refreshAgain = false;
+  private tabs: TabRecord[] = [];
+  private activeTabId: string | null = null;
+  private preview: Command[] | null = null;
+  private connection: HubStatus;
+  private pendingRecovery: string | null = null;
+  private tabSeq = 0;
   /** execs awaiting their response: a preview that fails meanwhile is our own edit landing. */
   private execs = 0;
-  /** The path this editor is closing: its `closed` event is no news. */
-  private closingPath: string | null = null;
+  /** Paths this editor is closing: their `closed` events are no news. */
+  private readonly closingPaths = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private readonly noticeListeners = new Set<(n: Notice) => void>();
   private readonly previewListeners = new Set<() => void>();
   private readonly detach: (() => void)[];
 
   constructor(private readonly hub: HubClient) {
-    this.snap = { ...EMPTY_DOC, connection: hub.status, pendingRecovery: null, autosavedAt: null };
+    this.connection = hub.status;
+    this.rebuildSnapshot(false);
     this.detach = [hub.onEvent((e) => this.onEvent(e)), hub.onStatus((s) => this.onStatus(s))];
   }
 
@@ -94,9 +148,22 @@ export class DocStore {
 
   getSnapshot = (): DocSnapshot => this.snap;
 
-  /** The document with the preview applied (the document itself without a preview). */
+  /** The active document with the preview applied (the document itself without a preview). */
   get displayDocument(): VectorDocument | null {
     return this.display;
+  }
+
+  /** True if any open tab has unsaved changes or has not been saved to disk yet. */
+  hasUnsavedChanges(): boolean {
+    return this.tabs.some((t) => t.dirty || !t.persisted);
+  }
+
+  /** Suggests the next free `"Sin título N"` name based on currently open tabs. */
+  nextUntitledName(): string {
+    const used = new Set(this.tabs.map((t) => t.name.toLowerCase()));
+    let n = 1;
+    while (used.has(`sin título ${n}`)) n++;
+    return `Sin título ${n}`;
   }
 
   onNotice(fn: (n: Notice) => void): () => void {
@@ -129,47 +196,181 @@ export class DocStore {
     for (const off of this.detach) off();
   }
 
-  // ---------- files ----------
+  // ---------- tabs & files ----------
+
+  /** Switches the active tab without closing or unsubscribing the others. */
+  activateTab(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (tab === undefined || this.activeTabId === tabId) return;
+    this.activeTabId = tabId;
+    this.preview = null;
+    this.emitSnapshot();
+    if (tab.stale || tab.document === null) void this.refreshQuietly(tab.id);
+  }
 
   /**
-   * Opens `path`. Without `recover`, a file with unsaved autosaved changes is not opened: the store
-   * sets `pendingRecovery` (the canonical path) and resolves; open again with `recover` true/false.
+   * Opens `path` in a new tab (or activates its existing tab if already open). Without `recover`,
+   * a file with unsaved autosaved changes is not opened: the store sets `pendingRecovery` (the
+   * canonical path) and resolves; open again with `recover` true/false.
    */
   async open(path: string, recover?: boolean): Promise<void> {
-    await this.switchTo(path, (p) => ({ op: "open", path: p, ...(recover === undefined ? {} : { recover }) }));
+    const canonical = await this.hub.subscribe(path);
+    const existing = this.tabs.find((t) => t.path === canonical);
+    if (existing !== undefined && recover === undefined) {
+      this.activateTab(existing.id);
+      return;
+    }
+    try {
+      await this.hub.request({ op: "open", path: canonical, ...(recover === undefined ? {} : { recover }) });
+    } catch (e) {
+      if (existing === undefined) this.hub.unsubscribe(canonical);
+      if (isCode(e, "RECOVERY_AVAILABLE")) {
+        this.pendingRecovery = canonical;
+        this.emitSnapshot();
+        return;
+      }
+      throw e;
+    }
+    this.pendingRecovery = null;
+    if (existing !== undefined) {
+      existing.known = -1;
+      existing.stale = true;
+      this.activeTabId = existing.id;
+      this.preview = null;
+      this.emitSnapshot();
+      await this.refreshTab(existing.id);
+      return;
+    }
+    const tab = this.addTab(canonical, docDisplayName(canonical), !isUntitledPath(canonical), false);
+    this.activeTabId = tab.id;
+    this.preview = null;
+    this.emitSnapshot();
+    await this.refreshTab(tab.id);
   }
 
+  /**
+   * Attaches an already-open server session (disk or `untitled:*`) as a tab without running `open`.
+   * Returns true if attached (or already open), false if the server no longer has the session.
+   */
+  async attach(path: string, opts: { activate?: boolean } = {}): Promise<boolean> {
+    let canonical: string;
+    try {
+      canonical = await this.hub.subscribe(path);
+    } catch {
+      return false;
+    }
+    const existing = this.tabs.find((t) => t.path === canonical);
+    if (existing !== undefined) {
+      if (opts.activate) this.activateTab(existing.id);
+      return true;
+    }
+    const persisted = !isUntitledPath(canonical);
+    const tab = this.addTab(canonical, docDisplayName(canonical), persisted, !persisted);
+    if (opts.activate) {
+      this.activeTabId = tab.id;
+      this.preview = null;
+    }
+    this.emitSnapshot();
+    try {
+      await this.refreshTab(tab.id);
+      return true;
+    } catch {
+      this.hub.unsubscribe(canonical);
+      this.removeTab(tab.id);
+      return false;
+    }
+  }
+
+  /**
+   * Creates a new document in a new tab. When `args.path` is omitted, creates an in-RAM
+   * (`untitled:<id>`) session that is marked dirty/unsaved until saved with `save({ saveAs })`.
+   */
   async create(args: CreateArgs): Promise<void> {
-    await this.switchTo(args.path, (p) => ({ op: "create", ...args, path: p }));
+    const rawPath = args.path ?? makeUntitledPath();
+    const canonical = await this.hub.subscribe(rawPath);
+    try {
+      await this.hub.request({
+        op: "create",
+        path: canonical,
+        name: args.name,
+        width: args.width,
+        height: args.height,
+        colorMode: args.colorMode,
+      });
+    } catch (e) {
+      if (!this.tabs.some((t) => t.path === canonical)) this.hub.unsubscribe(canonical);
+      throw e;
+    }
+    this.pendingRecovery = null;
+    const persisted = !isUntitledPath(canonical);
+    const tab = this.addTab(canonical, docDisplayName(canonical, args.name), persisted, !persisted);
+    this.activeTabId = tab.id;
+    this.preview = null;
+    this.emitSnapshot();
+    await this.refreshTab(tab.id);
   }
 
-  async fromTemplate(templatePath: string, path: string, name?: string): Promise<void> {
-    await this.switchTo(path, (p) => ({
-      op: "newFromTemplate",
-      path: p,
-      templatePath,
-      ...(name === undefined ? {} : { name }),
-    }));
+  /**
+   * Creates a new document from `templatePath` in a new tab. When `path` is omitted, creates it in
+   * RAM (`untitled:<id>`).
+   */
+  async fromTemplate(templatePath: string, path?: string, name?: string): Promise<void> {
+    const rawPath = path ?? makeUntitledPath();
+    const canonical = await this.hub.subscribe(rawPath);
+    try {
+      await this.hub.request({
+        op: "newFromTemplate",
+        path: canonical,
+        templatePath,
+        ...(name === undefined ? {} : { name }),
+      });
+    } catch (e) {
+      if (!this.tabs.some((t) => t.path === canonical)) this.hub.unsubscribe(canonical);
+      throw e;
+    }
+    this.pendingRecovery = null;
+    const persisted = !isUntitledPath(canonical);
+    const tab = this.addTab(canonical, docDisplayName(canonical, name), persisted, !persisted);
+    this.activeTabId = tab.id;
+    this.preview = null;
+    this.emitSnapshot();
+    await this.refreshTab(tab.id);
   }
 
   async save(opts: SaveOptions = {}): Promise<void> {
-    const path = this.requirePath();
+    const tab = this.requireActiveTab();
+    const path = tab.path;
     const r = await this.hub.request<{ path: string; bytes: number }>({ op: "save", path, ...opts });
-    // The `moved` event also re-keys us; the result says it too, whichever comes first.
-    if (!opts.copy && this.snap.path === path && r.path !== path) this.update({ path: r.path });
+    if (!opts.copy) {
+      const current = this.tabs.find((t) => t.id === tab.id);
+      if (current !== undefined) {
+        current.dirty = false;
+        current.persisted = !isUntitledPath(r.path);
+        if (r.path !== current.path) {
+          current.path = r.path;
+          current.name = docDisplayName(r.path, current.document?.name);
+        }
+        this.emitSnapshot();
+      }
+    }
     this.notify({ kind: "saved", path: r.path, bytes: r.bytes });
   }
 
-  /** Closes the document on the server (`discard` drops its unsaved changes) and empties the store. */
-  async close(discard?: boolean): Promise<void> {
-    const path = this.requirePath();
-    this.closingPath = path;
+  /**
+   * Closes the active tab (or the tab at `targetPath`) on the server (`discard` drops its unsaved
+   * changes) and removes it from the store, activating a neighboring tab if any remain.
+   */
+  async close(discard?: boolean, targetPath?: string): Promise<void> {
+    const tab = targetPath === undefined ? this.requireActiveTab() : this.tabs.find((t) => t.path === targetPath);
+    if (tab === undefined) throw new HubError("NOT_OPEN", targetPath ?? "no hay un documento abierto");
+    const path = tab.path;
+    this.closingPaths.add(path);
     try {
       await this.hub.request({ op: "close", path, ...(discard === undefined ? {} : { discard }) });
     } finally {
-      this.closingPath = null;
+      this.closingPaths.delete(path);
     }
-    if (this.snap.path === path) this.reset();
+    this.removeTab(tab.id);
     this.hub.unsubscribe(path);
   }
 
@@ -177,46 +378,58 @@ export class DocStore {
 
   /** Runs `commands` as one undo step labelled `label`. On failure the preview is dropped and the error thrown. */
   async exec(commands: Command[], label: string): Promise<void> {
-    const path = this.requirePath();
+    const tab = this.requireActiveTab();
+    const path = tab.path;
     this.execs++;
     try {
       let r: Warned & { version: number };
       try {
         r = await this.hub.request<Warned & { version: number }>({ op: "commands", path, commands, label });
       } catch (e) {
-        if (this.snap.preview !== null) this.update({ preview: null });
+        if (this.preview !== null) {
+          this.preview = null;
+          this.emitSnapshot();
+        }
         throw e;
       }
       if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
-      if (this.snap.path !== path) {
-        // Moved (a Save As elsewhere) or replaced meanwhile: the preview this exec sent is done either way.
-        if (this.snap.preview !== null) this.update({ preview: null });
+      if (this.activeTab()?.id !== tab.id || tab.path !== path) {
+        if (this.preview !== null) {
+          this.preview = null;
+          this.emitSnapshot();
+        }
         return;
       }
-      // Our own event may have refreshed already.
-      if (r.version > this.known) await this.refreshQuietly();
-      this.update({ preview: null });
+      if (r.version > tab.known) await this.refreshQuietly(tab.id);
+      if (this.preview !== null) {
+        this.preview = null;
+        this.emitSnapshot();
+      }
     } finally {
       this.execs--;
     }
   }
 
   /**
-   * Sends any operation on the open document (`path` is filled in) and resolves with its result.
+   * Sends any operation on the active document (`path` is filled in) and resolves with its result.
    * The document is refreshed afterwards, as `exec` does; a failure is thrown (code and detail of
    * the server's error) for the caller to show.
    */
   async op<T>(operation: Record<string, unknown> & { op: string }): Promise<T> {
-    const path = this.requirePath();
+    const tab = this.requireActiveTab();
+    const path = tab.path;
     const r = await this.hub.request<T & Warned>({ ...operation, path });
-    if (r !== null && typeof r === "object" && r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
-    if (this.snap.path === path) await this.refreshQuietly();
+    if (r !== null && typeof r === "object" && r.warning !== undefined) {
+      this.notify({ kind: "autosave-failed", detail: r.warning });
+    }
+    if (this.tabs.includes(tab) && tab.path === path) await this.refreshQuietly(tab.id);
     return r;
   }
 
-  /** Shows `commands` applied on top of the document without sending them (a drag in progress). */
+  /** Shows `commands` applied on top of the active document without sending them (a drag in progress). */
   setPreview(commands: Command[] | null): void {
-    this.update({ preview: commands === null || commands.length === 0 ? null : commands });
+    this.preview = commands === null || commands.length === 0 ? null : commands;
+    this.rebuildSnapshot(true, false);
   }
 
   async undo(): Promise<void> {
@@ -227,96 +440,141 @@ export class DocStore {
     await this.historyStep("redo");
   }
 
-  /** Asks the server for the document's state. Concurrent calls share one run. */
+  /** Asks the server for the active document's state. Concurrent calls share one run. */
   refresh(): Promise<void> {
-    this.refreshAgain = true;
-    this.refreshing ??= this.refreshLoop().finally(() => (this.refreshing = null));
-    return this.refreshing;
+    const active = this.activeTab();
+    if (active === undefined) return Promise.resolve();
+    return this.refreshTab(active.id);
   }
 
   // ---------- internals ----------
 
-  private async historyStep(op: "undo" | "redo"): Promise<void> {
-    const path = this.requirePath();
-    const r = await this.hub.request<Warned>({ op, path });
-    if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
-    if (this.snap.path === path) await this.refreshQuietly();
+  private activeTab(): TabRecord | undefined {
+    if (this.activeTabId === null) return undefined;
+    return this.tabs.find((t) => t.id === this.activeTabId);
   }
 
-  private async refreshLoop(): Promise<void> {
-    while (this.refreshAgain) {
-      this.refreshAgain = false;
-      const path = this.snap.path;
-      if (path === null) return;
+  private requireActiveTab(): TabRecord {
+    const tab = this.activeTab();
+    if (tab === undefined) throw new HubError("NOT_OPEN", "no hay un documento abierto");
+    return tab;
+  }
+
+  private addTab(path: string, name: string, persisted: boolean, dirty: boolean): TabRecord {
+    const tab: TabRecord = {
+      id: `tab-${++this.tabSeq}`,
+      path,
+      name,
+      persisted,
+      document: null,
+      version: 0,
+      dirty,
+      canUndo: false,
+      canRedo: false,
+      autosavedAt: null,
+      known: -1,
+      refreshing: null,
+      refreshAgain: false,
+      stale: false,
+    };
+    this.tabs = [...this.tabs, tab];
+    return tab;
+  }
+
+  private removeTab(tabId: string): void {
+    const idx = this.tabs.findIndex((t) => t.id === tabId);
+    if (idx < 0) return;
+    this.tabs = [...this.tabs.slice(0, idx), ...this.tabs.slice(idx + 1)];
+    if (this.activeTabId === tabId) {
+      const next = this.tabs[idx] ?? this.tabs[idx - 1] ?? null;
+      this.activeTabId = next?.id ?? null;
+      this.preview = null;
+      this.emitSnapshot();
+      if (next !== null && (next.stale || next.document === null)) {
+        void this.refreshQuietly(next.id);
+      }
+      return;
+    }
+    this.emitSnapshot();
+  }
+
+  private async historyStep(op: "undo" | "redo"): Promise<void> {
+    const tab = this.requireActiveTab();
+    const path = tab.path;
+    const r = await this.hub.request<Warned>({ op, path });
+    if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
+    if (this.tabs.includes(tab) && tab.path === path) await this.refreshQuietly(tab.id);
+  }
+
+  private refreshTab(tabId: string): Promise<void> {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (tab === undefined) return Promise.resolve();
+    tab.refreshAgain = true;
+    tab.refreshing ??= this.refreshLoop(tab).finally(() => (tab.refreshing = null));
+    return tab.refreshing;
+  }
+
+  private async refreshLoop(tab: TabRecord): Promise<void> {
+    while (tab.refreshAgain) {
+      tab.refreshAgain = false;
+      if (!this.tabs.includes(tab)) return;
+      const path = tab.path;
       let st: StateResult;
       try {
         st = await this.hub.request<StateResult>({ op: "state", path });
       } catch (e) {
-        if (this.snap.path !== path) continue;
+        if (!this.tabs.includes(tab) || tab.path !== path) continue;
         if (isCode(e, "RECOVERY_AVAILABLE")) {
-          this.update({ pendingRecovery: path });
+          this.pendingRecovery = path;
+          this.emitSnapshot();
           continue;
         }
         throw e;
       }
-      if (this.snap.path !== path || st.version < this.known) continue;
-      const fresh = st.version > this.known;
-      this.known = st.version;
-      this.update({
-        document: st.document,
-        version: st.version,
-        canUndo: st.canUndo,
-        canRedo: st.canRedo,
-        // At the same version only a save changes `dirty`, and its event already said so.
-        ...(fresh ? { dirty: st.dirty } : {}),
-      });
+      if (!this.tabs.includes(tab) || tab.path !== path || st.version < tab.known) continue;
+      const fresh = st.version > tab.known;
+      tab.known = st.version;
+      tab.stale = false;
+      tab.document = st.document;
+      tab.version = st.version;
+      tab.canUndo = st.canUndo;
+      tab.canRedo = st.canRedo;
+      tab.persisted = st.persisted ?? !isUntitledPath(tab.path);
+      tab.name = docDisplayName(tab.path, st.document?.name);
+      // At the same version only a save changes `dirty`, and its event/response already said so.
+      if (fresh) tab.dirty = st.dirty;
+      this.emitSnapshot();
     }
   }
 
   /** A refresh whose failure becomes an error notice (background refreshes have no caller to throw to). */
-  private async refreshQuietly(): Promise<void> {
+  private async refreshQuietly(tabId: string): Promise<void> {
     try {
-      await this.refresh();
+      await this.refreshTab(tabId);
     } catch (e) {
+      const tab = this.tabs.find((t) => t.id === tabId);
+      if (tab !== undefined && !tab.persisted && isCode(e, "NOT_OPEN")) {
+        // Server restarted while an in-RAM tab was open: drop the orphaned tab cleanly.
+        const path = tab.path;
+        this.hub.unsubscribe(path);
+        this.removeTab(tab.id);
+        this.notify({ kind: "closed", path });
+        return;
+      }
       this.reportError(e);
     }
   }
 
-  /**
-   * Subscribes to `rawPath` (events must not be missed between the operation and the subscription),
-   * runs the operation on the canonical path and makes it the store's document.
-   */
-  private async switchTo(rawPath: string, op: (path: string) => object): Promise<void> {
-    const path = await this.hub.subscribe(rawPath);
-    const keep = () => {
-      if (path !== this.snap.path) this.hub.unsubscribe(path);
-    };
-    try {
-      await this.hub.request(op(path));
-    } catch (e) {
-      keep();
-      if (isCode(e, "RECOVERY_AVAILABLE")) {
-        this.update({ pendingRecovery: path });
-        return;
-      }
-      throw e;
-    }
-    const previous = this.snap.path;
-    if (previous !== null && previous !== path) this.hub.unsubscribe(previous);
-    this.known = -1;
-    // Reopening the same path (a recovery) keeps showing the document until the new state arrives.
-    this.update({ ...(previous === path ? {} : EMPTY_DOC), path, pendingRecovery: null });
-    await this.refresh();
-  }
-
   private onEvent(e: WorkspaceEvent): void {
-    const path = this.snap.path;
     switch (e.type) {
-      case "changed":
-        if (e.path !== path) return;
-        // Every change reaches the hub after its autosave was written (or failed: then the
-        // editor's own edit carries a warning; an MCP one cannot be told apart here).
-        this.update({ dirty: e.dirty, ...(e.dirty && e.version > this.known ? { autosavedAt: Date.now() } : {}) });
+      case "changed": {
+        const tab = this.tabs.find((t) => t.path === e.path);
+        if (tab === undefined) return;
+        tab.dirty = e.dirty;
+        if (tab.persisted && e.dirty && e.version > tab.known) {
+          tab.autosavedAt = Date.now();
+        }
+        this.emitSnapshot();
         if (e.source === "mcp") {
           this.notify({
             kind: "ai-edit",
@@ -325,61 +583,110 @@ export class DocStore {
             ...(e.clientName !== undefined ? { clientName: e.clientName } : {}),
           });
         }
-        if (e.version > this.known) void this.refreshQuietly();
+        if (e.version > tab.known) {
+          tab.stale = true;
+          void this.refreshQuietly(tab.id);
+        }
         return;
-      case "moved":
-        if (e.from === path) this.update({ path: e.to });
+      }
+      case "moved": {
+        const tab = this.tabs.find((t) => t.path === e.from);
+        if (tab === undefined) return;
+        tab.path = e.to;
+        tab.persisted = !isUntitledPath(e.to);
+        tab.name = docDisplayName(e.to, tab.document?.name);
+        this.emitSnapshot();
         return;
-      case "closed":
-        if (e.path !== path || this.closingPath === path) return;
-        this.hub.unsubscribe(path);
-        this.reset();
-        this.notify({ kind: "closed", path });
+      }
+      case "closed": {
+        const tab = this.tabs.find((t) => t.path === e.path);
+        if (tab === undefined || this.closingPaths.has(e.path)) return;
+        this.hub.unsubscribe(e.path);
+        this.removeTab(tab.id);
+        this.notify({ kind: "closed", path: e.path });
         return;
+      }
     }
   }
 
   private onStatus(s: HubStatus): void {
-    const wasDown = this.snap.connection === "closed";
-    this.update({ connection: s });
-    if (s === "open" && wasDown && this.snap.path !== null) {
+    const wasDown = this.connection === "closed";
+    this.connection = s;
+    this.emitSnapshot();
+    if (s === "open" && wasDown && this.tabs.length > 0) {
       // The server may have restarted: whatever version it reports now is the truth.
-      this.known = -1;
-      void this.refreshQuietly();
+      for (const t of this.tabs) {
+        t.known = -1;
+        t.stale = true;
+      }
+      const active = this.activeTab();
+      if (active !== undefined) void this.refreshQuietly(active.id);
     }
   }
 
-  private reset(): void {
-    this.known = -1;
-    this.update({ ...EMPTY_DOC });
-  }
-
-  private requirePath(): string {
-    const path = this.snap.path;
-    if (path === null) throw new HubError("NOT_OPEN", "no hay un documento abierto");
-    return path;
-  }
-
-  private update(patch: Partial<DocSnapshot>): void {
-    const next = { ...this.snap, ...patch };
+  private rebuildSnapshot(notifyListeners: boolean, rebuildTabs = true): void {
+    const active = this.activeTab();
+    const prevDoc = this.snap?.document ?? null;
+    const prevPreview = this.snap?.preview ?? null;
+    const nextDoc = active?.document ?? null;
+    let nextPreview = active !== undefined ? this.preview : null;
     let invalid = false;
-    if (next.document !== this.snap.document || next.preview !== this.snap.preview || this.display === null) {
-      if (next.document === null || next.preview === null) {
-        this.display = next.document;
+
+    if (nextDoc !== prevDoc || nextPreview !== prevPreview || this.display === null) {
+      if (nextDoc === null || nextPreview === null) {
+        this.display = nextDoc;
       } else {
         try {
-          this.display = applyCommand(next.document, { type: "batch", commands: next.preview }).doc;
+          this.display = applyCommand(nextDoc, { type: "batch", commands: nextPreview }).doc;
         } catch {
           // The document moved under the preview (an edit from elsewhere, or our own exec landing).
-          this.display = next.document;
-          next.preview = null;
+          this.display = nextDoc;
+          nextPreview = null;
+          this.preview = null;
           invalid = this.execs === 0;
         }
       }
     }
-    this.snap = next;
-    for (const fn of [...this.listeners]) fn();
-    if (invalid) for (const fn of [...this.previewListeners]) fn();
+
+    if (rebuildTabs) {
+      this.tabsSnap = this.tabs.map((t) => ({
+        id: t.id,
+        path: t.path,
+        name: t.name,
+        persisted: t.persisted,
+        dirty: t.dirty,
+        document: t.document,
+        version: t.version,
+        canUndo: t.canUndo,
+        canRedo: t.canRedo,
+        autosavedAt: t.autosavedAt,
+      }));
+    }
+
+    this.snap = {
+      activeTabId: active?.id ?? null,
+      path: active?.path ?? null,
+      persisted: active?.persisted ?? true,
+      document: nextDoc,
+      version: active?.version ?? 0,
+      dirty: active?.dirty ?? false,
+      canUndo: active?.canUndo ?? false,
+      canRedo: active?.canRedo ?? false,
+      preview: nextPreview,
+      connection: this.connection,
+      pendingRecovery: this.pendingRecovery,
+      autosavedAt: active?.autosavedAt ?? null,
+      tabs: this.tabsSnap,
+    };
+
+    if (notifyListeners) {
+      for (const fn of [...this.listeners]) fn();
+      if (invalid) for (const fn of [...this.previewListeners]) fn();
+    }
+  }
+
+  private emitSnapshot(): void {
+    this.rebuildSnapshot(true);
   }
 
   private notify(n: Notice): void {

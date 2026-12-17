@@ -12,11 +12,13 @@ export function SaveAsDialog({
   dir,
   name: initial,
   asTemplate = false,
+  afterSave,
 }: {
   flows: FileFlows;
   dir?: string;
   name?: string;
   asTemplate?: boolean;
+  afterSave?: "close";
 }) {
   const snap = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const cloudEnabled = flows.api.cloud !== undefined && snap.cloud?.enabled === true;
@@ -40,9 +42,9 @@ export function SaveAsDialog({
   const save = () => {
     if (!canSave) return;
     if (dest === "cloud") {
-      void flows.saveToCloud(asTemplate ? "template" : "project", cloudId, false, asTemplate);
+      void flows.saveToCloud(asTemplate ? "template" : "project", cloudId, false, asTemplate, afterSave);
     } else if (localTarget !== null) {
-      void flows.saveAs(localTarget, false, asTemplate);
+      void flows.saveAs(localTarget, false, asTemplate, afterSave);
     }
   };
 

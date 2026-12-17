@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { CloudSyncStatus, OpenDocumentInfo } from "../net/api";
-import { baseName, dirName, isTemplatePath, tildePath } from "../actions/file";
+import { baseName, dirName, docDisplayName, isTemplatePath, tildePath } from "../actions/file";
 import { MENU_SEPARATORS } from "../actions/placeholders";
 import {
   formatShortcut,
@@ -193,7 +193,8 @@ export function MenuBar({
 
   const doc = state.doc;
   const hasDoc = doc.document !== null;
-  const name = doc.path === null ? null : baseName(doc.path);
+  const name = doc.path === null ? null : doc.persisted ? baseName(doc.path) : docDisplayName(doc.path, doc.document?.name);
+  const unsaved = doc.dirty || !doc.persisted;
 
   return (
     <header className="menubar">
@@ -318,14 +319,16 @@ export function MenuBar({
         {name !== null && (
           <>
             <span className="doc-name">{name}</span>
-            {isTemplatePath(doc.path!) && <span className="tag">plantilla</span>}
-            {doc.dirty && (
+            {doc.persisted && isTemplatePath(doc.path!) && <span className="tag">plantilla</span>}
+            {unsaved && (
               <span className="doc-unsaved">
                 <span className="dot" style={{ background: "var(--unsaved)" }} />
                 sin guardar
               </span>
             )}
-            <span className="doc-dir">{`${tildePath(dirName(doc.path!), home)}/`.replace(/\/\/$/, "/")}</span>
+            <span className="doc-dir">
+              {doc.persisted ? `${tildePath(dirName(doc.path!), home)}/`.replace(/\/\/$/, "/") : "en memoria"}
+            </span>
           </>
         )}
       </div>

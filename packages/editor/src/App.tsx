@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { installClipboardEvents, registerClipboardActions } from "./actions/clipboard";
 import { registerEditActions } from "./actions/edit";
 import { registerEffectActions } from "./actions/effects";
-import { baseName, FileFlows, registerFileActions } from "./actions/file";
+import { baseName, docDisplayName, FileFlows, registerFileActions } from "./actions/file";
 import { registerImageActions } from "./actions/image";
 import { registerImportExportActions } from "./actions/import-export";
 import { registerHelpActions } from "./actions/help";
@@ -14,12 +14,13 @@ import { registerViewActions } from "./actions/view";
 import type { DocStore } from "./doc/doc-store";
 import { DocStoreContext, useDocSnapshot } from "./doc/store-context";
 import { Clipboard } from "./edit/clipboard";
-import { Selection } from "./edit/selection";
+import { Selection, type SelectionSnapshot } from "./edit/selection";
 import { hasPendingTextEdit } from "./edit/text-edit";
 import { serverApi, type FileApi } from "./net/api";
 import { measureFrame, type FontSupport, type MeasureText } from "./tools/types";
 import { CanvasView } from "./ui/CanvasView";
 import { ContextBar } from "./ui/ContextBar";
+import { DocumentTabs } from "./ui/DocumentTabs";
 import { modalOpen } from "./ui/dialogs/Dialog";
 import { FileDialogs } from "./ui/dialogs/FileDialogs";
 import { EmptyState } from "./ui/EmptyState";
@@ -91,19 +92,37 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   const swatches = useMemo(() => selectionSwatches(doc.document, selected), [doc.document, selected]);
   const ctx: ActionContext = useMemo(() => ({ store, view, selection }), [store, view, selection]);
 
-  // Every new document (an edit, an undo, an MCP edit, another file) drops from the selection
-  // what no longer exists or can no longer be selected.
+  // Preserve selection per tab and prune stale node ids after edits.
+  const tabSelectionsRef = useRef(new Map<string, SelectionSnapshot>());
   useEffect(() => {
-    let seen = store.getSnapshot().document;
-    if (seen !== null) selection.prune(seen);
+    const tabSelections = tabSelectionsRef.current;
+    let seenTabId = store.getSnapshot().activeTabId;
+    let seenDoc = store.getSnapshot().document;
+    if (seenDoc !== null) selection.prune(seenDoc);
     return store.subscribe(() => {
-      const d = store.getSnapshot().document;
-      if (d === seen) return;
-      seen = d;
-      if (d === null) selection.clear();
-      else selection.prune(d);
+      const s = store.getSnapshot();
+      const openIds = new Set(s.tabs.map((t) => t.id));
+      for (const id of [...tabSelections.keys()]) {
+        if (!openIds.has(id)) {
+          tabSelections.delete(id);
+          view.deleteTabCamera(id);
+        }
+      }
+      if (s.activeTabId !== seenTabId) {
+        if (seenTabId !== null && openIds.has(seenTabId)) {
+          tabSelections.set(seenTabId, selection.snapshot());
+        }
+        seenTabId = s.activeTabId;
+        seenDoc = s.document;
+        selection.restore(seenTabId !== null ? tabSelections.get(seenTabId) : undefined, seenDoc);
+        return;
+      }
+      if (s.document === seenDoc) return;
+      seenDoc = s.document;
+      if (seenDoc === null) selection.clear();
+      else selection.prune(seenDoc);
     });
-  }, [store, selection]);
+  }, [store, selection, view]);
 
   // Shortcuts. The canvas' tools see keys first (capture phase) and prevent the ones they use.
   const stateRef = useRef(state);
@@ -124,22 +143,28 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   // Cut, copy and paste run from the document's events (a text field keeps its own).
   useEffect(() => installClipboardEvents({ ctx, clipboard }), [ctx, clipboard]);
 
-  // The tab's title: `• caja.vct — Vector` (the dot while there are unsaved changes).
+  // The window's title: `• caja.vct — Vector` or `• Sin título 1 (sin guardar) — Vector`.
   useEffect(() => {
-    document.title = doc.path === null ? "Vector" : `${doc.dirty ? "• " : ""}${baseName(doc.path)} — Vector`;
-  }, [doc.path, doc.dirty]);
+    if (doc.path === null) {
+      document.title = "Vector";
+      return;
+    }
+    const label = doc.persisted ? baseName(doc.path) : docDisplayName(doc.path, doc.document?.name);
+    const unsaved = doc.dirty || !doc.persisted;
+    document.title = `${unsaved ? "• " : ""}${label}${!doc.persisted ? " (sin guardar)" : ""} — Vector`;
+  }, [doc.path, doc.persisted, doc.dirty, doc.document?.name]);
 
-  // With unsaved changes (or an active uncommitted text edit) the browser asks before leaving the page.
+  // With any unsaved tab (dirty or in-RAM) or an active uncommitted text edit, ask before leaving the page.
   useEffect(() => {
-    if (doc.path === null) return;
+    if (doc.tabs.length === 0) return;
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (!store.getSnapshot().dirty && !hasPendingTextEdit()) return;
+      if (!store.hasUnsavedChanges() && !hasPendingTextEdit()) return;
       e.preventDefault();
       e.returnValue = "";
     };
     window.addEventListener("beforeunload", onUnload);
     return () => window.removeEventListener("beforeunload", onUnload);
-  }, [doc.path, store]);
+  }, [doc.tabs.length, store]);
 
   const hasDoc = doc.document !== null;
   const mcpDocs = useMemo(
@@ -169,8 +194,20 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
       <div className="app-body">
         {hasDoc && <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} fill={swatches.fill} stroke={swatches.stroke} />}
         <main className="canvas-area">
-          <CanvasView selection={selection} registry={actions} flows={flows} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
-          <Toasts />
+          {doc.tabs.length > 0 && (
+            <DocumentTabs
+              tabs={doc.tabs}
+              activeTabId={doc.activeTabId}
+              home={home}
+              onSelect={(id) => void flows.selectTab(id)}
+              onClose={(id) => void flows.closeTab(id)}
+              onNew={() => flows.show({ kind: "new" })}
+            />
+          )}
+          <div className="canvas-stage">
+            <CanvasView selection={selection} registry={actions} flows={flows} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
+            <Toasts />
+          </div>
         </main>
         {hasDoc && (
           <SideDock

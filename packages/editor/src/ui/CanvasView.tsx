@@ -76,12 +76,24 @@ type Props = {
 
 /** The canvas area's content: the document with its rulers, or the empty state. */
 export function CanvasView({ selection, registry, flows, measure, fonts, empty }: Props) {
-  const { path, document } = useDocSnapshot();
+  const { activeTabId, path, document } = useDocSnapshot();
   if (path === null || document === null) {
     return <div className="canvas-empty">{empty ?? "Abrí o creá un documento desde Archivo"}</div>;
   }
-  // A new document gets a new surface: fresh assets, fitted page.
-  return <Surface key={path} path={path} selection={selection} registry={registry} flows={flows} measure={measure} fonts={fonts} />;
+  const tabId = activeTabId ?? path;
+  // Keyed by stable tabId so first Save As (`untitled:` → disk) preserves assets and camera.
+  return (
+    <Surface
+      key={tabId}
+      tabId={tabId}
+      initialPath={path}
+      selection={selection}
+      registry={registry}
+      flows={flows}
+      measure={measure}
+      fonts={fonts}
+    />
+  );
 }
 
 /** Sets a canvas' backing store to `w`×`h` CSS px at `dpr` (only when it changed: it clears it). */
@@ -99,14 +111,16 @@ function wheelPx(e: WheelEvent, page: number): [number, number] {
 }
 
 function Surface({
-  path,
+  tabId,
+  initialPath,
   selection,
   registry,
   flows,
   measure,
   fonts,
 }: {
-  path: string;
+  tabId: string;
+  initialPath: string;
   selection: Selection;
   registry: Props["registry"];
   flows: Props["flows"];
@@ -132,7 +146,8 @@ function Surface({
     const host = hostRef.current!;
     const scene = sceneRef.current!;
     return mountSurface({
-      path,
+      tabId,
+      initialPath,
       store,
       view,
       selection,
@@ -151,7 +166,7 @@ function Surface({
       setMissingFonts,
       setContextMenu,
     });
-  }, [path, store, view, selection, registry, flows, measure, fonts, editing]);
+  }, [tabId, store, view, selection, registry, flows, measure, fonts, editing]);
 
   // Hiding or showing the rulers moves the canvas by their size: keep the page where it was.
   const shownRulers = useRef(rulers);
@@ -211,7 +226,8 @@ function Surface({
 }
 
 type Mount = {
-  path: string;
+  tabId: string;
+  initialPath: string;
   store: DocStore;
   view: ViewState;
   selection: Selection;
@@ -239,14 +255,21 @@ type Mount = {
 function mountSurface(m: Mount): () => void {
   const { store, view, scene, host } = m;
   const vp = view.viewport;
-  const cache = new AssetCache(m.path);
+  const cache = new AssetCache(m.initialPath);
   const offs: (() => void)[] = [];
   let frame = 0;
   let sceneDirty = true;
   let rulersDirty = true;
   let overlay: Overlay | null = null;
-  let fitted = false;
+  const savedCamera = view.getTabCamera(m.tabId);
+  let fitted = savedCamera !== undefined;
+  if (savedCamera !== undefined) vp.restore(savedCamera);
   let syncedZoom = vp.zoom;
+  offs.push(() => {
+    const stillOpen = store.getSnapshot().tabs.some((t) => t.id === m.tabId);
+    if (stillOpen && fitted) view.saveTabCamera(m.tabId, { zoom: vp.zoom, panX: vp.panX, panY: vp.panY });
+    else if (!stillOpen) view.deleteTabCamera(m.tabId);
+  });
   let problem: string | null = null;
   let lastMissingKey = "";
   /** Texts that overflow their box, for the document they were computed for (and the fonts then). */
@@ -369,6 +392,10 @@ function mountSurface(m: Mount): () => void {
 
   offs.push(
     store.subscribe(() => {
+      const snap = store.getSnapshot();
+      if (snap.activeTabId === m.tabId && snap.path !== null && snap.path !== cache.path) {
+        cache.setPath(snap.path);
+      }
       sync();
       fitOnce();
       invalidate(true);
@@ -402,7 +429,7 @@ function mountSurface(m: Mount): () => void {
   const hand = handTool();
   const tools: Partial<Record<CanvasToolId, Tool>> = {
     select: selectTool({ onDoubleClickNode: (node, c) => startTextEdit(m.editing, node, c) || onDoubleClickNode(node, c) }),
-    nodes: nodesTool(),
+    nodes: nodesTool({ onDoubleClickText: (node, c) => startTextEdit(m.editing, node, c) }),
     rect: shapeTool("rect"),
     ellipse: shapeTool("ellipse"),
     line: shapeTool("line"),

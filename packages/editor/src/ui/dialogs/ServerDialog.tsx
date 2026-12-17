@@ -79,19 +79,24 @@ export function ServerDialog({ flows }: { flows: FileFlows }) {
                 const isMcp = d.mcpActive === true || d.openedBy === "mcp";
                 const actor = isMcp ? (d.mcpClient ? `${d.mcpClient} (MCP)` : "IA (MCP)") : d.openedBy === "editor" ? "editor" : null;
                 const isCurrent = d.path === activePath;
+                const label = d.unsaved ? (d.name ?? "Sin título") : baseName(d.path);
                 return (
-                  <li key={d.path} title={d.path}>
+                  <li key={d.path} title={d.unsaved ? `${label} (en memoria)` : d.path}>
                     <span className="info-doc-name">
-                      <span>{baseName(d.path)}</span>
+                      <span>{label}</span>
                       {isMcp && <span className="badge claude">{actor}</span>}
                     </span>
                     <span className="info-doc-right">
                       <span className="meta">
-                        {d.dirty ? "sin guardar" : "guardado"}
+                        {d.unsaved ? "en memoria · sin guardar" : d.dirty ? "sin guardar" : "guardado"}
                         {!isMcp && actor ? ` · ${actor}` : ""}
                       </span>
                       {isCurrent ? (
                         <span className="badge">viendo</span>
+                      ) : d.unsaved ? (
+                        <button type="button" className="btn info-doc-open" onClick={() => void flows.store.attach(d.path, { activate: true })}>
+                          Abrir
+                        </button>
                       ) : (
                         <button type="button" className="btn info-doc-open" onClick={() => void flows.openPath(d.path)}>
                           Abrir

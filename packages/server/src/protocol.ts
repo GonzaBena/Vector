@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
+import { isDiskVctPath, isDocPath, isUntitledPath } from "./paths";
 import {
   BindingPropertySchema,
   OutlineEffectSchema,
@@ -111,8 +112,11 @@ const PATH_KEYS = new Set(["path", "templatePath", "saveAs", "outPath", "imagePa
 const PATH_ISSUE = "must be an absolute path";
 
 const absolutePath = z.string().refine((p) => isAbsolute(p), { message: PATH_ISSUE });
-const vctPath = z.string().refine((p) => isAbsolute(p) && /\.vctt?$/i.test(p), {
+const diskVctPath = z.string().refine((p) => isDiskVctPath(p), {
   message: `${PATH_ISSUE} ending in .vct or .vctt`,
+});
+const docPath = z.string().refine((p) => isDocPath(p), {
+  message: `${PATH_ISSUE} ending in .vct or .vctt (or untitled:<id>)`,
 });
 
 const id = z.string().min(1);
@@ -131,7 +135,9 @@ export const PastedAssetSchema = z.strictObject({
 });
 
 const op = <K extends string, S extends z.ZodRawShape>(name: K, shape: S) =>
-  z.strictObject({ op: z.literal(name), path: vctPath, ...shape });
+  z.strictObject({ op: z.literal(name), path: docPath, ...shape });
+const diskOp = <K extends string, S extends z.ZodRawShape>(name: K, shape: S) =>
+  z.strictObject({ op: z.literal(name), path: diskVctPath, ...shape });
 
 export const FileOperationSchema = [
   op("create", {
@@ -151,8 +157,8 @@ export const FileOperationSchema = [
    * Without such an autosave, `true` and `false` open normally (`recoveredAvailable: false`).
    * Opening a path that is already open returns its current state (unsaved edits kept).
    */
-  op("open", { recover: z.boolean().optional() }),
-  op("newFromTemplate", { templatePath: vctPath, name: z.string().optional() }),
+  diskOp("open", { recover: z.boolean().optional() }),
+  op("newFromTemplate", { templatePath: diskVctPath, name: z.string().optional() }),
   /**
    * Saves to `path` (or to `saveAs`, re-keying the session). Fails with FILE_CHANGED when `path`
    * changed on disk since it was loaded or last saved (another process saved it) unless `force`.
@@ -160,7 +166,7 @@ export const FileOperationSchema = [
    * autosave then moves to `.discarded`).
    */
   op("save", {
-    saveAs: vctPath.optional(),
+    saveAs: diskVctPath.optional(),
     force: z.boolean().optional(),
     overwrite: z.boolean().optional(),
     copy: z.boolean().optional(),
@@ -290,9 +296,12 @@ export type OperationName = Operation["op"];
 export function parseOperation(input: unknown): Operation {
   const r = OperationSchema.safeParse(input);
   if (r.success) {
-    // Normalize so "/a/./b.vct" and "/a/b.vct" are the same document.
+    // Normalize so "/a/./b.vct" and "/a/b.vct" are the same document; keep `untitled:<id>` keys intact.
     const out: Record<string, unknown> = { ...r.data };
-    for (const k of PATH_KEYS) if (typeof out[k] === "string") out[k] = resolve(out[k]);
+    for (const k of PATH_KEYS) {
+      const val = out[k];
+      if (typeof val === "string" && !isUntitledPath(val)) out[k] = resolve(val);
+    }
     const parsed = out as Operation;
     if (parsed.op === "export") checkOutPath(parsed.outPath, parsed.format);
     if (parsed.op === "save" && parsed.copy === true && parsed.saveAs === undefined) {
@@ -363,6 +372,7 @@ export type StateResult = {
   document: VectorDocument;
   version: number;
   dirty: boolean;
+  persisted: boolean;
   canUndo: boolean;
   canRedo: boolean;
 };

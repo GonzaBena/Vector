@@ -10,7 +10,7 @@ import {
 } from "@vector/core";
 import { acquireDocLock, releaseDocLock, type LockOptions } from "./doc-lock";
 import type { SystemFonts } from "./fonts/system";
-import { canonicalPath } from "./paths";
+import { canonicalPath, isUntitledPath } from "./paths";
 import { isEexist, isEnoent, nodeFsFacade, type DiskStamp, removeIfExists, uniqueTmp, writeAtomic, writeExclusive, type FsFacade } from "./fs";
 import {
   parseOperation,
@@ -67,8 +67,9 @@ type Of<K extends FileOperation["op"]> = Extract<FileOperation, { op: K }>;
 /**
  * An open document. `path` changes when a `saveAs` re-keys the session. `disk` is the file's
  * stamp at load or at the last successful save/create (undefined if it could not be read).
+ * `persisted` is false for in-RAM (`untitled:<id>`) sessions until they are saved to disk.
  */
-type Entry = { path: string; session: DocumentSession; disk: DiskStamp | undefined };
+type Entry = { path: string; session: DocumentSession; disk: DiskStamp | undefined; persisted: boolean };
 
 const FILE_CHANGED_DETAIL = "el archivo cambió en disco desde que se abrió (otro proceso lo guardó)";
 
@@ -276,6 +277,16 @@ export class Workspace {
     return this.sessions.get(path)?.session.dirty ?? false;
   }
 
+  /** Whether the open session at `path` is backed by a `.vct`/`.vctt` file on disk. */
+  isPersisted(path: string): boolean {
+    return this.sessions.get(path)?.persisted ?? true;
+  }
+
+  /** Internal document name of an open session, if open. */
+  documentName(path: string): string | undefined {
+    return this.sessions.get(path)?.session.document.name;
+  }
+
   /** The canonical paths of the open documents. */
   openPaths(): string[] {
     return [...this.sessions.keys()];
@@ -327,19 +338,24 @@ export class Workspace {
   }
 
   private async sessionOp(op: SessionOperation): Promise<OperationResult> {
-    const entry = this.sessions.get(op.path) ?? (await this.load(op.path, "implicit")).entry;
+    let entry = this.sessions.get(op.path);
+    if (entry === undefined) {
+      if (isUntitledPath(op.path)) throw new VectorError("NOT_OPEN", op.path);
+      entry = (await this.load(op.path, "implicit")).entry;
+    }
     return this.tracked(entry, () => entry.session.apply(op));
   }
 
   /**
    * Runs `fn` and, if it changed the document (even when it then failed, e.g. an export that
    * embedded fonts before failing), writes the autosave. Change = a new `history.doc` object while
-   * the session is dirty; a successful save clears `dirty`, so it does not rewrite the autosave.
+   * the session is dirty and persisted on disk; a successful save clears `dirty`, so it does not
+   * rewrite the autosave.
    */
   private async tracked<T>(entry: Entry, fn: () => Promise<T>): Promise<T> {
     const before = entry.session.document;
     const changed = () =>
-      entry.session.document !== before && entry.session.dirty && this.sessions.get(entry.path) === entry;
+      entry.persisted && entry.session.document !== before && entry.session.dirty && this.sessions.get(entry.path) === entry;
     let result: T;
     try {
       result = await fn();
@@ -495,13 +511,17 @@ export class Workspace {
     }
   }
 
-  private register(path: string, file: VctFile, disk: DiskStamp | undefined): Entry {
-    const session = new DocumentSession(file, {
-      systemFonts: this.deps.systemFonts,
-      readFile: this.deps.readFile ?? ((p) => this.fs.readFile(p)),
-      fs: this.fs,
-    });
-    const entry: Entry = { path, session, disk };
+  private register(path: string, file: VctFile, disk: DiskStamp | undefined, persisted = true): Entry {
+    const session = new DocumentSession(
+      file,
+      {
+        systemFonts: this.deps.systemFonts,
+        readFile: this.deps.readFile ?? ((p) => this.fs.readFile(p)),
+        fs: this.fs,
+      },
+      { persisted },
+    );
+    const entry: Entry = { path, session, disk, persisted };
     this.sessions.set(path, entry);
     return entry;
   }
@@ -524,8 +544,9 @@ export class Workspace {
   // ---------- create ----------
 
   private async create(op: Of<"create">): Promise<OpenResult> {
-    await this.assertFree(op.path);
     const document = createDocument({ name: op.name, width: op.width, height: op.height, colorMode: op.colorMode });
+    if (isUntitledPath(op.path)) return this.openInMemory(op.path, { document, assets: new Map() });
+    await this.assertFree(op.path);
     return this.writeAndOpen(op.path, { document, assets: new Map() });
   }
 
@@ -537,8 +558,17 @@ export class Workspace {
       throw new VectorError("FILE_NOT_FOUND", `${op.templatePath}: ${e instanceof Error ? e.message : String(e)}`);
     }
     const file = newFromTemplate(readVct(bytes), op.name);
+    if (isUntitledPath(op.path)) return this.openInMemory(op.path, file);
     await this.assertFree(op.path);
     return this.writeAndOpen(op.path, file);
+  }
+
+  /** Opens a brand-new document in RAM only (`untitled:<id>`): no file, lock or autosave on disk. */
+  private async openInMemory(path: string, file: VctFile): Promise<OpenResult> {
+    if (this.sessions.has(path)) throw new VectorError("FILE_EXISTS", path);
+    const entry = this.register(path, file, undefined, false);
+    entry.session.markDirty();
+    return { summary: await this.summary(entry), recoveredAvailable: false };
   }
 
   /** FILE_EXISTS if `path` is open or exists on disk (early check; the link in writeExclusive is the real guard). */
@@ -586,8 +616,16 @@ export class Workspace {
     const target = op.saveAs ?? op.path;
     const isCopy = op.copy === true;
     if (target !== op.path && this.sessions.has(target)) throw new VectorError("FILE_EXISTS", `${target} is open`);
-    const entry = this.sessions.get(op.path) ?? (await this.load(op.path, "implicit")).entry;
+    let entry = this.sessions.get(op.path);
+    if (entry === undefined) {
+      if (isUntitledPath(op.path)) throw new VectorError("NOT_OPEN", op.path);
+      entry = (await this.load(op.path, "implicit")).entry;
+    }
+    if (!entry.persisted && op.saveAs === undefined) {
+      throw new VectorError("INVALID_OPERATION", "el documento todavía no fue guardado en disco; indicá saveAs");
+    }
     const sameFile = target === entry.path;
+    const wasPersisted = entry.persisted;
     if (isCopy && sameFile) throw new VectorError("INVALID_OPERATION", "save copy target must differ from open document");
     // Checked before anything changes (fonts are embedded below): a refused save leaves the
     // session as it was, dirty, with its autosave holding the edits.
@@ -617,8 +655,11 @@ export class Workspace {
         return { path: target, bytes: bytes.byteLength };
       }
       entry.disk = disk;
+      entry.persisted = true;
       // The file is saved: a leftover autosave is older than it, so open will not offer it.
-      await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);
+      if (wasPersisted) {
+        await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);
+      }
       entry.session.markSaved();
       if (target !== entry.path) {
         const oldPath = entry.path;
@@ -626,7 +667,7 @@ export class Workspace {
         this.warned.delete(oldPath);
         entry.path = target;
         this.sessions.set(target, entry);
-        await this.unlockDoc(oldPath);
+        if (wasPersisted) await this.unlockDoc(oldPath);
       }
       return { path: target, bytes: bytes.byteLength };
     });
@@ -666,12 +707,16 @@ export class Workspace {
   // ---------- close ----------
 
   private async close(op: Of<"close">): Promise<CloseResult> {
-    if (!this.sessions.delete(op.path)) throw new VectorError("NOT_OPEN", op.path);
+    const entry = this.sessions.get(op.path);
+    if (entry === undefined) throw new VectorError("NOT_OPEN", op.path);
+    this.sessions.delete(op.path);
     this.warned.delete(op.path);
     this.openers.delete(op.path);
     this.mcpDocs.delete(op.path);
-    if (op.discard === true) await this.discardAutosave(op.path);
-    await this.unlockDoc(op.path);
+    if (entry.persisted) {
+      if (op.discard === true) await this.discardAutosave(op.path);
+      await this.unlockDoc(op.path);
+    }
     return { path: op.path };
   }
 }
