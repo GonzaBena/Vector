@@ -3,11 +3,12 @@ import { findNode, isEditable, type VectorDocument } from "@vector/core";
 /**
  * The ids of the selected nodes, in selection order. Only editable nodes belong here (locked ones,
  * or inside a locked group or layer, never do; hidden ones may): the editor prunes it after every
- * document change.
+ * document change. Also tracks one or more picked layers in the Layers panel so users can delete
+ * or group multiple layers at once.
  */
 export class Selection {
   private current: readonly string[] = [];
-  private chosenLayer: string | null = null;
+  private chosenLayers: readonly string[] = [];
   private entered: string | null = null;
   /** The document of the latest `prune` (the editor prunes after every change): what `set` checks the scope against. */
   private known: VectorDocument | null = null;
@@ -71,25 +72,59 @@ export class Selection {
    */
   prune(doc: VectorDocument): void {
     this.known = doc;
+    let dirty = false;
+    const validLayers = this.chosenLayers.filter((id) => doc.layers.some((l) => l.id === id));
+    if (validLayers.length !== this.chosenLayers.length) {
+      this.chosenLayers = validLayers;
+      dirty = true;
+    }
     if (this.entered !== null && (findNode(doc, this.entered)?.node.type !== "group" || !isEditable(doc, this.entered))) {
       this.entered = null;
       this.current = [];
       this.changed();
       return;
     }
-    this.set(this.current.filter((id) => isEditable(doc, id)));
+    const next = this.current.filter((id) => isEditable(doc, id));
+    if (next.length !== this.current.length || !next.every((id, i) => id === this.current[i])) {
+      this.current = next;
+      dirty = true;
+    }
+    if (dirty) this.changed();
   }
 
-  /** The layer picked in the layers panel, if any (it may no longer exist). */
+  /** The last layer picked in the layers panel, if any (it may no longer exist). */
   get pickedLayer(): string | null {
-    return this.chosenLayer;
+    return this.chosenLayers.at(-1) ?? null;
   }
 
-  /** The layer picked in the layers panel (used when nothing is selected). */
+  /** All layers currently selected in the layers panel (only active when no objects are selected). */
+  get pickedLayers(): readonly string[] {
+    return this.chosenLayers;
+  }
+
+  /** Picks a single layer in the layers panel (used when nothing is selected). */
   chooseLayer(id: string | null): void {
-    if (id === this.chosenLayer) return;
-    this.chosenLayer = id;
+    const next = id === null ? [] : [id];
+    if (next.length === this.chosenLayers.length && next.every((x, i) => x === this.chosenLayers[i])) return;
+    this.chosenLayers = next;
     this.changed();
+  }
+
+  /** Selects multiple layers in the layers panel (and clears object selection). */
+  setLayers(ids: readonly string[]): void {
+    const next = [...new Set(ids)];
+    const sameLayers = next.length === this.chosenLayers.length && next.every((x, i) => x === this.chosenLayers[i]);
+    if (sameLayers && this.current.length === 0) return;
+    this.chosenLayers = next;
+    this.current = [];
+    this.changed();
+  }
+
+  /** Toggles a layer in the multi-layer selection (and clears object selection). */
+  toggleLayer(id: string): void {
+    const base = this.current.length > 0 ? [] : this.chosenLayers;
+    const next = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+    this.setLayers(next);
   }
 
   /**
@@ -104,7 +139,10 @@ export class Selection {
       if (doc.layers.some((l) => l.id === parentId)) return parentId;
       f = findNode(doc, parentId);
     }
-    if (this.chosenLayer !== null && doc.layers.some((l) => l.id === this.chosenLayer)) return this.chosenLayer;
+    for (let i = this.chosenLayers.length - 1; i >= 0; i--) {
+      const id = this.chosenLayers[i]!;
+      if (doc.layers.some((l) => l.id === id)) return id;
+    }
     return doc.layers.at(-1)?.id ?? null;
   }
 

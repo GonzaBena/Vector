@@ -24,7 +24,7 @@ const DISTRIBUTE: { mode: DistributeMode; label: string; icon: string }[] = [
 
 function Icon({ d }: { d: string }) {
   return (
-    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+    <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
       <path d={d} />
     </svg>
   );
@@ -32,7 +32,8 @@ function Icon({ d }: { d: string }) {
 
 /**
  * Alinear: lines the selected objects up with each other or with the page, and spaces three or
- * more evenly. Every button is one undo step.
+ * more evenly. Designed with fixed button tracks so it fits both the 264px secondary dock and
+ * the 320px main column cleanly without wrapping.
  */
 export function AlignSection({ selection, measure }: Props) {
   const store = useDocStore();
@@ -45,38 +46,47 @@ export function AlignSection({ selection, measure }: Props) {
 
   return (
     <div className="props align" role="group" aria-label="Alinear objetos">
-      <div className="align-row">
-        {ALIGN.map(({ mode, label, icon }) => (
-          <button
-            key={mode}
-            type="button"
-            className="btn icon-btn"
-            aria-label={label}
-            title={label}
-            disabled={!canAlign}
-            onClick={() => void execGuardedEdit(store, (d) => alignCommands(d, selection.ids, mode, to, measureText), "Alinear")}
-          >
-            <Icon d={icon} />
-          </button>
-        ))}
+      <div className="prop-field">
+        <span className="prop-sub">Alinear</span>
+        <div className="align-grid">
+          {ALIGN.map(({ mode, label, icon }) => (
+            <button
+              key={mode}
+              type="button"
+              className="btn icon-btn"
+              aria-label={label}
+              title={label}
+              disabled={!canAlign}
+              onClick={() => void execGuardedEdit(store, (d) => alignCommands(d, selection.ids, mode, to, measureText), "Alinear")}
+            >
+              <Icon d={icon} />
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="align-row">
-        {DISTRIBUTE.map(({ mode, label, icon }) => (
-          <button
-            key={mode}
-            type="button"
-            className="btn icon-btn"
-            aria-label={label}
-            title={label}
-            disabled={count < 3}
-            onClick={() => void execGuardedEdit(store, (d) => distributeCommands(d, selection.ids, mode, measureText), "Distribuir")}
-          >
-            <Icon d={icon} />
-          </button>
-        ))}
-        <label className="align-to">
-          <span className="prop-label">Alinear a</span>
-          <select aria-label="Alinear a" value={to} onChange={(e) => setTo(e.currentTarget.value as AlignTo)}>
+
+      <div className="align-bottom">
+        <div className="prop-field">
+          <span className="prop-sub">Distribuir</span>
+          <div className="align-row">
+            {DISTRIBUTE.map(({ mode, label, icon }) => (
+              <button
+                key={mode}
+                type="button"
+                className="btn icon-btn"
+                aria-label={label}
+                title={label}
+                disabled={count < 3}
+                onClick={() => void execGuardedEdit(store, (d) => distributeCommands(d, selection.ids, mode, measureText), "Distribuir")}
+              >
+                <Icon d={icon} />
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="prop-field align-to-field">
+          <span className="prop-sub">Alinear a</span>
+          <select className="vin" aria-label="Alinear a" value={to} onChange={(e) => setTo(e.currentTarget.value as AlignTo)}>
             <option value="selection">Selección</option>
             <option value="page">Página</option>
           </select>

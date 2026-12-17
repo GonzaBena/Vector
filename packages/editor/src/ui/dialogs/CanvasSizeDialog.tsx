@@ -8,6 +8,7 @@ import { Field } from "../Field";
 import { formatLength, size } from "../fields";
 import { matchingPresetId, PAGE_PRESETS } from "../page-presets";
 import { Dialog } from "./Dialog";
+import { PagePreview } from "./PagePreview";
 
 const ANCHOR_NAMES: Record<PageAnchor, string> = {
   nw: "Arriba izquierda",
@@ -55,6 +56,7 @@ export function CanvasSizeDialog({ flows, view }: { flows: FileFlows; view: View
   return (
     <Dialog
       title="Tamaño del lienzo"
+      className="medium"
       onCancel={() => flows.dismiss()}
       onDefault={apply}
       canDefault
@@ -69,50 +71,58 @@ export function CanvasSizeDialog({ flows, view }: { flows: FileFlows; view: View
         </>
       }
     >
-      <div className="size-dialog">
-        <label className="prefs-row">
-          <span>Tamaño predefinido</span>
-          <select
-            aria-label="Tamaño predefinido"
-            value={preset}
-            onChange={(e) => {
-              const p = PAGE_PRESETS.find((x) => x.id === e.currentTarget.value);
-              if (!p) return;
-              put("width", formatLength(p.width));
-              put("height", formatLength(p.height));
-            }}
-          >
-            <option value="custom">Personalizado</option>
-            {PAGE_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="prefs-row">
-          <span>Ancho</span>
-          <Field label="Ancho" number={size} value={width} onCommit={(t) => (put("width", t), size.parse(t) !== null)} />
-        </label>
-        <label className="prefs-row">
-          <span>Alto</span>
-          <Field label="Alto" number={size} value={height} onCommit={(t) => (put("height", t), size.parse(t) !== null)} />
-        </label>
-        <div className="prefs-row">
-          <span id="anchor-label">Anclaje</span>
-          <div className="anchor-grid" role="radiogroup" aria-labelledby="anchor-label">
-            {PAGE_ANCHORS.map((a) => (
-              <button
-                key={a}
-                type="button"
-                role="radio"
-                aria-checked={anchor === a}
-                aria-label={ANCHOR_NAMES[a]}
-                title={ANCHOR_NAMES[a]}
-                className={anchor === a ? "anchor-cell active" : "anchor-cell"}
-                onClick={() => setAnchor(a)}
-              />
-            ))}
+      <div className="dlg-cols preview-left">
+        <div className="dlg-col">
+          <PagePreview width={w ?? 0} height={h ?? 0} />
+        </div>
+        <div className="dlg-col">
+          <label className="lbl">
+            Tamaño predefinido
+            <select
+              className="vin"
+              aria-label="Tamaño predefinido"
+              value={preset}
+              onChange={(e) => {
+                const p = PAGE_PRESETS.find((x) => x.id === e.currentTarget.value);
+                if (!p) return;
+                put("width", formatLength(p.width));
+                put("height", formatLength(p.height));
+              }}
+            >
+              <option value="custom">Personalizado</option>
+              {PAGE_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="row2">
+            <label className="lbl">
+              Ancho
+              <Field label="Ancho" number={size} value={width} onCommit={(t) => (put("width", t), size.parse(t) !== null)} />
+            </label>
+            <label className="lbl">
+              Alto
+              <Field label="Alto" number={size} value={height} onCommit={(t) => (put("height", t), size.parse(t) !== null)} />
+            </label>
+          </div>
+          <div className="prop-row">
+            <span id="anchor-label">Anclaje</span>
+            <div className="anchor-grid" role="radiogroup" aria-labelledby="anchor-label">
+              {PAGE_ANCHORS.map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  role="radio"
+                  aria-checked={anchor === a}
+                  aria-label={ANCHOR_NAMES[a]}
+                  title={ANCHOR_NAMES[a]}
+                  className={anchor === a ? "anchor-cell active" : "anchor-cell"}
+                  onClick={() => setAnchor(a)}
+                />
+              ))}
+            </div>
           </div>
         </div>
       </div>

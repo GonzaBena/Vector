@@ -177,6 +177,7 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null, cloud = nul
   };
 
   const doc = state.doc;
+  const hasDoc = doc.document !== null;
   const name = doc.path === null ? null : baseName(doc.path);
 
   return (
@@ -281,19 +282,23 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null, cloud = nul
           </div>
         ))}
       </nav>
-      <div className="vsep" />
-      <button type="button" className="btn" aria-label="Deshacer" {...actionButton(registry, "edit.undo", state, ctx)}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <path d="M9 14L4 9l5-5" />
-          <path d="M4 9h11a5 5 0 010 10h-3" />
-        </svg>
-      </button>
-      <button type="button" className="btn" aria-label="Rehacer" {...actionButton(registry, "edit.redo", state, ctx)}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <path d="M15 14l5-5-5-5" />
-          <path d="M20 9H9a5 5 0 000 10h3" />
-        </svg>
-      </button>
+      {hasDoc && (
+        <>
+          <div className="vsep" />
+          <button type="button" className="btn" aria-label="Deshacer" {...actionButton(registry, "edit.undo", state, ctx)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M9 14L4 9l5-5" />
+              <path d="M4 9h11a5 5 0 010 10h-3" />
+            </svg>
+          </button>
+          <button type="button" className="btn" aria-label="Rehacer" {...actionButton(registry, "edit.redo", state, ctx)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M15 14l5-5-5-5" />
+              <path d="M20 9H9a5 5 0 000 10h3" />
+            </svg>
+          </button>
+        </>
+      )}
       <div className="doc-title">
         {name !== null && (
           <>
@@ -338,7 +343,7 @@ export function MenuBar({ registry, state, ctx, aiEdit, home = null, cloud = nul
                   : "Nube conectada"}
         </button>
       )}
-      <ZoomControl registry={registry} state={state} ctx={ctx} />
+      {hasDoc && <ZoomControl registry={registry} state={state} ctx={ctx} />}
     </header>
   );
 }

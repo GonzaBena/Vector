@@ -251,13 +251,19 @@ test("import, clip mask, text with variable, pen path, copy/paste, save and expo
   // 4. Variables › + Variable: numero (texto, 07).
   await page.getByRole("button", { name: "Variables", exact: true }).click();
   await page.getByRole("button", { name: "+ Variable" }).click();
-  const form = page.getByRole("group", { name: "Nueva variable" });
+  const form = page.getByRole("dialog", { name: "Nueva variable" });
   await form.getByRole("textbox", { name: "Nombre de la variable" }).fill("numero");
   const value = form.getByLabel("Valor inicial");
   await value.fill("07");
   await value.press("Enter");
   await form.getByRole("button", { name: "Agregar" }).click();
-  await expect(page.getByLabel("Valor de numero")).toHaveValue("07");
+  await expect(form).toBeHidden();
+  await expect(page.getByRole("button", { name: "Editar variable numero" })).toBeVisible();
+  await page.getByRole("button", { name: "Editar variable numero" }).click();
+  const editVar = page.getByRole("dialog", { name: "Editar variable" });
+  await expect(editVar.getByLabel("Valor de numero")).toHaveValue("07");
+  await editVar.getByRole("button", { name: "Cancelar" }).click();
+  await expect(editVar).toBeHidden();
   await blur(page);
 
   // 5. Pen: three points and a click on the first one closes the path.

@@ -287,32 +287,39 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
         </>
       }
     >
-      {status !== null && status.enabled && (
-        <dl className="info-dl">
-          <dt>Estado</dt>
-          <dd>{status.online ? "Conectado" : `Sin conexión${status.lastError ? ` (${status.lastError})` : ""}`}</dd>
-          <dt>Pendientes</dt>
-          <dd>{status.pendingCount === 0 ? "Todo sincronizado" : `${status.pendingCount} cambio(s) esperando conexión`}</dd>
-          <dt>Conflictos</dt>
-          <dd>{status.conflictCount}</dd>
-        </dl>
-      )}
-
-      {serverInfo?.cloudEnabled && (
-        <div className="cloud-host-box">
-          <div className="cloud-host-head">
-            <div>
-              <div className="prefs-section">Este equipo es tu servidor de nube</div>
-              <div className="hint">Generá un código temporal de 6 dígitos para vincular tu MacBook por Wi-Fi o Tailscale.</div>
+      {(status?.enabled || serverInfo?.cloudEnabled) && (
+        <div className="cloud-top-grid">
+          {status !== null && status.enabled && (
+            <div className="cloud-status-card">
+              <div className="dlg-card-title">Estado de sincronización</div>
+              <dl className="info-dl">
+                <dt>Estado</dt>
+                <dd>{status.online ? "Conectado" : `Sin conexión${status.lastError ? ` (${status.lastError})` : ""}`}</dd>
+                <dt>Pendientes</dt>
+                <dd>{status.pendingCount === 0 ? "Todo sincronizado" : `${status.pendingCount} cambio(s) esperando conexión`}</dd>
+                <dt>Conflictos</dt>
+                <dd>{status.conflictCount}</dd>
+              </dl>
             </div>
-            <button type="button" className="btn" disabled={busy} onClick={() => void generateHostCode()}>
-              {hostedCode ? "Nuevo código" : "Vincular otro equipo"}
-            </button>
-          </div>
-          {hostedCode !== null && (
-            <div className="cloud-code-box" role="status">
-              <span className="cloud-code">{hostedCode.code}</span>
-              <span className="hint">Ingresá este código en tu otro equipo (válido por 5 min, un solo uso)</span>
+          )}
+
+          {serverInfo?.cloudEnabled && (
+            <div className="cloud-host-box">
+              <div className="cloud-host-head">
+                <div>
+                  <div className="prefs-section">Este equipo es tu servidor de nube</div>
+                  <div className="hint">Generá un código temporal de 6 dígitos para vincular tu MacBook por Wi-Fi o Tailscale.</div>
+                </div>
+                <button type="button" className="btn" disabled={busy} onClick={() => void generateHostCode()}>
+                  {hostedCode ? "Nuevo código" : "Vincular otro equipo"}
+                </button>
+              </div>
+              {hostedCode !== null && (
+                <div className="cloud-code-box" role="status">
+                  <span className="cloud-code">{hostedCode.code}</span>
+                  <span className="hint">Ingresá este código en tu otro equipo (válido por 5 min, un solo uso)</span>
+                </div>
+              )}
             </div>
           )}
         </div>

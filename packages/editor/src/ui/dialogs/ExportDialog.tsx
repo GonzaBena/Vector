@@ -15,10 +15,10 @@ import { Dialog } from "./Dialog";
 import { FolderBrowser, useFolder } from "./FolderBrowser";
 
 const BAD_NAME = /[/\0]/;
-const FORMATS: { id: ExportFormat; label: string; kind: FileKind }[] = [
-  { id: "pdf", label: "PDF", kind: "pdf" },
-  { id: "svg", label: "SVG", kind: "svg" },
-  { id: "png", label: "PNG", kind: "image" },
+const FORMATS: { id: ExportFormat; label: string; desc: string; kind: FileKind }[] = [
+  { id: "pdf", label: "PDF", desc: "Imprenta", kind: "pdf" },
+  { id: "svg", label: "SVG", desc: "Vectorial", kind: "svg" },
+  { id: "png", label: "PNG", desc: "Imagen", kind: "image" },
 ];
 
 /** *Exportar*: PDF, SVG or PNG of the page, written by the server into a folder of its disk. */
@@ -114,7 +114,7 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
   return (
     <Dialog
       title="Exportar"
-      className="wide"
+      className="xl"
       onCancel={() => flows.dismiss()}
       onDefault={start}
       canDefault={ready}
@@ -129,61 +129,80 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
         </>
       }
     >
-      <div className="lbl" role="radiogroup" aria-label="Formato">
-        Formato
-        <div className="row2 tight">
-          {FORMATS.map((f) => (
-            <label key={f.id} className="chk">
-              <input type="radio" name="export-format" checked={format === f.id} onChange={() => pickFormat(f.id)} />
-              {f.label}
-            </label>
-          ))}
-        </div>
-      </div>
-      {format === "png" && (
-        <div className="lbl">
-          Resolución
-          <div className="row2 tight" role="radiogroup" aria-label="Resolución">
-            {DPI_PRESETS.map((d) => (
-              <label key={d} className="chk">
-                <input type="radio" name="export-dpi" checked={dpi === d} onChange={() => setDpiText(String(d))} />
-                {`${d} dpi`}
-              </label>
-            ))}
+      <div className="dlg-cols">
+        <div className="dlg-col">
+          <div className="dlg-card">
+            <div className="dlg-card-title">Formato</div>
+            <div className="format-cards" role="radiogroup" aria-label="Formato">
+              {FORMATS.map((f) => (
+                <label key={f.id} className={format === f.id ? "format-card active" : "format-card"}>
+                  <input
+                    type="radio"
+                    name="export-format"
+                    aria-label={f.label}
+                    checked={format === f.id}
+                    onChange={() => pickFormat(f.id)}
+                  />
+                  <strong>{f.label}</strong>
+                  <span>{f.desc}</span>
+                </label>
+              ))}
+            </div>
           </div>
+
+          {format === "png" && (
+            <div className="dlg-card">
+              <div className="dlg-card-title">Resolución</div>
+              <div className="row2 tight" role="radiogroup" aria-label="Resolución">
+                {DPI_PRESETS.map((d) => (
+                  <label key={d} className="chk">
+                    <input type="radio" name="export-dpi" checked={dpi === d} onChange={() => setDpiText(String(d))} />
+                    {`${d} dpi`}
+                  </label>
+                ))}
+              </div>
+              <label className="lbl">
+                Otra resolución (dpi)
+                <input
+                  className="vin"
+                  inputMode="numeric"
+                  value={dpiText}
+                  aria-invalid={!dpiOk}
+                  spellCheck={false}
+                  onChange={(e) => setDpiText(e.target.value)}
+                />
+              </label>
+              {px !== null ? (
+                <span className="hint">{`${px.width} × ${px.height} px`}</span>
+              ) : (
+                <span className="field-error">{`Entre ${MIN_DPI} y ${MAX_DPI} dpi`}</span>
+              )}
+            </div>
+          )}
+
+          <div className="dlg-card">
+            <div className="dlg-card-title">Opciones</div>
+            <label className="chk">
+              <input type="checkbox" checked={refs} onChange={(e) => setRefs(e.target.checked)} />
+              Incluir capas de referencia
+            </label>
+          </div>
+        </div>
+
+        <div className="dlg-col">
+          <FolderBrowser folder={folder} selected={null} onSelect={(e) => e.kind !== "dir" && setName(e.name)} onActivate={(e) => setName(e.name)} />
           <label className="lbl">
-            Otra resolución (dpi)
-            <input
-              className="vin"
-              inputMode="numeric"
-              value={dpiText}
-              aria-invalid={!dpiOk}
-              spellCheck={false}
-              onChange={(e) => setDpiText(e.target.value)}
-            />
+            Nombre
+            <input className="vin" data-autofocus value={name} aria-invalid={name !== "" && !nameOk} spellCheck={false} onChange={(e) => setName(e.target.value)} />
           </label>
-          {px !== null ? (
-            <span className="hint">{`${px.width} × ${px.height} px`}</span>
-          ) : (
-            <span className="field-error">{`Entre ${MIN_DPI} y ${MAX_DPI} dpi`}</span>
+          {fileName !== null && dir !== undefined && <div className="hint">Se exporta a {tildePath(joinPath(dir, fileName), flows.getSnapshot().home)}</div>}
+          {error && (
+            <div role="alert" className="field-error">
+              {error}
+            </div>
           )}
         </div>
-      )}
-      <label className="chk">
-        <input type="checkbox" checked={refs} onChange={(e) => setRefs(e.target.checked)} />
-        Incluir capas de referencia
-      </label>
-      <FolderBrowser folder={folder} selected={null} onSelect={(e) => e.kind !== "dir" && setName(e.name)} onActivate={(e) => setName(e.name)} />
-      <label className="lbl">
-        Nombre
-        <input className="vin" data-autofocus value={name} aria-invalid={name !== "" && !nameOk} spellCheck={false} onChange={(e) => setName(e.target.value)} />
-      </label>
-      {fileName !== null && dir !== undefined && <div className="hint">Se exporta a {tildePath(joinPath(dir, fileName), flows.getSnapshot().home)}</div>}
-      {error && (
-        <div role="alert" className="field-error">
-          {error}
-        </div>
-      )}
+      </div>
     </Dialog>
   );
 }

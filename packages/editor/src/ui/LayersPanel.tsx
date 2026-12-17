@@ -6,17 +6,25 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import {
+  applyCommand,
+  canUngroup,
+  createGroup,
   createLayer,
+  deleteCommands,
   findContainer,
   findNode,
+  groupCommands,
   isEditable,
   reparentCommands,
+  ungroupCommands,
   type Command,
+  type GroupNode,
   type Layer,
   type SceneNode,
   type VectorDocument,
@@ -79,6 +87,8 @@ type RowData = {
   depth: number;
   /** Hidden itself or inside something hidden. */
   dim: boolean;
+  /** Color of the owning layer (so children show a subtle Illustrator-style color rail). */
+  layerColor: string | undefined;
 };
 
 type DragPayload = { kind: "layer" | "nodes"; ids: string[] };
@@ -212,23 +222,27 @@ function computeDrop(
 }
 
 /**
- * The document's layers and objects, front (top) to back (bottom): layers fold with the triangle
- * (groups start folded), the eye and the lock toggle visibility and locking, a click selects (Shift
- * adds), a double click renames, and "+ Capa" adds a layer above the active one.
+ * Illustrator-style Layers panel:
+ * - Layers and objects front (top) to back (bottom), with clickable color dots and inherited layer color rails.
+ * - Double-click any layer or object to rename inline.
+ * - Click, Ctrl/Cmd+click (toggle), and Shift+click (range) multi-select BOTH objects and layers.
+ * - Bottom studio toolbar for Grouping, Ungrouping, adding a layer, and Deleting selected objects or layers.
  */
 export function LayersPanel({ selection, registry }: Props) {
   const store = useDocStore();
   const view = useContext(ViewContext);
   const doc = useDocSnapshot().document;
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
-  const picked = useSyncExternalStore(selection.onChange, () => selection.pickedLayer);
+  const pickedLayers = useSyncExternalStore(selection.onChange, () => selection.pickedLayers);
   // Layers in this set are folded; groups in it are unfolded (groups start folded).
   const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<string | null>(null);
+  const [confirmIds, setConfirmIds] = useState<string[] | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [colorPopover, setColorPopover] = useState<{ row: RowData; x: number; y: number } | null>(null);
   const [dragVisual, setDragVisual] = useState<{ ids: ReadonlySet<string>; drop: DropTarget | null } | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const anchorRef = useRef<string | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const suppressClickRef = useRef(false);
   const latestRef = useRef<{ doc: VectorDocument | null; rows: RowData[] }>({ doc: null, rows: [] });
@@ -244,21 +258,24 @@ export function LayersPanel({ selection, registry }: Props) {
 
   const rows: RowData[] = [];
   if (doc !== null) {
-    const visit = (nodes: SceneNode[], depth: number, dim: boolean) => {
+    const visit = (nodes: SceneNode[], depth: number, dim: boolean, layerColor: string | undefined) => {
       for (let i = nodes.length - 1; i >= 0; i--) {
         const node = nodes[i]!;
         const hidden = dim || !node.visible;
-        rows.push({ id: node.id, layer: null, node, depth, dim: hidden });
-        if (node.type === "group" && flipped.has(node.id)) visit(node.children, depth + 1, hidden);
+        const color = node.type === "group" && node.labelColor ? node.labelColor : layerColor;
+        rows.push({ id: node.id, layer: null, node, depth, dim: hidden, layerColor: color });
+        if (node.type === "group" && flipped.has(node.id)) visit(node.children, depth + 1, hidden, color);
       }
     };
     for (let l = doc.layers.length - 1; l >= 0; l--) {
       const layer = doc.layers[l]!;
-      rows.push({ id: layer.id, layer, node: null, depth: 0, dim: !layer.visible });
-      if (!flipped.has(layer.id)) visit(layer.children, 1, !layer.visible);
+      rows.push({ id: layer.id, layer, node: null, depth: 0, dim: !layer.visible, layerColor: layer.labelColor });
+      if (!flipped.has(layer.id)) visit(layer.children, 1, !layer.visible, layer.labelColor);
     }
   }
   latestRef.current = { doc, rows };
+
+  const activeLayerIds = ids.length === 0 ? pickedLayers.filter((id) => doc?.layers.some((l) => l.id === id)) : [];
 
   const startDrag = (row: RowData, e: ReactPointerEvent<HTMLLIElement>) => {
     if (e.button !== 0 || doc === null || renaming !== null) return;
@@ -394,6 +411,19 @@ export function LayersPanel({ selection, registry }: Props) {
     );
   };
 
+  const toggleLayersProp = (layerIds: readonly string[], key: "visible" | "locked", value: boolean) => {
+    const label = key === "visible" ? "Visibilidad" : "Bloqueo";
+    void execGuardedEdit(
+      store,
+      (d): Command[] =>
+        layerIds.flatMap((id): Command[] => {
+          const l = d.layers.find((x) => x.id === id);
+          return l && l[key] !== value ? [{ type: "updateLayer", id, patch: { [key]: value } }] : [];
+        }),
+      label,
+    );
+  };
+
   const rename = (row: RowData, text: string): boolean => {
     const name = text.trim();
     if (row.layer !== null && name === "") return false;
@@ -410,14 +440,59 @@ export function LayersPanel({ selection, registry }: Props) {
 
   const select = (row: RowData, e: MouseEvent) => {
     if (doc === null) return;
+    const isMeta = e.ctrlKey || e.metaKey;
+
     if (row.layer !== null) {
-      selection.clear();
-      selection.chooseLayer(row.id);
+      if (isMeta) {
+        selection.toggleLayer(row.id);
+        anchorRef.current = row.id;
+        return;
+      }
+      if (e.shiftKey) {
+        const layerRows = rows.filter((r) => r.layer !== null);
+        const anchorId = anchorRef.current ?? selection.pickedLayer;
+        const aIdx = anchorId !== null ? layerRows.findIndex((r) => r.id === anchorId) : -1;
+        const bIdx = layerRows.findIndex((r) => r.id === row.id);
+        if (aIdx >= 0 && bIdx >= 0) {
+          const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+          selection.setLayers(layerRows.slice(lo, hi + 1).map((r) => r.id));
+          return;
+        }
+        selection.toggleLayer(row.id);
+        anchorRef.current = row.id;
+        return;
+      }
+      selection.setLayers([row.id]);
+      anchorRef.current = row.id;
       return;
     }
+
     if (!isEditable(doc, row.id)) return;
-    if (e.shiftKey) selection.toggle(row.id);
-    else selection.set([row.id]);
+    if (isMeta) {
+      selection.toggle(row.id);
+      anchorRef.current = row.id;
+      return;
+    }
+    if (e.shiftKey) {
+      const nodeRows = rows.filter((r) => r.node !== null);
+      const anchorId = anchorRef.current ?? selection.ids.at(-1) ?? null;
+      const aIdx = anchorId !== null ? nodeRows.findIndex((r) => r.id === anchorId) : -1;
+      const bIdx = nodeRows.findIndex((r) => r.id === row.id);
+      if (aIdx >= 0 && bIdx >= 0) {
+        const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+        const range = nodeRows
+          .slice(lo, hi + 1)
+          .map((r) => r.id)
+          .filter((id) => isEditable(doc, id));
+        selection.set(range);
+        return;
+      }
+      selection.toggle(row.id);
+      anchorRef.current = row.id;
+      return;
+    }
+    selection.set([row.id]);
+    anchorRef.current = row.id;
   };
 
   const addLayer = () => {
@@ -434,37 +509,186 @@ export function LayersPanel({ selection, registry }: Props) {
       "Nueva capa",
     ).then((done) => {
       if (!done || created === null) return;
-      selection.clear();
-      selection.chooseLayer(created);
+      selection.setLayers([created]);
+      anchorRef.current = created;
     });
   };
 
-  const deleteLayer = (id: string) => {
-    setConfirm(null);
+  const deleteLayersNow = (layerIds: readonly string[]) => {
+    setConfirmIds(null);
+    const idSet = new Set(layerIds);
     void execGuardedEdit(
       store,
       (d): Command[] => {
-        // A locked layer only changes its visibility, lock and name (it may have been locked meanwhile).
-        const l = d.layers.find((x) => x.id === id);
-        if (!l || l.locked) return [];
-        return [...l.children.map((n): Command => ({ type: "deleteNode", id: n.id })), { type: "deleteLayer", id }];
+        // Locked layers are never deleted (a layer may have been locked while confirming).
+        const targets = d.layers.filter((l) => idSet.has(l.id) && !l.locked);
+        if (targets.length === 0) return [];
+        const cmds: Command[] = [];
+        for (const l of targets) {
+          for (const n of l.children) cmds.push({ type: "deleteNode", id: n.id });
+          cmds.push({ type: "deleteLayer", id: l.id });
+        }
+        return cmds;
       },
-      "Eliminar capa",
+      layerIds.length > 1 ? "Eliminar capas" : "Eliminar capa",
     );
   };
 
-  const askDelete = (layer: Layer) => {
-    if (layer.locked) return;
-    if (layer.children.length === 0) deleteLayer(layer.id);
-    else setConfirm(layer.id);
+  const askDeleteLayers = (layersToDelete: readonly Layer[]) => {
+    const unlocked = layersToDelete.filter((l) => !l.locked);
+    if (unlocked.length === 0) return;
+    if (unlocked.every((l) => l.children.length === 0)) {
+      deleteLayersNow(unlocked.map((l) => l.id));
+    } else {
+      setConfirmIds(unlocked.map((l) => l.id));
+    }
   };
 
-  /** Tags a layer or a group with `color`; null removes the tag. */
+  const askDelete = (layer: Layer) => askDeleteLayers([layer]);
+
+  /** Groups selected objects (same or different parents) OR merges/groups multiple selected layers. */
+  const groupSelection = () => {
+    if (doc === null) return;
+    if (ids.length >= 2) {
+      let createdGroup: string | null = null;
+      void execGuardedEdit(
+        store,
+        (d): Command[] => {
+          const liveIds = ids.filter((id) => isEditable(d, id));
+          if (liveIds.length < 2) return [];
+          const parents = new Set(liveIds.map((id) => findNode(d, id)?.parent.id));
+          if (parents.size === 1) {
+            const batch = groupCommands(d, liveIds);
+            const create = batch.type === "batch" ? batch.commands[0] : undefined;
+            createdGroup = create?.type === "createNode" ? create.node.id : null;
+            return [batch];
+          }
+          // Cross-layer / cross-parent grouping: place the new group in the topmost selected object's layer.
+          const topId = liveIds.at(-1)!;
+          const topFound = findNode(d, topId);
+          if (!topFound) return [];
+          const group = createGroup([]);
+          createdGroup = group.id;
+          const createCmd: Command = { type: "createNode", parentId: topFound.parent.id, index: topFound.index + 1, node: group };
+          const nextDoc = applyCommand(d, createCmd).doc;
+          const moveCmds = reparentCommands(nextDoc, liveIds, group.id, 0);
+          return [createCmd, ...moveCmds];
+        },
+        "Agrupar",
+      ).then((done) => {
+        if (done && createdGroup !== null) selection.set([createdGroup]);
+      });
+      return;
+    }
+
+    if (activeLayerIds.length >= 2) {
+      let createdGroup: string | null = null;
+      let keptLayerId: string | null = null;
+      const targetSet = new Set(activeLayerIds);
+      void execGuardedEdit(
+        store,
+        (d): Command[] => {
+          const unlocked = d.layers.filter((l) => targetSet.has(l.id) && !l.locked);
+          if (unlocked.length < 2) return [];
+          const topLayer = unlocked.at(-1)!;
+          const others = unlocked.slice(0, -1);
+          keptLayerId = topLayer.id;
+
+          const childIds = unlocked.flatMap((l) => l.children.map((c) => c.id)).filter((id) => isEditable(d, id));
+          const cmds: Command[] = [];
+          let curDoc = d;
+
+          if (childIds.length > 0) {
+            const group = createGroup([], { name: topLayer.name });
+            createdGroup = group.id;
+            const createCmd: Command = { type: "createNode", parentId: topLayer.id, index: topLayer.children.length, node: group };
+            curDoc = applyCommand(curDoc, createCmd).doc;
+            cmds.push(createCmd);
+            const moveCmds = reparentCommands(curDoc, childIds, group.id, 0);
+            for (const c of moveCmds) curDoc = applyCommand(curDoc, c).doc;
+            cmds.push(...moveCmds);
+          }
+
+          for (const other of others) {
+            const liveOther = curDoc.layers.find((l) => l.id === other.id);
+            if (!liveOther) continue;
+            // Only delete layers that have no remaining locked children.
+            if (liveOther.children.length === 0) {
+              cmds.push({ type: "deleteLayer", id: other.id });
+            }
+          }
+          return cmds;
+        },
+        "Agrupar capas",
+      ).then((done) => {
+        if (!done) return;
+        if (createdGroup !== null) selection.set([createdGroup]);
+        else if (keptLayerId !== null) selection.setLayers([keptLayerId]);
+      });
+    }
+  };
+
+  const ungroupSelection = () => {
+    if (doc === null || ids.length === 0) return;
+    let nextIds: string[] = [];
+    void execGuardedEdit(
+      store,
+      (d): Command[] => {
+        const liveIds = ids.filter((id) => isEditable(d, id));
+        const groups = liveIds
+          .map((id) => findNode(d, id)?.node)
+          .filter((n): n is GroupNode => n?.type === "group" && canUngroup(d, n.id));
+        if (groups.length === 0) return [];
+        const cmds: Command[] = [];
+        const freed = new Map<string, string[]>();
+        let cur = d;
+        for (const g of groups) {
+          if (!canUngroup(cur, g.id)) continue;
+          const c = ungroupCommands(cur, g.id);
+          cur = applyCommand(cur, c).doc;
+          cmds.push(c);
+          freed.set(g.id, g.children.map((n) => n.id));
+        }
+        nextIds = liveIds.flatMap((id) => freed.get(id) ?? [id]);
+        return cmds;
+      },
+      "Desagrupar",
+    ).then((done) => {
+      const latest = store.getSnapshot().document;
+      if (done && latest !== null) selection.set(nextIds.filter((id) => isEditable(latest, id)));
+    });
+  };
+
+  const deleteSelection = () => {
+    if (doc === null) return;
+    if (ids.length > 0) {
+      void execGuardedEdit(
+        store,
+        (d) => deleteCommands(d, ids.filter((id) => isEditable(d, id))),
+        "Eliminar",
+      );
+      return;
+    }
+    if (activeLayerIds.length > 0) {
+      const targets = doc.layers.filter((l) => activeLayerIds.includes(l.id));
+      askDeleteLayers(targets);
+    }
+  };
+
+  /** Tags a layer, multiple selected layers, or a group with `color`; null removes the tag. */
   const setLabel = (row: RowData, color: string | null) => {
-    const command: Command = row.layer !== null
-      ? { type: "updateLayer", id: row.id, patch: { labelColor: color } }
-      : { type: "updateNode", id: row.id, patch: { labelColor: color } };
-    void execGuardedEdit(store, () => [command], "Color de etiqueta");
+    if (row.layer !== null) {
+      const targetIds =
+        activeLayerIds.length > 1 && activeLayerIds.includes(row.id) ? activeLayerIds : [row.id];
+      const commands: Command[] = targetIds.map((id) => ({
+        type: "updateLayer",
+        id,
+        patch: { labelColor: color },
+      }));
+      void execGuardedEdit(store, () => commands, "Color de etiqueta");
+      return;
+    }
+    void execGuardedEdit(store, () => [{ type: "updateNode", id: row.id, patch: { labelColor: color } }], "Color de etiqueta");
   };
 
   const labelMenu = (row: RowData, current: string | undefined): ContextMenuItem => ({
@@ -481,14 +705,62 @@ export function LayersPanel({ selection, registry }: Props) {
     ],
   });
 
+  const openColorPopover = (row: RowData, e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    setColorPopover((cur) => (cur?.row.id === row.id ? null : { row, x: r.left, y: r.bottom + 4 }));
+  };
+
   const openRowMenu = (row: RowData, e: MouseEvent) => {
     if (doc === null) return;
     e.preventDefault();
     e.stopPropagation();
+    setColorPopover(null);
+
     if (row.layer !== null) {
       const layer = row.layer;
-      selection.clear();
-      selection.chooseLayer(layer.id);
+      const inMulti = activeLayerIds.length > 1 && activeLayerIds.includes(layer.id);
+      if (!inMulti) {
+        selection.setLayers([layer.id]);
+        anchorRef.current = layer.id;
+      }
+
+      if (inMulti) {
+        const selectedLayers = doc.layers.filter((l) => activeLayerIds.includes(l.id));
+        const unlocked = selectedLayers.filter((l) => !l.locked);
+        const anyVisible = selectedLayers.some((l) => l.visible);
+        const anyUnlocked = unlocked.length > 0;
+        const commonColor = selectedLayers.every((l) => l.labelColor === layer.labelColor) ? layer.labelColor : undefined;
+        setContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          items: [
+            { id: "layers.group", label: `Agrupar ${selectedLayers.length} capas`, disabled: unlocked.length < 2, run: groupSelection },
+            labelMenu(row, commonColor),
+            { kind: "separator" },
+            {
+              id: "layers.visible",
+              label: anyVisible ? "Ocultar seleccionadas" : "Mostrar seleccionadas",
+              run: () => toggleLayersProp(activeLayerIds, "visible", !anyVisible),
+            },
+            {
+              id: "layers.locked",
+              label: anyUnlocked ? "Bloquear seleccionadas" : "Desbloquear seleccionadas",
+              run: () => toggleLayersProp(activeLayerIds, "locked", anyUnlocked),
+            },
+            { kind: "separator" },
+            {
+              id: "layers.delete",
+              label: `Eliminar ${selectedLayers.length} capas`,
+              disabled: unlocked.length === 0,
+              danger: true,
+              run: () => askDeleteLayers(selectedLayers),
+            },
+          ],
+        });
+        return;
+      }
+
       setContextMenu({
         x: e.clientX,
         y: e.clientY,
@@ -505,6 +777,7 @@ export function LayersPanel({ selection, registry }: Props) {
       });
       return;
     }
+
     const node = row.node!;
     if (isEditable(doc, node.id) && !selection.ids.includes(node.id)) selection.set([node.id]);
     const actx = view !== null ? { store, view, selection } : null;
@@ -535,20 +808,62 @@ export function LayersPanel({ selection, registry }: Props) {
     setContextMenu({ x: e.clientX, y: e.clientY, items });
   };
 
-  const confirming = doc?.layers.find((l) => l.id === confirm) ?? null;
+  const onTreeKeyDown = (e: ReactKeyboardEvent<HTMLUListElement>) => {
+    if (renaming !== null || doc === null) return;
+    if ((e.key === "Delete" || e.key === "Backspace") && activeLayerIds.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      deleteSelection();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g" && !e.shiftKey && activeLayerIds.length >= 2) {
+      e.preventDefault();
+      e.stopPropagation();
+      groupSelection();
+      return;
+    }
+    if (e.key === "F2") {
+      const targetId = ids.length === 1 ? ids[0]! : activeLayerIds.length === 1 ? activeLayerIds[0]! : null;
+      if (targetId !== null) {
+        e.preventDefault();
+        setRenaming(targetId);
+      }
+    }
+  };
+
+  const editableSelectedNodes = doc === null ? [] : ids.filter((id) => isEditable(doc, id));
+  const unlockedSelectedLayers =
+    doc === null ? [] : doc.layers.filter((l) => activeLayerIds.includes(l.id) && !l.locked);
+
+  const canGroupSel = editableSelectedNodes.length >= 2 || unlockedSelectedLayers.length >= 2;
+  const canUngroupSel =
+    doc !== null &&
+    editableSelectedNodes.some((id) => {
+      const n = findNode(doc, id)?.node;
+      return n?.type === "group" && canUngroup(doc, id);
+    });
+  const canDeleteSel = editableSelectedNodes.length > 0 || unlockedSelectedLayers.length > 0;
+
+  const selectionSummary =
+    editableSelectedNodes.length > 1
+      ? `${editableSelectedNodes.length} objetos`
+      : activeLayerIds.length > 1
+        ? `${activeLayerIds.length} capas`
+        : null;
+
+  const confirmingLayers =
+    confirmIds === null || doc === null ? [] : doc.layers.filter((l) => confirmIds.includes(l.id));
+  const confirmingObjects = confirmingLayers.reduce((sum, l) => sum + l.children.length, 0);
 
   return (
-    <>
-      <div className="layers-head">
-        <button type="button" className="btn" disabled={doc === null} onClick={addLayer}>
-          + Capa
-        </button>
-      </div>
+    <div className="layers-wrap">
       <ul
         ref={listRef}
         className={dragVisual !== null ? "layers dragging" : "layers"}
         role="tree"
         aria-label="Capas"
+        tabIndex={0}
+        onKeyDown={onTreeKeyDown}
         onClickCapture={(e) => {
           if (!suppressClickRef.current) return;
           suppressClickRef.current = false;
@@ -558,14 +873,17 @@ export function LayersPanel({ selection, registry }: Props) {
       >
         {rows.map((row) => {
           const isLayer = row.layer !== null;
+          const isGroup = row.node?.type === "group";
           const item = (row.layer ?? row.node)!;
-          const container = isLayer || row.node?.type === "group";
+          const container = isLayer || isGroup;
           const open = container && (isLayer ? !flipped.has(row.id) : flipped.has(row.id));
-          const chosen = isLayer ? ids.length === 0 && picked === row.id : ids.includes(row.id);
+          const chosen = isLayer ? activeLayerIds.includes(row.id) : ids.includes(row.id);
           const name = row.node ? row.node.name || kindLabel(row.node) : row.layer!.name;
           const meta = row.node ? kindLabel(row.node) : open ? null : String(row.layer!.children.length);
           const isDragging = dragVisual !== null && dragVisual.ids.has(row.id);
           const dropZone = dragVisual?.drop?.rowId === row.id ? dragVisual.drop.zone : null;
+          const ownLabel = (item as { labelColor?: string }).labelColor;
+          const railColor = ownLabel ?? row.layerColor;
           const cls = [
             "layer-row",
             isLayer ? "layer" : "child",
@@ -573,9 +891,11 @@ export function LayersPanel({ selection, registry }: Props) {
             row.dim && "dim",
             isDragging && "dragging",
             dropZone !== null && `drop-${dropZone}`,
+            !isLayer && ownLabel === undefined && railColor !== undefined && "inherited-label",
           ]
             .filter(Boolean)
             .join(" ");
+
           return (
             <li
               key={row.id}
@@ -585,23 +905,53 @@ export function LayersPanel({ selection, registry }: Props) {
               aria-selected={chosen}
               aria-expanded={container ? open : undefined}
               className={cls}
-              data-label={(item as { labelColor?: string }).labelColor}
-              style={{ paddingLeft: 6 + 16 * row.depth, "--label": (item as { labelColor?: string }).labelColor } as CSSProperties}
+              data-label={ownLabel}
+              style={
+                {
+                  paddingLeft: 8 + 14 * row.depth,
+                  "--label": railColor,
+                } as CSSProperties
+              }
               onPointerDown={(e) => startDrag(row, e)}
               onClick={(e) => select(row, e)}
               onDoubleClick={() => setRenaming(row.id)}
               onContextMenu={(e) => openRowMenu(row, e)}
             >
-              {container && (
-                <button type="button" className="twisty" aria-label={open ? "Plegar" : "Desplegar"} onClick={stop(() => flip(row.id))}>
+              {container ? (
+                <button
+                  type="button"
+                  className="twisty"
+                  aria-label={open ? "Plegar" : "Desplegar"}
+                  onClick={stop(() => flip(row.id))}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
                   {open ? "▾" : "▸"}
                 </button>
+              ) : (
+                <span className="twisty-spacer" aria-hidden="true" />
+              )}
+              {(isLayer || isGroup) && (
+                <button
+                  type="button"
+                  className={`layer-color-dot${ownLabel ? " has-color" : ""}${isGroup && !ownLabel ? " idle" : ""}`}
+                  aria-label={`Color de etiqueta de ${name}`}
+                  title="Cambiar color de etiqueta"
+                  style={ownLabel ? { background: ownLabel } : undefined}
+                  onClick={(e) => openColorPopover(row, e)}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                />
               )}
               {doc !== null && <LayerThumb doc={doc} item={item} />}
               {renaming === row.id ? (
-                <Rename value={row.node ? (row.node.name ?? "") : row.layer!.name} onCommit={(t) => rename(row, t)} onDone={() => setRenaming(null)} />
+                <Rename
+                  value={row.node ? (row.node.name ?? "") : row.layer!.name}
+                  onCommit={(t) => rename(row, t)}
+                  onDone={() => setRenaming(null)}
+                />
               ) : (
-                <span className="name">{name}</span>
+                <span className="name" title={name}>
+                  {name}
+                </span>
               )}
               {meta !== null && <span className="meta">{meta}</span>}
               <span className="row-tools">
@@ -630,33 +980,191 @@ export function LayersPanel({ selection, registry }: Props) {
           );
         })}
       </ul>
-      {confirming && (
+
+      <div className="layers-foot" role="toolbar" aria-label="Acciones de capas">
+        <button type="button" className="btn layers-add-btn" disabled={doc === null} onClick={addLayer}>
+          + Capa
+        </button>
+        {selectionSummary !== null && <span className="layers-sel-count">{selectionSummary}</span>}
+        <div className="layers-foot-actions">
+          <button
+            type="button"
+            className="foot-icon-btn"
+            aria-label="Agrupar selección"
+            title="Agrupar selección (Ctrl+G)"
+            disabled={!canGroupSel}
+            onClick={groupSelection}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2.2" y="2.2" width="5.2" height="5.2" rx="1" />
+              <rect x="8.6" y="8.6" width="5.2" height="5.2" rx="1" />
+              <path d="M9.5 3.2h4v4M6.5 12.8h-4v-4" strokeDasharray="1.8 1.6" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="foot-icon-btn"
+            aria-label="Desagrupar selección"
+            title="Desagrupar selección (Ctrl+Shift+G)"
+            disabled={!canUngroupSel}
+            onClick={ungroupSelection}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="2" width="5.2" height="5.2" rx="1" />
+              <rect x="8.8" y="8.8" width="5.2" height="5.2" rx="1" />
+              <path d="M11 2.8 13.4 2.8M13.4 2.8 13.4 5.2M5 13.2 2.6 13.2M2.6 13.2 2.6 10.8" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="foot-icon-btn dan"
+            aria-label="Eliminar selección"
+            title="Eliminar selección (Supr)"
+            disabled={!canDeleteSel}
+            onClick={deleteSelection}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      {colorPopover !== null && (
+        <LabelColorPopover
+          x={colorPopover.x}
+          y={colorPopover.y}
+          current={((colorPopover.row.layer ?? colorPopover.row.node) as { labelColor?: string }).labelColor}
+          onPick={(hex) => {
+            setLabel(colorPopover.row, hex);
+            setColorPopover(null);
+          }}
+          onClose={() => setColorPopover(null)}
+        />
+      )}
+
+      {confirmingLayers.length > 0 && (
         <Dialog
-          title="¿Eliminar la capa?"
-          onCancel={() => setConfirm(null)}
+          title={confirmingLayers.length === 1 ? "¿Eliminar la capa?" : `¿Eliminar ${confirmingLayers.length} capas?`}
+          onCancel={() => setConfirmIds(null)}
           footer={
             <>
-              <button type="button" className="btn" data-autofocus onClick={() => setConfirm(null)}>
+              <button type="button" className="btn" data-autofocus onClick={() => setConfirmIds(null)}>
                 Cancelar
               </button>
-              <button type="button" className="btn dan" onClick={() => deleteLayer(confirming.id)}>
+              <button
+                type="button"
+                className="btn dan"
+                onClick={() => deleteLayersNow(confirmingLayers.map((l) => l.id))}
+              >
                 Eliminar
               </button>
             </>
           }
         >
-          <p>
-            <b>{confirming.name}</b> tiene{" "}
-            {confirming.children.length === 1
-              ? "1 objeto. Se elimina con la capa."
-              : `${confirming.children.length} objetos. Se eliminan con la capa.`}
-          </p>
+          {confirmingLayers.length === 1 ? (
+            <p>
+              <b>{confirmingLayers[0]!.name}</b> tiene{" "}
+              {confirmingLayers[0]!.children.length === 1
+                ? "1 objeto. Se elimina con la capa."
+                : `${confirmingLayers[0]!.children.length} objetos. Se eliminan con la capa.`}
+            </p>
+          ) : (
+            <p>
+              Las <b>{confirmingLayers.length} capas</b> seleccionadas contienen{" "}
+              {confirmingObjects === 1
+                ? "1 objeto. Se elimina con ellas."
+                : `${confirmingObjects} objetos. Se eliminan con ellas.`}
+            </p>
+          )}
         </Dialog>
       )}
+
       {contextMenu !== null && (
         <ContextMenu x={contextMenu.x} y={contextMenu.y} items={contextMenu.items} onClose={() => setContextMenu(null)} />
       )}
-    </>
+    </div>
+  );
+}
+
+/** Compact floating palette opened when clicking a layer or group color dot. */
+function LabelColorPopover({
+  x,
+  y,
+  current,
+  onPick,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  current: string | undefined;
+  onPick(hex: string | null): void;
+  onClose(): void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: x, top: y });
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const pad = 8;
+    const left = r.width > 0 && x + r.width > window.innerWidth - pad ? Math.max(pad, window.innerWidth - r.width - pad) : Math.max(pad, x);
+    const top = r.height > 0 && y + r.height > window.innerHeight - pad ? Math.max(pad, y - r.height - 24) : Math.max(pad, y);
+    setPos({ left, top });
+  }, [x, y]);
+
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [onClose]);
+
+  return (
+    <div
+      ref={ref}
+      className="label-popover"
+      role="dialog"
+      aria-label="Color de etiqueta"
+      style={{ left: pos.left, top: pos.top }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="label-swatches">
+        <button
+          type="button"
+          className={`label-swatch none${current === undefined ? " active" : ""}`}
+          aria-label="Ninguno"
+          aria-pressed={current === undefined}
+          title="Sin color"
+          onClick={() => onPick(null)}
+        />
+        {LABEL_COLORS.map(({ name, hex }) => (
+          <button
+            key={hex}
+            type="button"
+            className={`label-swatch${current === hex ? " active" : ""}`}
+            aria-label={name}
+            aria-pressed={current === hex}
+            title={name}
+            style={{ background: hex }}
+            onClick={() => onPick(hex)}
+          />
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -705,7 +1213,13 @@ function IconButton({
 /** The name as a field: Enter or leaving it commits (Field), Esc cancels; either way it closes. */
 function Rename({ value, onCommit, onDone }: { value: string; onCommit(text: string): boolean; onDone(): void }) {
   const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => ref.current?.querySelector("input")?.focus(), []);
+  useLayoutEffect(() => {
+    const input = ref.current?.querySelector("input");
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, []);
   return (
     <span
       ref={ref}

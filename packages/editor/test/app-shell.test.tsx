@@ -7,6 +7,14 @@ import { fakeStore, idleApi } from "./fake-hub";
 afterEach(cleanup);
 
 const renderApp = () => render(<App store={fakeStore().store} api={idleApi} />);
+async function openApp() {
+  const { store, hub } = fakeStore();
+  const view = render(<App store={store} api={idleApi} />);
+  await act(async () => {
+    await store.open(hub.path);
+  });
+  return { store, hub, view };
+}
 
 describe("App shell", () => {
   it("opens no WebSocket: the connection is built outside App (main.tsx)", () => {
@@ -35,8 +43,23 @@ describe("App shell", () => {
     expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Imagen", "Ventana", "Configuración", "Ayuda"]);
   });
 
-  it("shows the tools with their letter", () => {
+  it("without a document hides toolbar, context bar, side panel, undo/redo and zoom, keeping menu bar and welcome hub", () => {
     renderApp();
+    expect(screen.getByRole("navigation", { name: "Menú principal" })).toBeTruthy();
+    expect(screen.getByRole("main")).toBeTruthy();
+    expect(screen.getByRole("contentinfo")).toBeTruthy();
+    expect(screen.getByText("Abrí o creá un documento")).toBeTruthy();
+    expect(screen.getByText("Todavía no abriste documentos recientes")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Herramientas" })).toBeNull();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(document.querySelector(".contextbar")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Deshacer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rehacer" })).toBeNull();
+    expect(document.querySelector(".zoom-ctl")).toBeNull();
+  });
+
+  it("shows the tools with their letter when a document is open", async () => {
+    await openApp();
     const tools = screen.getByRole("navigation", { name: "Herramientas" });
     const expected: [string, string][] = [
       ["Seleccionar (V)", "V"],
@@ -56,8 +79,8 @@ describe("App shell", () => {
     expect(within(tools).getByRole("button", { name: "Seleccionar (V)" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("shows the Propiedades, Variables and Capas sections; Variables starts folded and unfolds", () => {
-    renderApp();
+  it("shows the Propiedades, Variables and Capas sections; Variables starts folded and unfolds", async () => {
+    await openApp();
     const props = screen.getByRole("button", { name: "Propiedades" });
     const vars = screen.getByRole("button", { name: "Variables" });
     expect(props.getAttribute("aria-expanded")).toBe("true");
@@ -67,8 +90,8 @@ describe("App shell", () => {
     expect(props.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("lays out the design regions", () => {
-    renderApp();
+  it("lays out the design regions when a document is open", async () => {
+    await openApp();
     expect(screen.getByRole("main")).toBeTruthy();
     expect(screen.getByRole("complementary")).toBeTruthy();
     expect(screen.getByRole("contentinfo")).toBeTruthy();

@@ -1,25 +1,30 @@
-export const LAYOUT_KEY = "vector.layout.v1";
+export const LAYOUT_KEY = "vector.layout.v2";
 
-export const DEFAULT_PANEL_WIDTH = 300;
-export const MIN_PANEL_WIDTH = 200;
-export const MAX_PANEL_WIDTH = 480;
+/** Fixed panel widths so sidebar controls and buttons never crush or wrap awkwardly. */
+export const MAIN_PANEL_WIDTH = 320;
+export const SECONDARY_EXPANDED_WIDTH = 264;
+export const SECONDARY_COMPACT_WIDTH = 42;
 
-/** The sections of the side panel, in their default order. */
-export const SECTION_IDS = ["propiedades", "variables", "capas", "alinear"] as const;
+/** The sections of the side dock, in their default order (Capas on top, Propiedades below). */
+export const SECTION_IDS = ["capas", "propiedades", "alinear", "variables"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
+export type PanelColumn = "main" | "secondary";
+
 export const SECTION_LABELS: Record<SectionId, string> = {
-  propiedades: "Propiedades",
-  variables: "Variables",
   capas: "Capas",
+  propiedades: "Propiedades",
   alinear: "Alinear",
+  variables: "Variables",
 };
 
 export type LayoutData = {
-  /** The side panel's width in px. */
-  width: number;
-  /** The sections from top to bottom (hidden ones keep their place). */
-  order: readonly SectionId[];
+  /** Sections in the main right column, top to bottom (hidden ones keep their place). */
+  main: readonly SectionId[];
+  /** Sections in the secondary Illustrator-style column, top to bottom (hidden ones keep their place). */
+  secondary: readonly SectionId[];
+  /** Whether the secondary column is expanded to full panels or compacted into an icon strip. */
+  secondaryExpanded: boolean;
   /** Sections the Ventana menu has turned off. */
   hidden: readonly SectionId[];
   /** Sections folded to their header. */
@@ -27,22 +32,12 @@ export type LayoutData = {
 };
 
 const DEFAULTS: LayoutData = {
-  width: DEFAULT_PANEL_WIDTH,
-  order: SECTION_IDS,
+  main: ["capas", "propiedades"],
+  secondary: ["alinear", "variables"],
+  secondaryExpanded: false,
   hidden: [],
-  // Variables used to be behind a tab: it starts folded so the panel looks as it did.
-  collapsed: ["variables"],
+  collapsed: [],
 };
-
-/**
- * The side panel's width for a requested `px` and a window `windowWidth` wide: between 200 and 480,
- * and never more than half of the window (the canvas keeps the rest).
- */
-export function clampWidth(px: number, windowWidth: number): number {
-  if (!Number.isFinite(px)) return DEFAULT_PANEL_WIDTH;
-  const max = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, Math.floor(windowWidth / 2)));
-  return Math.round(Math.min(max, Math.max(MIN_PANEL_WIDTH, px)));
-}
 
 const isSection = (v: unknown): v is SectionId => (SECTION_IDS as readonly unknown[]).includes(v);
 
@@ -53,12 +48,30 @@ function sections(raw: unknown, fallback: readonly SectionId[]): SectionId[] {
 }
 
 function sanitize(raw: Record<string, unknown>): LayoutData {
-  const order = sections(raw.order, SECTION_IDS);
-  for (const id of SECTION_IDS) if (!order.includes(id)) order.push(id);
+  const hasColumns = Array.isArray(raw.main) || Array.isArray(raw.secondary);
+  let main: SectionId[];
+  let secondary: SectionId[];
+
+  if (hasColumns) {
+    main = sections(raw.main, []);
+    const seen = new Set<SectionId>(main);
+    secondary = sections(raw.secondary, []).filter((id) => !seen.has(id));
+    for (const id of secondary) seen.add(id);
+    for (const id of SECTION_IDS) {
+      if (!seen.has(id)) {
+        if (DEFAULTS.secondary.includes(id)) secondary.push(id);
+        else main.push(id);
+      }
+    }
+  } else {
+    main = [...DEFAULTS.main];
+    secondary = [...DEFAULTS.secondary];
+  }
+
   return {
-    // The window may be smaller than when it was saved: `App` clamps again to the current one.
-    width: typeof raw.width === "number" ? clampWidth(raw.width, Infinity) : DEFAULT_PANEL_WIDTH,
-    order,
+    main,
+    secondary,
+    secondaryExpanded: typeof raw.secondaryExpanded === "boolean" ? raw.secondaryExpanded : DEFAULTS.secondaryExpanded,
     hidden: sections(raw.hidden, DEFAULTS.hidden),
     collapsed: sections(raw.collapsed, DEFAULTS.collapsed),
   };
@@ -87,9 +100,12 @@ function load(store: Storage | null): LayoutData {
 const toggled = (list: readonly SectionId[], id: SectionId): SectionId[] =>
   list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 
+const sameList = (a: readonly SectionId[], b: readonly SectionId[]): boolean =>
+  a.length === b.length && a.every((x, i) => x === b[i]);
+
 /**
- * How the editor lays out its panels, kept in `localStorage` (`vector.layout.v1`) like the
- * preferences. Same subscribe/getSnapshot pattern as the other stores.
+ * How the editor lays out its Illustrator-style two-column right dock, persisted in `localStorage`
+ * (`vector.layout.v2`). Same subscribe/getSnapshot pattern as the other stores.
  */
 export class LayoutState {
   private snap: LayoutData;
@@ -106,12 +122,9 @@ export class LayoutState {
 
   getSnapshot = (): LayoutData => this.snap;
 
-  setWidth(px: number, windowWidth: number): void {
-    this.update({ width: clampWidth(px, windowWidth) });
-  }
-
-  resetWidth(): void {
-    this.update({ width: DEFAULT_PANEL_WIDTH });
+  /** Which column `id` currently belongs to. */
+  columnOf(id: SectionId): PanelColumn {
+    return this.snap.secondary.includes(id) ? "secondary" : "main";
   }
 
   toggleHidden(id: SectionId): void {
@@ -122,27 +135,60 @@ export class LayoutState {
     this.update({ collapsed: toggled(this.snap.collapsed, id) });
   }
 
-  /** Puts `id` at `index` of the order (clamped; the others keep their relative order). */
-  moveSection(id: SectionId, index: number): void {
-    const rest = this.snap.order.filter((x) => x !== id);
-    const at = Math.min(rest.length, Math.max(0, Math.round(index)));
-    const order = [...rest.slice(0, at), id, ...rest.slice(at)];
-    if (order.every((x, i) => x === this.snap.order[i])) return;
-    this.update({ order });
+  setCollapsed(id: SectionId, collapsed: boolean): void {
+    const has = this.snap.collapsed.includes(id);
+    if (has === collapsed) return;
+    this.update({ collapsed: toggled(this.snap.collapsed, id) });
   }
 
-  /** Shows every section again, unfolded in the default order; the width stays. */
+  toggleSecondaryExpanded(): void {
+    this.update({ secondaryExpanded: !this.snap.secondaryExpanded });
+  }
+
+  setSecondaryExpanded(expanded: boolean): void {
+    this.update({ secondaryExpanded: expanded });
+  }
+
+  /**
+   * Moves `id` to `column` at `index` (clamped; other sections keep their relative order).
+   * Supports both reordering within a column and docking into the other column.
+   */
+  moveSection(id: SectionId, column: PanelColumn, index: number): void {
+    const main = this.snap.main.filter((x) => x !== id);
+    const secondary = this.snap.secondary.filter((x) => x !== id);
+    const target = column === "main" ? main : secondary;
+    const at = Math.min(target.length, Math.max(0, Math.round(index)));
+    target.splice(at, 0, id);
+    if (sameList(main, this.snap.main) && sameList(secondary, this.snap.secondary)) return;
+    this.update({ main, secondary });
+  }
+
+  /** Sends `id` to the end of the other column (main ↔ secondary). */
+  moveToOtherColumn(id: SectionId): void {
+    const nextCol: PanelColumn = this.columnOf(id) === "main" ? "secondary" : "main";
+    const list = nextCol === "main" ? this.snap.main : this.snap.secondary;
+    this.moveSection(id, nextCol, list.length);
+  }
+
+  /** Restores the default two-column Illustrator layout (Capas + Propiedades in main, Alinear + Variables in compact secondary). */
   resetSections(): void {
-    this.update({ order: DEFAULTS.order, hidden: DEFAULTS.hidden, collapsed: DEFAULTS.collapsed });
+    this.update({
+      main: DEFAULTS.main,
+      secondary: DEFAULTS.secondary,
+      secondaryExpanded: DEFAULTS.secondaryExpanded,
+      hidden: DEFAULTS.hidden,
+      collapsed: DEFAULTS.collapsed,
+    });
   }
 
   private update(patch: Partial<LayoutData>): void {
     const next = { ...this.snap, ...patch };
     const same =
-      next.width === this.snap.width &&
-      next.order === this.snap.order &&
-      next.hidden === this.snap.hidden &&
-      next.collapsed === this.snap.collapsed;
+      sameList(next.main, this.snap.main) &&
+      sameList(next.secondary, this.snap.secondary) &&
+      next.secondaryExpanded === this.snap.secondaryExpanded &&
+      sameList(next.hidden, this.snap.hidden) &&
+      sameList(next.collapsed, this.snap.collapsed);
     if (same) return;
     this.snap = next;
     try {

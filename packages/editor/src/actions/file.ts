@@ -21,7 +21,7 @@ import type { Action, ActionRegistry, EditorState } from "./registry";
 
 export type DialogState =
   | { kind: "open" }
-  | { kind: "new"; template?: string }
+  | { kind: "new"; template?: string; preset?: string }
   /** `pickImage`: only add the image to the document (no node) and hand its asset id over (an image variable's value). */
   | { kind: "import"; pickImage?: (assetId: string) => void }
   | { kind: "dropPdf"; fileName: string; pdfData: string; info: PdfInfo; center?: Point }
@@ -37,6 +37,7 @@ export type DialogState =
    */
   | { kind: "unsaved"; path: string; mode: "close" | "switch"; then: () => Promise<void> }
   | { kind: "colorMode"; mode: ColorMode }
+  | { kind: "document" }
   | { kind: "preferences" }
   | { kind: "canvasSize" }
   | { kind: "imageSize" }
@@ -100,6 +101,37 @@ export const vcttName = (name: string): string => (/\.vctt$/i.test(name) ? name 
 
 /** The document name a file name stands for: without `.vct` or `.vctt`. */
 export const stem = (name: string): string => name.replace(/\.vctt?$/i, "");
+
+/** Encodes a document path into a readable URL hash (`#/home/u/caja.vct`). */
+export function encodeDocHash(path: string): string {
+  return "#" + path.split("/").map(encodeURIComponent).join("/");
+}
+
+/** Decodes a `.vct`/`.vctt` path from a URL hash (`#/home/u/caja.vct`), or null if empty/invalid. */
+export function parseDocHash(hash: string): string | null {
+  if (!hash || hash === "#") return null;
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (!raw) return null;
+  try {
+    const decoded = raw.split("/").map(decodeURIComponent).join("/");
+    return /^([A-Za-z]:)?[\\/]/.test(decoded) && /\.vctt?$/i.test(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Updates the browser URL hash to reflect the open document without adding history entries. */
+function writeDocHash(path: string | null): void {
+  if (typeof window === "undefined" || !window.history?.replaceState) return;
+  const nextHash = path === null ? "" : encodeDocHash(path);
+  if (window.location.hash === nextHash) return;
+  const base = `${window.location.pathname}${window.location.search}`;
+  try {
+    window.history.replaceState(null, "", nextHash === "" ? base : `${base}${nextHash}`);
+  } catch {
+    // Restricted origin or sandboxed environment
+  }
+}
 
 const codeOf = (e: unknown): string | undefined => (e instanceof HubError || e instanceof ApiError ? e.code : undefined);
 
@@ -172,6 +204,7 @@ export class FileFlows {
    * too; an unsaved-changes dialog that was switching documents goes on with the switch.
    */
   start(): () => void {
+    let live = true;
     const off = this.store.subscribe(() => {
       const s = this.store.getSnapshot();
       const p = s.pendingRecovery;
@@ -179,10 +212,30 @@ export class FileFlows {
       this.lastRecovery = p;
       if (s.path !== this.lastPath) {
         this.lastPath = s.path;
+        writeDocHash(s.path);
         this.documentChanged();
       }
     });
-    let live = true;
+    const currentPath = this.store.getSnapshot().path;
+    if (currentPath !== null) {
+      writeDocHash(currentPath);
+    } else if (typeof window !== "undefined") {
+      const hashPath = parseDocHash(window.location.hash);
+      if (hashPath !== null) {
+        void this.load(hashPath).then(() => {
+          if (!live) return;
+          const s = this.store.getSnapshot();
+          if (s.path === null && s.pendingRecovery === null) writeDocHash(null);
+        });
+      }
+    }
+    const onHashChange = () => {
+      if (typeof window === "undefined") return;
+      const target = parseDocHash(window.location.hash);
+      const current = this.store.getSnapshot().path;
+      if (target !== null && target !== current) void this.openPath(target);
+    };
+    if (typeof window !== "undefined") window.addEventListener("hashchange", onHashChange);
     this.api.listDir().then(
       (l) => {
         if (live) this.update({ home: l.dir });
@@ -202,6 +255,7 @@ export class FileFlows {
     const timer = this.api.cloud ? window.setInterval(pollCloud, 30_000) : undefined;
     return () => {
       live = false;
+      if (typeof window !== "undefined") window.removeEventListener("hashchange", onHashChange);
       if (timer !== undefined) window.clearInterval(timer);
       off();
     };
@@ -230,7 +284,10 @@ export class FileFlows {
   }
 
   dismiss(): void {
-    if (this.snap.dialog !== null) this.update({ dialog: null });
+    if (this.snap.dialog === null) return;
+    const wasUnsaved = this.snap.dialog.kind === "unsaved";
+    this.update({ dialog: null });
+    if (wasUnsaved) writeDocHash(this.store.getSnapshot().path);
   }
 
   /** Where the folder browsers start: the last folder listed, else the home folder. */

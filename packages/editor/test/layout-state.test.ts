@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { clampWidth, DEFAULT_PANEL_WIDTH, LAYOUT_KEY, LayoutState } from "../src/view/layout-state";
+import {
+  LAYOUT_KEY,
+  LayoutState,
+  MAIN_PANEL_WIDTH,
+  SECONDARY_COMPACT_WIDTH,
+  SECONDARY_EXPANDED_WIDTH,
+} from "../src/view/layout-state";
 
 function memoryStorage(initial: Record<string, string> = {}): Storage {
   const data = new Map(Object.entries(initial));
@@ -15,69 +21,48 @@ function memoryStorage(initial: Record<string, string> = {}): Storage {
   };
 }
 
-describe("clampWidth", () => {
-  it("keeps the panel between 200 and 480 px", () => {
-    expect(clampWidth(100, 1600)).toBe(200);
-    expect(clampWidth(900, 1600)).toBe(480);
-    expect(clampWidth(320, 1600)).toBe(320);
-  });
-
-  it("never takes more than half of a narrow window", () => {
-    expect(clampWidth(480, 800)).toBe(400);
-    expect(clampWidth(300, 300)).toBe(200);
-  });
-
-  it("falls back to the default for a width that is not a number", () => {
-    expect(clampWidth(Number.NaN, 1600)).toBe(DEFAULT_PANEL_WIDTH);
-  });
-});
-
 describe("LayoutState", () => {
-  it("starts at the default width", () => {
-    expect(new LayoutState(memoryStorage()).getSnapshot().width).toBe(DEFAULT_PANEL_WIDTH);
+  it("exposes fixed Illustrator dock widths so buttons never break", () => {
+    expect(MAIN_PANEL_WIDTH).toBe(320);
+    expect(SECONDARY_EXPANDED_WIDTH).toBe(264);
+    expect(SECONDARY_COMPACT_WIDTH).toBe(42);
   });
 
-  it("saves the width and restores it in a new session", () => {
-    const store = memoryStorage();
-    new LayoutState(store).setWidth(360, 1600);
-    expect(new LayoutState(store).getSnapshot().width).toBe(360);
+  it("starts with Capas above Propiedades in main, and Alinear + Variables in the compact secondary column", () => {
+    const snap = new LayoutState(memoryStorage()).getSnapshot();
+    expect(snap.main).toEqual(["capas", "propiedades"]);
+    expect(snap.secondary).toEqual(["alinear", "variables"]);
+    expect(snap.secondaryExpanded).toBe(false);
+    expect(snap.hidden).toEqual([]);
+    expect(snap.collapsed).toEqual([]);
   });
 
-  it("clamps the width it is given", () => {
-    const layout = new LayoutState(memoryStorage());
-    layout.setWidth(5000, 1600);
-    expect(layout.getSnapshot().width).toBe(480);
-  });
-
-  it("ignores corrupt saved data", () => {
-    for (const raw of ["{", "[]", "null", '{"width":"wide"}']) {
-      expect(new LayoutState(memoryStorage({ [LAYOUT_KEY]: raw })).getSnapshot().width).toBe(DEFAULT_PANEL_WIDTH);
+  it("ignores corrupt saved data and falls back to defaults", () => {
+    for (const raw of ["{", "[]", "null", '{"main":"bad"}']) {
+      const snap = new LayoutState(memoryStorage({ [LAYOUT_KEY]: raw })).getSnapshot();
+      expect(snap.main).toEqual(["capas", "propiedades"]);
+      expect(snap.secondary).toEqual(["alinear", "variables"]);
+      expect(snap.secondaryExpanded).toBe(false);
     }
-    expect(new LayoutState(memoryStorage({ [LAYOUT_KEY]: '{"width":99999}' })).getSnapshot().width).toBe(480);
   });
 
-  it("notifies subscribers only when the width changes", () => {
-    const layout = new LayoutState(memoryStorage());
+  it("expands and compacts the secondary column and persists across sessions", () => {
+    const store = memoryStorage();
+    const layout = new LayoutState(store);
     const fn = vi.fn();
     layout.subscribe(fn);
-    layout.setWidth(DEFAULT_PANEL_WIDTH, 1600);
+    layout.setSecondaryExpanded(false);
     expect(fn).not.toHaveBeenCalled();
-    layout.setWidth(350, 1600);
+    layout.toggleSecondaryExpanded();
     expect(fn).toHaveBeenCalledTimes(1);
-  });
-
-  it("starts with every section shown, in order, and only Variables folded", () => {
-    const snap = new LayoutState(memoryStorage()).getSnapshot();
-    expect(snap.order).toEqual(["propiedades", "variables", "capas", "alinear"]);
-    expect(snap.hidden).toEqual([]);
-    expect(snap.collapsed).toEqual(["variables"]);
+    expect(layout.getSnapshot().secondaryExpanded).toBe(true);
+    expect(new LayoutState(store).getSnapshot().secondaryExpanded).toBe(true);
   });
 
   it("hides and folds sections, and keeps both for the next session", () => {
     const store = memoryStorage();
     const layout = new LayoutState(store);
     layout.toggleHidden("capas");
-    layout.toggleCollapsed("variables");
     layout.toggleCollapsed("propiedades");
     const again = new LayoutState(store).getSnapshot();
     expect(again.hidden).toEqual(["capas"]);
@@ -86,46 +71,55 @@ describe("LayoutState", () => {
     expect(layout.getSnapshot().hidden).toEqual([]);
   });
 
-  it("drops unknown or repeated section ids from saved data and completes the order", () => {
-    const raw = JSON.stringify({ order: ["capas", "capas", "nada"], hidden: ["x", "variables", "variables"], collapsed: 7 });
+  it("drops unknown or duplicate section ids from saved data and restores missing ones", () => {
+    const raw = JSON.stringify({
+      main: ["propiedades", "propiedades", "nada"],
+      secondary: ["propiedades", "alinear"],
+      hidden: ["x", "variables", "variables"],
+      collapsed: 7,
+    });
     const snap = new LayoutState(memoryStorage({ [LAYOUT_KEY]: raw })).getSnapshot();
-    expect(snap.order).toEqual(["capas", "propiedades", "variables", "alinear"]);
+    expect(snap.main).toEqual(["propiedades", "capas"]);
+    expect(snap.secondary).toEqual(["alinear", "variables"]);
     expect(snap.hidden).toEqual(["variables"]);
-    expect(snap.collapsed).toEqual(["variables"]);
+    expect(snap.collapsed).toEqual([]);
   });
 
-  it("moves a section to an index and keeps the order for the next session", () => {
+  it("reorders sections within a column and moves sections between main and secondary", () => {
     const store = memoryStorage();
     const layout = new LayoutState(store);
-    layout.moveSection("capas", 0);
-    expect(layout.getSnapshot().order).toEqual(["capas", "propiedades", "variables", "alinear"]);
-    layout.moveSection("propiedades", 99);
-    expect(layout.getSnapshot().order).toEqual(["capas", "variables", "alinear", "propiedades"]);
-    expect(new LayoutState(store).getSnapshot().order).toEqual(["capas", "variables", "alinear", "propiedades"]);
+    layout.moveSection("propiedades", "main", 0);
+    expect(layout.getSnapshot().main).toEqual(["propiedades", "capas"]);
+    layout.moveSection("alinear", "main", 99);
+    expect(layout.getSnapshot().main).toEqual(["propiedades", "capas", "alinear"]);
+    expect(layout.getSnapshot().secondary).toEqual(["variables"]);
+    layout.moveToOtherColumn("capas");
+    expect(layout.getSnapshot().main).toEqual(["propiedades", "alinear"]);
+    expect(layout.getSnapshot().secondary).toEqual(["variables", "capas"]);
+    expect(new LayoutState(store).getSnapshot()).toEqual(layout.getSnapshot());
   });
 
   it("does not notify when a section is already where it is sent", () => {
     const layout = new LayoutState(memoryStorage());
     const fn = vi.fn();
     layout.subscribe(fn);
-    layout.moveSection("propiedades", 0);
-    layout.moveSection("capas", 2);
+    layout.moveSection("capas", "main", 0);
+    layout.moveSection("propiedades", "main", 1);
+    layout.moveSection("alinear", "secondary", 0);
     expect(fn).not.toHaveBeenCalled();
   });
 
-  it("restores the default sections but keeps the width", () => {
+  it("restores the default columns, visibility, folding, and compact secondary state", () => {
     const layout = new LayoutState(memoryStorage());
-    layout.setWidth(400, 1600);
     layout.toggleHidden("capas");
+    layout.toggleSecondaryExpanded();
+    layout.moveToOtherColumn("alinear");
     layout.resetSections();
-    expect(layout.getSnapshot().hidden).toEqual([]);
-    expect(layout.getSnapshot().width).toBe(400);
-  });
-
-  it("resets to the default width", () => {
-    const layout = new LayoutState(memoryStorage());
-    layout.setWidth(400, 1600);
-    layout.resetWidth();
-    expect(layout.getSnapshot().width).toBe(DEFAULT_PANEL_WIDTH);
+    const snap = layout.getSnapshot();
+    expect(snap.main).toEqual(["capas", "propiedades"]);
+    expect(snap.secondary).toEqual(["alinear", "variables"]);
+    expect(snap.secondaryExpanded).toBe(false);
+    expect(snap.hidden).toEqual([]);
+    expect(snap.collapsed).toEqual([]);
   });
 });

@@ -147,7 +147,6 @@ function registerWindowActions(r: ActionRegistry): void {
     enabled: () => true,
     run: ({ view }) => {
       view.layout.resetSections();
-      view.layout.resetWidth();
     },
   });
 }

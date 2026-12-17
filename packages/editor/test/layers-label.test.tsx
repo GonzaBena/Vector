@@ -84,4 +84,15 @@ describe("label color in the layers panel", () => {
     pickColor("Arte", "Azul");
     await waitFor(() => expect(store.execs).toHaveLength(1));
   });
+
+  it("clicking the layer color dot opens the inline color swatch popover and applies the color", async () => {
+    const { doc } = sample();
+    const { store } = setup(doc);
+    fireEvent.click(within(row("Arte")).getByRole("button", { name: "Color de etiqueta de Arte" }));
+    const pop = screen.getByRole("dialog", { name: "Color de etiqueta" });
+    fireEvent.click(within(pop).getByRole("button", { name: "Cian" }));
+    await waitFor(() => expect(store.execs).toHaveLength(1));
+    expect(store.execs[0]!.commands).toEqual([{ type: "updateLayer", id: doc.layers[0]!.id, patch: { labelColor: "#00a2c7" } }]);
+    expect(screen.queryByRole("dialog", { name: "Color de etiqueta" })).toBeNull();
+  });
 });

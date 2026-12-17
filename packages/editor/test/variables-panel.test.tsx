@@ -80,9 +80,9 @@ describe("variables panel: add", () => {
     const { flows } = setup([]);
     fireEvent.click(screen.getByRole("button", { name: "+ Variable" }));
     fireEvent.change(nameInput(), { target: { value: "retrato" } });
-    fireEvent.change(screen.getByRole("combobox", { name: "Tipo" }), { target: { value: "image" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Imagen" }));
     expect(addButton().disabled).toBe(true);
-    fireEvent.click(within(screen.getByRole("group", { name: "Nueva variable" })).getByRole("button", { name: "Importar imagen…" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Nueva variable" })).getByRole("button", { name: "Importar imagen…" }));
     expect(flows.show).toHaveBeenCalledWith({ kind: "import", pickImage: expect.any(Function) });
     fireEvent.change(screen.getByRole("combobox", { name: "Imagen inicial" }), { target: { value: "img1" } });
     expect(addButton().disabled).toBe(false);
@@ -90,23 +90,27 @@ describe("variables panel: add", () => {
 });
 
 describe("variables panel: edit", () => {
-  it("changing a number variable is one setVariable exec", async () => {
+  it("lists each variable in a single row (name, type, edit pen, remove cross) and edits a number via modal", async () => {
     const { store } = setup([]);
-    const f = screen.getByRole("textbox", { name: "Valor de ancho" });
+    fireEvent.click(screen.getByRole("button", { name: "Editar variable ancho" }));
+    const dialog = screen.getByRole("dialog", { name: "Editar variable" });
+    const f = within(dialog).getByRole("textbox", { name: "Valor de ancho" });
     fireEvent.focus(f);
     fireEvent.change(f, { target: { value: "5" } });
     fireEvent.keyDown(f, { key: "Enter" });
     await settle();
     expect(store.execs).toEqual([{ commands: [{ type: "setVariable", name: "ancho", value: 5 }], label: "Variable" }]);
+    expect(screen.queryByRole("dialog", { name: "Editar variable" })).toBeNull();
   });
 
-  it("double click renames in one exec and keeps the bindings", async () => {
+  it("renames via the edit modal (or double click) in one exec and keeps the bindings", async () => {
     const r = createRect({ bindings: [{ property: "style.fill", variable: "fondo" }] });
     const { store } = setup([r]);
     fireEvent.doubleClick(screen.getByText("fondo", { selector: ".var-name" }));
-    const input = screen.getByRole("textbox", { name: "Renombrar fondo" });
+    const dialog = screen.getByRole("dialog", { name: "Editar variable" });
+    const input = within(dialog).getByRole("textbox", { name: "Renombrar fondo" });
     fireEvent.change(input, { target: { value: "color_1" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Guardar" }));
     await settle();
     expect(store.execs).toHaveLength(1);
     expect(store.execs[0]!.label).toBe("Renombrar variable");
@@ -114,15 +118,17 @@ describe("variables panel: edit", () => {
     expect(store.doc.layers[0]!.children[0]!.bindings).toEqual([{ property: "style.fill", variable: "color_1" }]);
   });
 
-  it("shows how many objects use a variable and a click selects them", () => {
+  it("shows usage count inside the edit modal and clicking it selects the bound objects", () => {
     const a = createRect({ bindings: [{ property: "style.fill", variable: "fondo" }] });
     const b = createText({ content: "#{{numero}}" });
     const c = createRect({ locked: true, bindings: [{ property: "style.fill", variable: "fondo" }] });
     const { selection } = setup([a, b, c]);
-    const usage = screen.getAllByRole("button", { name: /^usada en/ });
-    expect(usage.map((u) => u.textContent)).toEqual(["usada en 2 objetos", "usada en 1 objeto", "usada en 0 objetos", "usada en 0 objetos"]);
-    fireEvent.click(usage[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "Editar variable fondo" }));
+    const dialog = screen.getByRole("dialog", { name: "Editar variable" });
+    const usage = within(dialog).getByRole("button", { name: "Usada en 2 objetos" });
+    fireEvent.click(usage);
     expect(selection.ids).toEqual([a.id]);
+    expect(screen.queryByRole("dialog", { name: "Editar variable" })).toBeNull();
   });
 });
 
@@ -238,26 +244,20 @@ describe("delete dialog", () => {
 });
 
 describe("insert variable in a text", () => {
-  it("puts {{name}} at the cursor of the content", async () => {
-    const t = createText({ content: "Hola mundo" });
+  it("appends {{name}} to the selected text content", async () => {
+    const t = createText({ content: "Hola " });
     const { store } = setup([t], [t.id]);
-    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
-    area.setSelectionRange(5, 5);
-    fireEvent.select(area);
     fireEvent.change(screen.getByRole("combobox", { name: "Insertar variable" }), { target: { value: "numero" } });
     await settle();
     expect(store.execs).toEqual([
-      { commands: [{ type: "updateNode", id: t.id, patch: { content: "Hola {{numero}}mundo" } }], label: "Insertar variable" },
+      { commands: [{ type: "updateNode", id: t.id, patch: { content: "Hola {{numero}}" } }], label: "Insertar variable" },
     ]);
   });
 
-  it("falls back to the end of the current content when the remembered caret is stale", async () => {
+  it("uses the latest document content when inserting a variable after an external change", async () => {
     const t = createText({ content: "Hola" });
     const { store } = setup([t], [t.id]);
-    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
-    area.setSelectionRange(1, 1);
-    fireEvent.select(area);
-    // The document changes under the field (an undo, an MCP edit).
+    // The document changes under the panel (an undo, an MCP edit).
     act(() => store.setDocument({ ...store.doc, layers: [{ ...store.doc.layers[0]!, children: [{ ...t, content: "Chau" }] }] }));
     fireEvent.change(screen.getByRole("combobox", { name: "Insertar variable" }), { target: { value: "numero" } });
     await settle();

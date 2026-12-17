@@ -262,4 +262,42 @@ describe("Vector Cloud UI", () => {
     fireEvent.click(within(d).getByRole("button", { name: "Guardar como copia nueva" }));
     await waitFor(() => expect(cloud.resolveConflict).toHaveBeenCalledWith("project", "tete.vct", "saveAsCopy"));
   });
+
+  it("Welcome hub shows Recientes, Mi Nube, and Plantillas tabs with 1-click open, template edit, and quick presets", async () => {
+    const { store, cloud } = await setupCloud();
+    const open = vi.spyOn(store, "open").mockResolvedValue();
+
+    // Quick preset opens NewDialog prefilled with that preset's size
+    fireEvent.click(screen.getByRole("button", { name: "A4 vertical" }));
+    const presetDlg = await screen.findByRole("dialog", { name: "Nuevo documento" });
+    expect((within(presetDlg).getByLabelText("Ancho") as HTMLInputElement).value).toBe("210");
+    expect((within(presetDlg).getByLabelText("Alto") as HTMLInputElement).value).toBe("297");
+    fireEvent.click(within(presetDlg).getByRole("button", { name: "Cancelar" }));
+
+    // Tabs on the welcome hub: ArrowRight moves from Recientes to Mi Nube
+    const tablist = screen.getByRole("tablist", { name: "Documentos" });
+    const recentTab = within(tablist).getByRole("tab", { name: /Recientes/ });
+    expect(recentTab.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(tablist, { key: "ArrowRight" });
+    const cloudTab = within(tablist).getByRole("tab", { name: /Mi Nube/ });
+    expect(cloudTab.getAttribute("aria-selected")).toBe("true");
+
+    // 1-click opens a cloud project directly
+    const projectCard = await screen.findByRole("button", { name: /tete\.vct/ });
+    fireEvent.click(projectCard);
+    await waitFor(() => expect(cloud.prepareOpen).toHaveBeenCalledWith("project", "tete.vct"));
+    await waitFor(() => expect(open).toHaveBeenCalledWith("/cache/projects/tete.vct"));
+
+    // Switch to Plantillas tab: 1-click uses template, Editar opens template directly
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Plantillas/ }));
+    const editBtn = await screen.findByRole("button", { name: "Editar plantilla funko-base.vctt" });
+    fireEvent.click(editBtn);
+    await waitFor(() => expect(cloud.prepareOpen).toHaveBeenCalledWith("template", "funko-base.vctt"));
+    await waitFor(() => expect(open).toHaveBeenCalledWith("/cache/templates/funko-base.vctt"));
+
+    const tplCard = screen.getByRole("button", { name: /\.vctt funko-base\.vctt/ });
+    fireEvent.click(tplCard);
+    const tplDlg = await screen.findByRole("dialog", { name: "Nuevo documento" });
+    expect(tplDlg.textContent).toContain("Desde plantilla: funko-base.vctt");
+  });
 });

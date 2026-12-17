@@ -7,6 +7,7 @@ import type { Selection } from "../../edit/selection";
 import { Field } from "../Field";
 import { formatLength, size } from "../fields";
 import { Dialog } from "./Dialog";
+import { PagePreview } from "./PagePreview";
 
 /** Imagen › Tamaño de imagen…: the selected image's width and height in mm, with the ratio kept unless unlocked. */
 export function ImageSizeDialog({ flows, selection }: { flows: FileFlows; selection: Selection }) {
@@ -51,9 +52,13 @@ export function ImageSizeDialog({ flows, selection }: { flows: FileFlows; select
     return n !== null;
   };
 
+  const pw = size.parse(width);
+  const ph = size.parse(height);
+
   return (
     <Dialog
       title="Tamaño de imagen"
+      className="medium"
       onCancel={() => flows.dismiss()}
       onDefault={apply}
       canDefault
@@ -68,19 +73,29 @@ export function ImageSizeDialog({ flows, selection }: { flows: FileFlows; select
         </>
       }
     >
-      <div className="size-dialog">
-        <label className="prefs-row">
-          <span>Ancho</span>
-          <Field label="Ancho" number={size} value={width} onCommit={commit("width")} />
-        </label>
-        <label className="prefs-row">
-          <span>Alto</span>
-          <Field label="Alto" number={size} value={height} onCommit={commit("height")} />
-        </label>
-        <label className="prefs-row">
-          <span>Mantener proporción</span>
-          <input type="checkbox" aria-label="Mantener proporción" checked={keepRatio} onChange={(e) => setKeepRatio(e.currentTarget.checked)} />
-        </label>
+      <div className="dlg-cols preview-left">
+        <div className="dlg-col">
+          <PagePreview width={pw ?? 0} height={ph ?? 0} badge="IMG" />
+        </div>
+        <div className="dlg-col">
+          <div className="row2">
+            <label className="lbl">
+              Ancho
+              <Field label="Ancho" number={size} value={width} onCommit={commit("width")} />
+            </label>
+            <label className="lbl">
+              Alto
+              <Field label="Alto" number={size} value={height} onCommit={commit("height")} />
+            </label>
+          </div>
+          <label className="ratio-toggle">
+            <input type="checkbox" aria-label="Mantener proporción" checked={keepRatio} onChange={(e) => setKeepRatio(e.currentTarget.checked)} />
+            <span>Mantener proporción</span>
+          </label>
+          {current !== null && (
+            <div className="hint">{`Tamaño actual: ${formatLength(current.width)} × ${formatLength(current.height)} mm`}</div>
+          )}
+        </div>
       </div>
     </Dialog>
   );

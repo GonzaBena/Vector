@@ -2,9 +2,11 @@ import { useSyncExternalStore } from "react";
 import { baseName, dirName, stem, type FileFlows } from "../../actions/file";
 import type { ActionRegistry } from "../../actions/registry";
 import type { Selection } from "../../edit/selection";
+import type { MeasureText } from "../../tools/types";
 import type { ViewState } from "../../view/view-state";
 import { CanvasSizeDialog } from "./CanvasSizeDialog";
 import { ColorModeDialog } from "./ColorModeDialog";
+import { DocumentDialog } from "./DocumentDialog";
 import { ImageSizeDialog } from "./ImageSizeDialog";
 import { DropPdfDialog } from "./DropPdfDialog";
 import { FileChangedDialog } from "./FileChangedDialog";
@@ -23,16 +25,22 @@ import { ServerDialog } from "./ServerDialog";
 import { UnsavedCloseDialog } from "./UnsavedCloseDialog";
 
 /** The dialog `flows` has up, if any (one at a time). */
-type Props = { flows: FileFlows; registry: ActionRegistry; view: ViewState; selection: Selection };
+type Props = { flows: FileFlows; registry: ActionRegistry; view: ViewState; selection: Selection; measure?: { current: MeasureText } };
 
-export function FileDialogs({ flows, registry, view, selection }: Props) {
+export function FileDialogs({ flows, registry, view, selection, measure }: Props) {
   const { dialog: d } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   if (d === null) return null;
   switch (d.kind) {
     case "open":
       return <OpenDialog flows={flows} />;
     case "new":
-      return <NewDialog flows={flows} {...(d.template === undefined ? {} : { initialTemplate: d.template })} />;
+      return (
+        <NewDialog
+          flows={flows}
+          {...(d.template === undefined ? {} : { initialTemplate: d.template })}
+          {...(d.preset === undefined ? {} : { initialPreset: d.preset })}
+        />
+      );
     case "import":
       return <ImportDialog flows={flows} view={view} selection={selection} {...(d.pickImage ? { pickImage: d.pickImage } : {})} />;
     case "dropPdf":
@@ -73,6 +81,8 @@ export function FileDialogs({ flows, registry, view, selection }: Props) {
       return <UnsavedCloseDialog flows={flows} path={d.path} />;
     case "colorMode":
       return <ColorModeDialog flows={flows} mode={d.mode} />;
+    case "document":
+      return <DocumentDialog flows={flows} view={view} {...(measure ? { measure } : {})} />;
     case "canvasSize":
       return <CanvasSizeDialog flows={flows} view={view} />;
     case "imageSize":

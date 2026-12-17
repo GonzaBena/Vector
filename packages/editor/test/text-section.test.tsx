@@ -174,29 +174,10 @@ describe("text section", () => {
     expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { align: "center" } }]);
   });
 
-  it("content: Ctrl+Enter commits, Esc reverts, blur commits", async () => {
+  it("does not render a text content textarea (text content is edited on the canvas)", () => {
     const t = sans();
-    const { store } = setup([t]);
-    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
-    fireEvent.change(area, { target: { value: "Chau" } });
-    fireEvent.keyDown(area, { key: "Escape" });
-    expect(area.value).toBe("Hola");
-    fireEvent.change(area, { target: { value: "Chau" } });
-    fireEvent.keyDown(area, { key: "Enter", ctrlKey: true });
-    await settle();
-    expect(store.execs).toHaveLength(1);
-    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { content: "Chau" } }]);
-    fireEvent.change(area, { target: { value: "Otra" } });
-    fireEvent.blur(area);
-    await settle();
-    expect(store.execs).toHaveLength(2);
-  });
-
-  it("content is disabled and reads mixto with different contents", () => {
-    setup([sans({ content: "a" }), sans({ content: "b" })]);
-    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
-    expect(area.disabled).toBe(true);
-    expect(area.placeholder).toBe("mixto");
+    setup([t]);
+    expect(screen.queryByRole("textbox", { name: "Texto" })).toBeNull();
   });
 
   it("picking a font makes it the font of the next new text", async () => {
@@ -256,16 +237,11 @@ describe("text section: faces and edit sessions", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("a size of 12 reads 12 and a {{var}} content round-trips raw", async () => {
+  it("a size of 12 reads 12 without needing a content textarea", () => {
     const t = sans({ content: "Hola {{nombre}}" });
-    const { store } = setup([t]);
+    setup([t]);
     expect(field("Tamaño").value).toBe("12");
-    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
-    expect(area.value).toBe("Hola {{nombre}}");
-    fireEvent.change(area, { target: { value: "Hola {{otro}}" } });
-    fireEvent.blur(area);
-    await settle();
-    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { content: "Hola {{otro}}" } }]);
+    expect(screen.queryByRole("textbox", { name: "Texto" })).toBeNull();
   });
 
   it("with the text being edited on the canvas, its session commits before the panel's exec", async () => {
@@ -276,25 +252,12 @@ describe("text section: faces and edit sessions", () => {
     editing.begin(session, { selection } as unknown as ToolContext, null);
     actionGuards.add(editing.commitPending);
     session.input("Hola!", 5, 5);
-    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
-    fireEvent.change(area, { target: { value: "Panel" } });
-    fireEvent.blur(area);
+    fireEvent.click(screen.getByRole("button", { name: "Centro" }));
     await settle();
     await settle();
-    expect(store.execs.map((e) => e.label)).toEqual(["Texto", "Texto"]);
-    expect((store.doc.layers[0]!.children[0] as TextNode).content).toBe("Panel");
-  });
-
-  it("a draft is committed when the selection changes before the blur", async () => {
-    const t = sans({ content: "Hola" });
-    const u = sans({ content: "Otro" });
-    const { store, selection } = setup([t, u], [t.id]);
-    const area = screen.getByRole("textbox", { name: "Texto" }) as HTMLTextAreaElement;
-    fireEvent.change(area, { target: { value: "Cambiado" } });
-    act(() => selection.set([u.id]));
-    await settle();
-    expect(store.execs).toHaveLength(1);
-    expect(store.execs[0]!.commands).toEqual([{ type: "updateNode", id: t.id, patch: { content: "Cambiado" } }]);
+    expect(store.execs.map((e) => e.label)).toEqual(["Texto", "Alineación"]);
+    expect((store.doc.layers[0]!.children[0] as TextNode).content).toBe("Hola!");
+    expect((store.doc.layers[0]!.children[0] as TextNode).align).toBe("center");
   });
 
   it("FontPicker keyboard navigation: ArrowDown twice + Enter picks the 3rd family and updates aria-activedescendant", async () => {

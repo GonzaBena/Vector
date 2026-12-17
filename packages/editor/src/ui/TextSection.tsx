@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { type SceneNode, type TextNode, type VectorDocument } from "@vector/core";
 import { pendingGuards } from "../actions/registry";
 import { toBase64 } from "../edit/clipboard";
@@ -28,7 +28,11 @@ const WEIGHT_NAMES: Record<number, string> = {
 };
 const weightLabel = (w: number) => (WEIGHT_NAMES[w] ? `${w} ${WEIGHT_NAMES[w]}` : String(w));
 
-const ALIGNS: [TextNode["align"], string][] = [["left", "Izquierda"], ["center", "Centro"], ["right", "Derecha"]];
+const ALIGNS: { value: TextNode["align"]; label: string; paths: string }[] = [
+  { value: "left", label: "Izquierda", paths: "M2 3.5h12M2 7h8.5M2 10.5h11M2 14h6.5" },
+  { value: "center", label: "Centro", paths: "M2 3.5h12M3.75 7h8.5M2.5 10.5h11M4.75 14h6.5" },
+  { value: "right", label: "Derecha", paths: "M2 3.5h12M5.5 7h8.5M3 10.5h11M7.5 14h6.5" },
+];
 
 const asText = (n: SceneNode): TextNode | null => (n.type === "text" ? n : null);
 
@@ -54,7 +58,11 @@ function closest(weights: number[], want: number): number {
   });
 }
 
-/** The properties of the selected texts: font, size, line height, alignment, type, overflow and content. */
+/**
+ * Typography controls for the selected text objects: font family, weight, italic, size, line
+ * height, alignment, box/point mode, overflow, and variable insertion. Text content itself is
+ * edited directly on the canvas (double-click or Text tool).
+ */
 export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Props) {
   /** Every edit waits for the text being edited on the canvas to commit (as an action does). */
   const apply: Props["apply"] = async (label, patchFor) => {
@@ -154,14 +162,21 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
   const boxes = texts.filter((t) => t.mode === "box");
   const mode = common(texts.map((t) => t.mode));
   const overflow = common(boxes.map((t) => t.overflow));
+  const align = common(texts.map((t) => t.align));
   const size = common(texts.map((t) => t.font.size));
   const lh = common(texts.map((t) => t.lineHeight));
-  const content = common(texts.map((t) => t.content));
+  const variables = doc.variables.filter((v) => v.type === "text" || v.type === "number").map((v) => v.name);
 
-  const toggle = <T extends string>(options: [T, string][], current: T | undefined, label: string, onPick: (v: T) => void) => (
-    <div className="mode-buttons" role="group" aria-label={label}>
+  const segmented = <T extends string>(options: [T, string][], current: T | undefined, label: string, onPick: (v: T) => void) => (
+    <div className="seg-group prop-seg" role="group" aria-label={label}>
       {options.map(([v, text]) => (
-        <button key={v} type="button" className={current === v ? "btn pri" : "btn"} aria-pressed={current === v} onClick={() => current !== v && onPick(v)}>
+        <button
+          key={v}
+          type="button"
+          className="seg-btn"
+          aria-pressed={current === v}
+          onClick={() => current !== v && onPick(v)}
+        >
           {text}
         </button>
       ))}
@@ -184,153 +199,136 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
           onPick={(name) => pickFamily(name)}
           onUpload={handleUploadFont}
         />
-        <div className="stroke-row">
-          <select className="vin" aria-label="Peso" value={weight === undefined ? "" : String(weight)}
+        <div className="font-style-row">
+          <select
+            className="vin"
+            aria-label="Peso"
+            value={weight === undefined ? "" : String(weight)}
             onChange={(e) => {
               const w = Number(e.target.value);
               if (w > 0) setFont("Fuente", (t) => snap(t, w, t.font.style));
-            }}>
+            }}
+          >
             {weight === undefined && <option value="" disabled>mixto</option>}
             {weights.map((w) => (
               <option key={w} value={w}>{weightLabel(w)}</option>
             ))}
           </select>
-          <label className="check">
-            <input type="checkbox" aria-label="Cursiva" checked={italic === true} disabled={!hasItalic && texts.every((t) => t.font.style !== "italic")}
+          <label className="chk italic-toggle">
+            <input
+              type="checkbox"
+              aria-label="Cursiva"
+              checked={italic === true}
+              disabled={!hasItalic && texts.every((t) => t.font.style !== "italic")}
               ref={(el) => void (el && (el.indeterminate = italic === undefined))}
               onChange={(e) => {
                 const style = e.target.checked ? "italic" : "normal";
                 setFont("Fuente", (t) => snap(t, t.font.weight, style));
-              }} />
-            Cursiva
+              }}
+            />
+            <span>Cursiva</span>
           </label>
         </div>
       </div>
+
       <div className="prop-group" role="group" aria-label="Texto">
         <div className="prop-title">Texto</div>
-        <div className="stroke-row">
-          <Field label="Tamaño" number={fontSize} value={size === undefined ? null : fontSize.format(size)}
-            onCommit={(text) => {
-              const n = fontSize.parse(text);
-              if (n === null) return false;
-              setFont("Tamaño del texto", () => ({ size: n }));
-              return true;
-            }} />
-          <Field label="Interlineado" number={lineHeight} value={lh === undefined ? null : lineHeight.format(lh)}
-            onCommit={(text) => {
-              const n = lineHeight.parse(text);
-              if (n === null) return false;
-              patch("Interlineado", (t) => (t.lineHeight === n ? null : { lineHeight: n }));
-              return true;
-            }} />
-        </div>
-        {toggle(ALIGNS, common(texts.map((t) => t.align)), "Alineación", (align) =>
-          patch("Alineación", (t) => (t.align === align ? null : { align })))}
-        {toggle<TextNode["mode"]>([["point", "Punto"], ["box", "Caja"]], mode, "Tipo", (m) =>
-          patch("Tipo de texto", (t) => {
-            if (t.mode === m) return null;
-            if (m === "point") return { mode: "point" };
-            const b = measure(t);
-            return { mode: "box", width: b.width, height: b.height };
-          }))}
-        {boxes.length > 0 &&
-          toggle<TextNode["overflow"]>([["shrink", "Reducir"], ["visible", "Recortar"]], overflow, "Desborde", (o) =>
-            patch("Desborde", (t) => (t.mode !== "box" || t.overflow === o ? null : { overflow: o })))}
-        <ContentField content={content ?? null}
-          variables={doc.variables.filter((v) => v.type === "text" || v.type === "number").map((v) => v.name)}
-          onCommit={(text) => patch("Texto", (t) => (t.content === text ? null : { content: text }))}
-          onInsert={(text) => patch("Insertar variable", (t) => (t.content === text ? null : { content: text }))} />
-      </div>
-    </>
-  );
-}
 
-/** The text's content: confirmed on blur or Ctrl+Enter, reverted on Esc; disabled while the texts differ. */
-function ContentField({ content, variables, onCommit, onInsert }: {
-  content: string | null;
-  /** The names of the text and number variables that can be inserted. */
-  variables: string[];
-  onCommit(text: string): void;
-  /** Sends the content with a variable inserted (its own undo step). */
-  onInsert(text: string): void;
-}) {
-  const area = useRef<HTMLTextAreaElement>(null);
-  /** The text and selection the area had when it last changed or lost focus (the menu takes focus before it is used). */
-  const caret = useRef<{ text: string; start: number; end: number } | null>(null);
-  /** The text the last blur sent (the content prop catches up after the exec). */
-  const sent = useRef<string | null>(null);
-  const remember = (el: HTMLTextAreaElement) => {
-    caret.current = { text: el.value, start: el.selectionStart, end: el.selectionEnd };
-  };
-  const [draft, setDraftState] = useState<string | null>(null);
-  const pending = useRef<{ draft: string | null; content: string | null; onCommit(text: string): void }>({ draft: null, content, onCommit });
-  pending.current.content = content;
-  pending.current.onCommit = onCommit;
-  const setDraft = (text: string | null) => {
-    pending.current.draft = text;
-    setDraftState(text);
-  };
-  const commit = () => {
-    const text = pending.current.draft;
-    setDraft(null);
-    sent.current = text;
-    if (text !== null && text !== content) onCommit(text);
-  };
-  // A selection change unmounts the field before its blur: what was typed is not lost.
-  useEffect(() => {
-    const p = pending.current;
-    return () => {
-      if (p.draft !== null && p.content !== null && p.draft !== p.content) p.onCommit(p.draft);
-    };
-  }, []);
-  const insert = (name: string) => {
-    const current = draft ?? content ?? "";
-    // The remembered caret counts only while its text is the field's (or the one just sent on blur); else the cursor is at the end.
-    const at = caret.current !== null && (caret.current.text === current || caret.current.text === sent.current)
-      ? caret.current
-      : { text: current, start: current.length, end: current.length };
-    const token = `{{${name}}}`;
-    setDraft(null);
-    caret.current = null;
-    onInsert(at.text.slice(0, at.start) + token + at.text.slice(at.end));
-  };
-  return (
-    <>
-    <textarea
-      ref={area}
-      className="vin"
-      aria-label="Texto"
-      rows={3}
-      disabled={content === null}
-      placeholder={content === null ? "mixto" : undefined}
-      value={draft ?? content ?? ""}
-      onChange={(e) => {
-        setDraft(e.target.value);
-        remember(e.currentTarget);
-      }}
-      onSelect={(e) => remember(e.currentTarget)}
-      onBlur={(e) => {
-        remember(e.currentTarget);
-        commit();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-          e.preventDefault();
-          commit();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          setDraft(null);
-        }
-      }}
-    />
-    <select className="vin" aria-label="Insertar variable" value="" disabled={content === null || variables.length === 0}
-      onChange={(e) => e.target.value !== "" && insert(e.target.value)}>
-      <option value="" disabled>{variables.length === 0 ? "Sin variables de texto o número" : "Insertar variable"}</option>
-      {variables.map((n) => (
-        <option key={n} value={n}>{`{{${n}}}`}</option>
-      ))}
-    </select>
+        <div className="prop-grid-2">
+          <div className="prop-field">
+            <span className="prop-sub">Tamaño</span>
+            <Field
+              label="Tamaño"
+              number={fontSize}
+              value={size === undefined ? null : fontSize.format(size)}
+              onCommit={(text) => {
+                const n = fontSize.parse(text);
+                if (n === null) return false;
+                setFont("Tamaño del texto", () => ({ size: n }));
+                return true;
+              }}
+            />
+          </div>
+          <div className="prop-field">
+            <span className="prop-sub">Interlineado</span>
+            <Field
+              label="Interlineado"
+              number={lineHeight}
+              value={lh === undefined ? null : lineHeight.format(lh)}
+              onCommit={(text) => {
+                const n = lineHeight.parse(text);
+                if (n === null) return false;
+                patch("Interlineado", (t) => (t.lineHeight === n ? null : { lineHeight: n }));
+                return true;
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="prop-field">
+          <span className="prop-sub">Alineación</span>
+          <div className="seg-group prop-seg" role="group" aria-label="Alineación">
+            {ALIGNS.map(({ value, label, paths }) => (
+              <button
+                key={value}
+                type="button"
+                className="seg-btn"
+                aria-label={label}
+                title={label}
+                aria-pressed={align === value}
+                onClick={() => align !== value && patch("Alineación", (t) => (t.align === value ? null : { align: value }))}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                  <path d={paths} />
+                </svg>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="prop-field">
+          <span className="prop-sub">Tipo</span>
+          {segmented<TextNode["mode"]>([["point", "Punto"], ["box", "Caja"]], mode, "Tipo", (m) =>
+            patch("Tipo de texto", (t) => {
+              if (t.mode === m) return null;
+              if (m === "point") return { mode: "point" };
+              const b = measure(t);
+              return { mode: "box", width: b.width, height: b.height };
+            }),
+          )}
+        </div>
+
+        {boxes.length > 0 && (
+          <div className="prop-field">
+            <span className="prop-sub">Desborde</span>
+            {segmented<TextNode["overflow"]>([["shrink", "Reducir"], ["visible", "Recortar"]], overflow, "Desborde", (o) =>
+              patch("Desborde", (t) => (t.mode !== "box" || t.overflow === o ? null : { overflow: o })),
+            )}
+          </div>
+        )}
+
+        {variables.length > 0 && (
+          <div className="prop-field">
+            <span className="prop-sub">Variable</span>
+            <select
+              className="vin"
+              aria-label="Insertar variable"
+              value=""
+              onChange={(e) => {
+                const name = e.target.value;
+                if (name !== "") {
+                  patch("Insertar variable", (t) => ({ content: `${t.content}{{${name}}}` }));
+                }
+              }}
+            >
+              <option value="" disabled>Insertar variable…</option>
+              {variables.map((n) => (
+                <option key={n} value={n}>{`{{${n}}}`}</option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
     </>
   );
 }

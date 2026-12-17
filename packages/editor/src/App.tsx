@@ -25,15 +25,12 @@ import { EmptyState } from "./ui/EmptyState";
 import { AlignSection } from "./ui/AlignSection";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
-import { PanelResizer } from "./ui/PanelResizer";
-import { PanelSection } from "./ui/PanelSection";
-import { useSectionDrag } from "./ui/use-section-drag";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
+import { SideDock } from "./ui/SideDock";
 import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
 import { Toasts, useLastAiEdit } from "./ui/Toasts";
 import { selectionSwatches, Toolbar } from "./ui/Toolbar";
-import { clampWidth } from "./view/layout-state";
 import { ViewContext, ViewState } from "./view/view-state";
 
 /**
@@ -86,15 +83,6 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   const doc = useDocSnapshot();
   const viewSnap = useSyncExternalStore(view.subscribe, view.getSnapshot);
   const layoutSnap = viewSnap.layout;
-  // A smaller window than the one the width was saved in: the panel shrinks with it.
-  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
-  useEffect(() => {
-    const onResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-  const panelWidth = clampWidth(layoutSnap.width, windowWidth);
-  const sectionDrag = useSectionDrag(view.layout);
   const selected = useSyncExternalStore(selection.onChange, () => selection.ids);
   const aiEdit = useLastAiEdit();
   const state: EditorState = useMemo(() => ({ doc, view: viewSnap, selection: selected }), [doc, viewSnap, selected]);
@@ -151,8 +139,10 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
     return () => window.removeEventListener("beforeunload", onUnload);
   }, [doc.path, store]);
 
+  const hasDoc = doc.document !== null;
+
   return (
-    <div className="app">
+    <div className={hasDoc ? "app" : "app is-empty"}>
       <MenuBar
         registry={actions}
         state={state}
@@ -166,43 +156,30 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           else flows.show({ kind: "cloud" });
         }}
       />
-      <ContextBar selection={selection} measure={measure} />
+      {hasDoc && <ContextBar selection={selection} measure={measure} flows={flows} />}
       <div className="app-body">
-        <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} fill={swatches.fill} stroke={swatches.stroke} />
+        {hasDoc && <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} fill={swatches.fill} stroke={swatches.stroke} />}
         <main className="canvas-area">
           <CanvasView selection={selection} registry={actions} flows={flows} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
           <Toasts />
         </main>
-        {!viewSnap.panel && (
-          <button type="button" className="panel-tab" aria-label="Mostrar panel" title="Mostrar panel (F7)" onClick={() => view.togglePanel()}>
-            ‹
-          </button>
-        )}
-        {viewSnap.panel && (
-          <aside className="side-panel" style={{ width: panelWidth }}>
-            <PanelResizer layout={view.layout} width={panelWidth} />
-            <div className="panel-bar">
-              <button type="button" className="panel-hide" aria-label="Ocultar panel" title="Ocultar panel (F7)" onClick={() => view.togglePanel()}>
-                ›
-              </button>
-            </div>
-            <div className="panel-sections" {...sectionDrag}>
-              {layoutSnap.order
-                .filter((id) => !layoutSnap.hidden.includes(id))
-                .map((id) => (
-                  <PanelSection key={id} id={id} layout={view.layout} collapsed={layoutSnap.collapsed.includes(id)}>
-                    {id === "propiedades" && <PropertiesPanel selection={selection} measure={measure} fonts={fonts} />}
-                    {id === "variables" && <VariablesPanel flows={flows} selection={selection} />}
-                    {id === "capas" && <LayersPanel selection={selection} registry={actions} />}
-                    {id === "alinear" && <AlignSection selection={selection} measure={measure} />}
-                  </PanelSection>
-                ))}
-            </div>
-          </aside>
+        {hasDoc && (
+          <SideDock
+            visible={viewSnap.panel}
+            layout={view.layout}
+            layoutSnap={layoutSnap}
+            onTogglePanel={() => view.togglePanel()}
+            renderSection={(id) => {
+              if (id === "capas") return <LayersPanel selection={selection} registry={actions} />;
+              if (id === "propiedades") return <PropertiesPanel selection={selection} measure={measure} fonts={fonts} flows={flows} />;
+              if (id === "alinear") return <AlignSection selection={selection} measure={measure} />;
+              return <VariablesPanel flows={flows} selection={selection} />;
+            }}
+          />
         )}
       </div>
       <StatusBar port={location.port} />
-      <FileDialogs flows={flows} registry={actions} view={view} selection={selection} />
+      <FileDialogs flows={flows} registry={actions} view={view} selection={selection} measure={measure} />
     </div>
   );
 }

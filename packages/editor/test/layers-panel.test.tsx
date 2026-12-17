@@ -104,20 +104,74 @@ describe("layers panel", () => {
     expect(selection.ids).toEqual([]);
   });
 
-  it("click selects, Shift adds; a locked object is not selected; the row is painted selected", () => {
+  it("click selects, Ctrl+click toggles, Shift+click selects a range; locked objects are skipped", () => {
     const s = sample();
     s.corte.locked = true;
     const { selection } = setup(s.doc);
     fireEvent.click(row("fondo-frente"));
     expect(selection.ids).toEqual([s.fondo.id]);
-    fireEvent.click(row("nombre"), { shiftKey: true });
+    fireEvent.click(row("nombre"), { ctrlKey: true });
     expect(selection.ids).toEqual([s.fondo.id, s.nombre.id]);
     expect(row("nombre").getAttribute("aria-selected")).toBe("true");
     expect(row("nombre").classList.contains("selected")).toBe(true);
     fireEvent.click(row("corte"));
     expect(selection.ids).toEqual([s.fondo.id, s.nombre.id]);
+    // Shift+click selects the contiguous range (fondo-frente -> foto-frente -> nombre).
+    fireEvent.click(row("fondo-frente"));
+    fireEvent.click(row("nombre"), { shiftKey: true });
+    expect(selection.ids).toEqual([s.nombre.id, s.foto.id, s.fondo.id]);
     fireEvent.click(row("fondo-frente"));
     expect(selection.ids).toEqual([s.fondo.id]);
+  });
+
+  it("multi-selects layers with Ctrl/Shift and deletes or groups them from the footer toolbar", async () => {
+    const s = sample();
+    const extra = createLayer("Extra");
+    s.doc.layers.push(extra);
+    const { store, selection } = setup(s.doc);
+
+    // Select Arte and Troquel with Ctrl+click
+    fireEvent.click(row("Arte"));
+    fireEvent.click(row("Troquel"), { ctrlKey: true });
+    expect(selection.pickedLayers).toEqual([s.arte.id, s.troquel.id]);
+    expect(row("Arte").classList.contains("selected")).toBe(true);
+    expect(row("Troquel").classList.contains("selected")).toBe(true);
+
+    // Group the two selected layers via the footer action button
+    fireEvent.click(screen.getByRole("button", { name: "Agrupar selección" }));
+    await settle();
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.label).toBe("Agrupar capas");
+    // Arte was merged/grouped into Troquel and removed; Extra stays intact
+    expect(store.doc.layers.map((l) => l.name)).toEqual(["Troquel", "Extra"]);
+    expect(selection.ids).toHaveLength(1);
+
+    // Multi-select remaining two layers and delete them (confirmation because Troquel has objects)
+    fireEvent.click(row("Troquel"));
+    fireEvent.click(row("Extra"), { shiftKey: true });
+    expect(selection.pickedLayers).toEqual([extra.id, s.troquel.id]);
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar selección" }));
+    const dlg = screen.getByRole("dialog");
+    expect(dlg.textContent).toContain("2 capas");
+    fireEvent.click(within(dlg).getByRole("button", { name: "Eliminar" }));
+    await settle();
+    expect(store.doc.layers).toEqual([]);
+  });
+
+  it("groups and deletes multiple selected objects directly from the Layers footer toolbar", async () => {
+    const s = sample();
+    const { store, selection } = setup(s.doc);
+    fireEvent.click(row("fondo-frente"));
+    fireEvent.click(row("nombre"), { ctrlKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Agrupar selección" }));
+    await settle();
+    expect(store.execs[0]!.label).toBe("Agrupar");
+    expect(selection.ids).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar selección" }));
+    await settle();
+    expect(store.execs[1]!.label).toBe("Eliminar");
+    expect(selection.ids).toEqual([]);
   });
 
   it("clicking a layer makes it the active one", () => {

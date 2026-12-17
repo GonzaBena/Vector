@@ -1,62 +1,73 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { App } from "../src/App";
+import { MAIN_PANEL_WIDTH, SECONDARY_COMPACT_WIDTH, SECONDARY_EXPANDED_WIDTH } from "../src/view/layout-state";
 import { fakeStore, idleApi } from "./fake-hub";
 
 beforeEach(() => {
   localStorage.clear();
-  Object.defineProperty(window, "innerWidth", { value: 1600, configurable: true });
 });
 afterEach(cleanup);
 
-const renderApp = () => render(<App store={fakeStore().store} api={idleApi} />);
-const panel = () => screen.getByRole("complementary") as HTMLElement;
-const grip = () => screen.getByRole("separator", { name: "Ancho del panel" });
+async function renderApp() {
+  const { store, hub } = fakeStore();
+  const view = render(<App store={store} api={idleApi} />);
+  await act(async () => {
+    await store.open(hub.path);
+  });
+  return view;
+}
+const mainCol = () => document.querySelector<HTMLElement>('[data-dock-column="main"]')!;
+const secondaryCol = () => document.querySelector<HTMLElement>('[data-dock-column="secondary"]')!;
 
-describe("side panel", () => {
-  it("starts 300 px wide", () => {
-    renderApp();
-    expect(panel().style.width).toBe("300px");
+describe("side dock (Illustrator two-column layout)", () => {
+  it("renders fixed widths for the main column (320px) and compact secondary rail (42px)", async () => {
+    await renderApp();
+    expect(mainCol().style.width).toBe(`${MAIN_PANEL_WIDTH}px`);
+    expect(secondaryCol().style.width).toBe(`${SECONDARY_COMPACT_WIDTH}px`);
+    expect(secondaryCol().classList.contains("is-compact")).toBe(true);
   });
 
-  it("widens when its left edge is dragged to the left, within the limits", () => {
-    renderApp();
-    fireEvent.pointerDown(grip(), { button: 0, pointerId: 1, clientX: 1300 });
-    fireEvent.pointerMove(grip(), { pointerId: 1, clientX: 1250 });
-    expect(panel().style.width).toBe("350px");
-    fireEvent.pointerMove(grip(), { pointerId: 1, clientX: 100 });
-    expect(panel().style.width).toBe("480px");
-    fireEvent.pointerMove(grip(), { pointerId: 1, clientX: 1500 });
-    expect(panel().style.width).toBe("200px");
-    fireEvent.pointerUp(grip(), { pointerId: 1, clientX: 1500 });
-  });
+  it("expands the secondary column to 264px and compacts it back, persisting across reload", async () => {
+    const first = await renderApp();
+    fireEvent.click(screen.getByRole("button", { name: "Expandir columna secundaria" }));
+    expect(secondaryCol().style.width).toBe(`${SECONDARY_EXPANDED_WIDTH}px`);
+    expect(secondaryCol().classList.contains("is-expanded")).toBe(true);
+    expect(screen.getByRole("group", { name: "Alinear objetos" })).toBeTruthy();
 
-  it("keeps the width for the next session", () => {
-    const first = renderApp();
-    fireEvent.pointerDown(grip(), { button: 0, pointerId: 1, clientX: 1300 });
-    fireEvent.pointerMove(grip(), { pointerId: 1, clientX: 1240 });
-    fireEvent.pointerUp(grip(), { pointerId: 1, clientX: 1240 });
     first.unmount();
-    renderApp();
-    expect(panel().style.width).toBe("360px");
+    await renderApp();
+    expect(secondaryCol().style.width).toBe(`${SECONDARY_EXPANDED_WIDTH}px`);
+
+    fireEvent.click(screen.getByRole("button", { name: "Compactar columna secundaria" }));
+    expect(secondaryCol().style.width).toBe(`${SECONDARY_COMPACT_WIDTH}px`);
   });
 
-  it("steps 16 px with the arrow keys and resets on a double click", () => {
-    renderApp();
-    fireEvent.keyDown(grip(), { key: "ArrowLeft" });
-    expect(panel().style.width).toBe("316px");
-    fireEvent.keyDown(grip(), { key: "ArrowRight" });
-    fireEvent.keyDown(grip(), { key: "ArrowRight" });
-    expect(panel().style.width).toBe("284px");
-    fireEvent.doubleClick(grip());
-    expect(panel().style.width).toBe("300px");
+  it("opens a flyout when clicking a compact rail icon and closes it on second click or Escape", async () => {
+    await renderApp();
+    const alignBtn = within(secondaryCol()).getByRole("button", { name: "Alinear" });
+    expect(alignBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(alignBtn);
+    expect(alignBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("group", { name: "Alinear objetos" })).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(alignBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("group", { name: "Alinear objetos" })).toBeNull();
   });
 
-  it("collapses to a tab that brings it back", () => {
-    renderApp();
+  it("moves a section between columns using the section dock button", async () => {
+    await renderApp();
+    fireEvent.click(screen.getByRole("button", { name: "Mover Propiedades a columna secundaria" }));
+    expect(within(mainCol()).queryByRole("button", { name: /^Propiedades$/ })).toBeNull();
+    expect(within(secondaryCol()).getByRole("button", { name: "Propiedades" })).toBeTruthy();
+  });
+
+  it("collapses to a tab that brings it back", async () => {
+    await renderApp();
     fireEvent.click(screen.getByRole("button", { name: "Ocultar panel" }));
     expect(screen.queryByRole("complementary")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Mostrar panel" }));
-    expect(panel().style.width).toBe("300px");
+    expect(mainCol().style.width).toBe(`${MAIN_PANEL_WIDTH}px`);
   });
 });

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../src/App";
+import { encodeDocHash, parseDocHash } from "../src/actions/file";
 import type { DirEntry, DirListing } from "../src/net/api";
 import { ApiError } from "../src/net/api";
 import { HubError } from "../src/net/hub-client";
@@ -578,5 +579,55 @@ describe("templates (.vctt)", () => {
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith({ saveAs: `${HOME}/mi-plantilla.vctt`, copy: true }),
     );
+  });
+});
+
+describe("URL hash document persistence", () => {
+  it("encodes and parses .vct and .vctt paths with spaces and accents, rejecting invalid hashes", () => {
+    const p = "/home/u/Mis diseños/caja #1.vct";
+    const hash = encodeDocHash(p);
+    expect(hash).toBe("#/home/u/Mis%20dise%C3%B1os/caja%20%231.vct");
+    expect(parseDocHash(hash)).toBe(p);
+    expect(parseDocHash("#/home/u/base.vctt")).toBe("/home/u/base.vctt");
+    expect(parseDocHash("")).toBeNull();
+    expect(parseDocHash("#")).toBeNull();
+    expect(parseDocHash("#/home/u/not-vector.png")).toBeNull();
+    expect(parseDocHash("#relative/caja.vct")).toBeNull();
+    expect(parseDocHash("#/home/u/%E0%A4%A.vct")).toBeNull();
+  });
+
+  it("writes the open document path to location.hash and clears it when closed", async () => {
+    const { store, hub } = await setup({ open: true });
+    expect(window.location.hash).toBe(encodeDocHash(hub.path));
+    await act(async () => {
+      await store.close();
+    });
+    expect(window.location.hash).toBe("");
+  });
+
+  it("reopens the document from location.hash on reload", async () => {
+    const { store, hub } = fakeStore();
+    const api = fakeApi(TREE);
+    window.history.replaceState(null, "", `${window.location.pathname}${encodeDocHash(hub.path)}`);
+    render(<App store={store} api={api} />);
+    await waitFor(() => expect(store.getSnapshot().path).toBe(hub.path));
+    expect(window.location.hash).toBe(encodeDocHash(hub.path));
+  });
+
+  it("clears a stale hash when opening from location.hash fails", async () => {
+    const { store } = fakeStore();
+    const api = fakeApi(TREE);
+    vi.spyOn(store, "open").mockRejectedValueOnce(new HubError("FILE_NOT_FOUND"));
+    window.history.replaceState(null, "", `${window.location.pathname}${encodeDocHash("/home/u/borrado.vct")}`);
+    render(<App store={store} api={api} />);
+    await waitFor(() => expect(window.location.hash).toBe(""));
+  });
+
+  it("opens a new path when the user changes location.hash", async () => {
+    const { store } = await setup({ open: true });
+    const open = vi.spyOn(store, "open").mockResolvedValue();
+    window.history.replaceState(null, "", `${window.location.pathname}${encodeDocHash("/home/u/otro.vct")}`);
+    fireEvent(window, new HashChangeEvent("hashchange"));
+    await waitFor(() => expect(open).toHaveBeenCalledWith("/home/u/otro.vct"));
   });
 });

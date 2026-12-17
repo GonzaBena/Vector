@@ -13,6 +13,7 @@ import {
   type SceneNode,
   type VectorDocument,
 } from "@vector/core";
+import type { FileFlows } from "../actions/file";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
@@ -24,7 +25,7 @@ import { Field } from "./Field";
 import { angle, length, size, type NumberKind } from "./fields";
 import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
 
-type Props = { selection: Selection; measure: { current: MeasureText } };
+type Props = { selection: Selection; measure: { current: MeasureText }; flows?: FileFlows };
 
 const KIND: Record<SceneNode["type"], string> = {
   rect: "Rectángulo",
@@ -86,7 +87,7 @@ const GEOMETRY: Geometry[] = [
  * several objects, how many and their common box. Each field commits one exec (Mover, Escalar,
  * Rotar) built from the document current at its turn.
  */
-export function ContextBar({ selection, measure }: Props) {
+export function ContextBar({ selection, measure, flows }: Props) {
   const store = useDocStore();
   const view = useView();
   const { snap, tool, zoomMode, pageAnchor } = useViewSnapshot();
@@ -217,9 +218,18 @@ export function ContextBar({ selection, measure }: Props) {
         <>
           <span className="doc-label">Documento</span>
           <span className="doc-size">{`${mmShort(doc.page.width)} × ${mmShort(doc.page.height)} mm`}</span>
-          <button type="button" className="btn ctx-btn" onClick={() => view.setTool("artboard")}>
+          <button
+            type="button"
+            className="btn ctx-btn"
+            onClick={() => (flows ? flows.show({ kind: "document" }) : view.setTool("artboard"))}
+          >
             Editar documento
           </button>
+          {flows && (
+            <button type="button" className="btn ctx-btn" title="Mesa de trabajo (Shift+O)" onClick={() => view.setTool("artboard")}>
+              Editar hoja
+            </button>
+          )}
         </>
       )}
       {scopeNode && <span className="scope">{scopeNode.name ? `Grupo «${scopeNode.name}» ›` : "Grupo ›"}</span>}

@@ -17,6 +17,7 @@ import {
   type TextNode,
   type VectorDocument,
 } from "@vector/core";
+import type { FileFlows } from "../actions/file";
 import { colorModeWarning, convertColorMode } from "../actions/settings";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
@@ -30,6 +31,7 @@ import { ColorField, common, type ColorUpdate } from "./ColorField";
 import { Field } from "./Field";
 import { ImageSection } from "./ImageSection";
 import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
+import { previewDimensions } from "./dialogs/PagePreview";
 import { TextSection } from "./TextSection";
 import type { FontSupport, MeasureText } from "../tools/types";
 import { measureFrame } from "../tools/types";
@@ -40,6 +42,7 @@ type Props = {
   /** The canvas's text measurer and font loader (without them: the nodes' frames, no loading). */
   measure?: { current: MeasureText };
   fonts?: { current: FontSupport | undefined };
+  flows?: FileFlows;
 };
 
 /** What a node's properties become; null leaves it as it is. */
@@ -97,7 +100,7 @@ type Edits = ReturnType<typeof edits>;
  * Properties of the selection (corner radius, fill, stroke, opacity); with nothing selected, the
  * document's (name, page size, color mode).
  */
-export function PropertiesPanel({ selection, measure, fonts }: Props) {
+export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
   const store = useDocStore();
   const view = useOptionalView();
   const viewSnap = useSyncExternalStore(
@@ -109,7 +112,17 @@ export function PropertiesPanel({ selection, measure, fonts }: Props) {
   if (doc === null) return <div className="props" />;
   const nodes = ids.flatMap((id) => findNode(doc, id)?.node ?? []);
   if (viewSnap?.tool === "artboard" || nodes.length === 0) {
-    return <DocumentProps doc={doc} store={store} view={view} tool={viewSnap?.tool ?? "select"} viewAnchor={viewSnap?.pageAnchor} measure={measure?.current ?? measureFrame} />;
+    return (
+      <DocumentProps
+        doc={doc}
+        store={store}
+        view={view}
+        flows={flows}
+        tool={viewSnap?.tool ?? "select"}
+        viewAnchor={viewSnap?.pageAnchor}
+        measure={measure?.current ?? measureFrame}
+      />
+    );
   }
   // Keyed by the selection: local state (the radius link, a slider drag) starts over with it.
   return <SelectionProps key={ids.join(" ")} doc={doc} nodes={nodes} edit={edits(store, ids)} measure={measure?.current ?? measureFrame} fonts={fonts?.current} />;
@@ -272,19 +285,28 @@ function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNo
         <BindButton doc={doc} nodes={nodes} property="style.stroke.color" what="color del trazo" apply={edit.apply} />
       </div>
       <div className="stroke-row">
-        <Field
-          label="Grosor"
-          number={size}
-          value={width === "" || width === null ? width : size.format(width)}
-          onCommit={(text) => {
-            const n = size.parse(text);
-            if (n === null) return false;
-            void edit.apply("Trazo", strokePatch((s) => ({ ...s, width: Math.max(0, n) })));
-            return true;
-          }}
-        />
-        {select("Extremo", CAPS, shared((s) => s.cap), "cap")}
-        {select("Unión", JOINS, shared((s) => s.join), "join")}
+        <div className="prop-field">
+          <span className="prop-sub">Grosor</span>
+          <Field
+            label="Grosor"
+            number={size}
+            value={width === "" || width === null ? width : size.format(width)}
+            onCommit={(text) => {
+              const n = size.parse(text);
+              if (n === null) return false;
+              void edit.apply("Trazo", strokePatch((s) => ({ ...s, width: Math.max(0, n) })));
+              return true;
+            }}
+          />
+        </div>
+        <div className="prop-field">
+          <span className="prop-sub">Extremo</span>
+          {select("Extremo", CAPS, shared((s) => s.cap), "cap")}
+        </div>
+        <div className="prop-field">
+          <span className="prop-sub">Unión</span>
+          {select("Unión", JOINS, shared((s) => s.join), "join")}
+        </div>
       </div>
     </div>
   );
@@ -303,10 +325,12 @@ function OpacityRow({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNod
   const bound = bindState(nodes, "opacity");
   if (bound.kind === "free") return <OpacityControls doc={doc} nodes={nodes} edit={edit} />;
   return (
-    <div className="opacity">
-      Opacidad
-      <BoundChip state={bound} what="Opacidad" />
-      <BindButton doc={doc} nodes={nodes} property="opacity" what="opacidad" apply={edit.apply} />
+    <div className="prop-group">
+      <div className="prop-title">Opacidad</div>
+      <div className="bindable">
+        <BoundChip state={bound} what="Opacidad" />
+        <BindButton doc={doc} nodes={nodes} property="opacity" what="opacidad" apply={edit.apply} />
+      </div>
     </div>
   );
 }
@@ -335,34 +359,36 @@ function OpacityControls({ doc, nodes, edit }: { doc: VectorDocument; nodes: Sce
 
   const percent = drag ?? Math.round((shared ?? nodes[0]!.opacity) * 100);
   return (
-    <div className="opacity">
-      Opacidad
-      <input
-        ref={slider}
-        type="range"
-        min={0}
-        max={100}
-        aria-label="Deslizador de opacidad"
-        value={percent}
-        onChange={(e) => {
-          const v = Number(e.target.value);
-          setDrag(v);
-          edit.preview(set(v));
-        }}
-      />
-      <Field
-        label="Opacidad"
-        number={percentField}
-        style={{ width: 56, flex: "none" }}
-        value={drag !== null ? percentField.format(drag) : shared === undefined ? null : percentField.format(shared * 100)}
-        onCommit={(text) => {
-          const n = percentField.parse(text);
-          if (n === null) return false;
-          void edit.apply("Opacidad", set(n));
-          return true;
-        }}
-      />
-      <BindButton doc={doc} nodes={nodes} property="opacity" what="opacidad" apply={edit.apply} />
+    <div className="prop-group">
+      <div className="prop-title">Opacidad</div>
+      <div className="opacity">
+        <input
+          ref={slider}
+          type="range"
+          min={0}
+          max={100}
+          aria-label="Deslizador de opacidad"
+          value={percent}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            setDrag(v);
+            edit.preview(set(v));
+          }}
+        />
+        <Field
+          label="Opacidad"
+          number={percentField}
+          style={{ width: 62, flex: "none" }}
+          value={drag !== null ? percentField.format(drag) : shared === undefined ? null : percentField.format(shared * 100)}
+          onCommit={(text) => {
+            const n = percentField.parse(text);
+            if (n === null) return false;
+            void edit.apply("Opacidad", set(n));
+            return true;
+          }}
+        />
+        <BindButton doc={doc} nodes={nodes} property="opacity" what="opacidad" apply={edit.apply} />
+      </div>
     </div>
   );
 }
@@ -383,6 +409,7 @@ function DocumentProps({
   doc,
   store,
   view,
+  flows,
   tool,
   viewAnchor,
   measure,
@@ -390,6 +417,7 @@ function DocumentProps({
   doc: VectorDocument;
   store: DocStore;
   view: ViewState | null;
+  flows: FileFlows | undefined;
   tool: string;
   viewAnchor: PageAnchor | undefined;
   measure: MeasureText;
@@ -442,6 +470,46 @@ function DocumentProps({
       "Ajustar página al contenido",
     );
   };
+  const mini = previewDimensions(doc.page.width, doc.page.height, 26);
+
+  // Outside the artboard tool, show a compact document summary card and delegate full editing to
+  // the dedicated wide modal (`DocumentDialog`), keeping the right sidebar uncluttered.
+  if (tool !== "artboard" && flows !== undefined) {
+    return (
+      <div className="props">
+        <div className="prop-group" role="group" aria-label="Documento">
+          <div className="prop-title">Documento</div>
+          <div className="doc-card">
+            <div className="doc-card-top">
+              <div className="doc-card-mini" aria-hidden="true">
+                <span className="doc-card-sheet" style={{ width: mini.w, height: mini.h }} />
+              </div>
+              <div className="doc-card-meta">
+                <span className="doc-card-name" title={doc.name}>
+                  {doc.name}
+                </span>
+                <span className="doc-card-dims">
+                  <span>{`${mmShort(doc.page.width)} × ${mmShort(doc.page.height)} mm`}</span>
+                  <span className="doc-mode-pill">{doc.colorMode.toUpperCase()}</span>
+                </span>
+              </div>
+            </div>
+            <div className="doc-card-actions">
+              <button type="button" className="btn pri" onClick={() => flows.show({ kind: "document" })}>
+                Editar documento…
+              </button>
+              {view !== null && (
+                <button type="button" className="btn" title="Mesa de trabajo (Shift+O)" onClick={() => view.setTool("artboard")}>
+                  Editar hoja
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const modeButton = (mode: ColorMode, label: string) => (
     <button
       type="button"
@@ -455,7 +523,7 @@ function DocumentProps({
   return (
     <div className="props">
       <div className="prop-group" role="group" aria-label="Documento">
-        <div className="prop-title">Documento</div>
+        <div className="prop-title">{tool === "artboard" ? "Mesa de trabajo" : "Documento"}</div>
         <div className="prop-row">
           <span>Nombre</span>
           <span className="prop-value">{doc.name}</span>
@@ -541,6 +609,11 @@ function DocumentProps({
             </button>
           )}
         </div>
+        {flows !== undefined && (
+          <button type="button" className="btn" style={{ justifyContent: "center" }} onClick={() => flows.show({ kind: "document" })}>
+            Más opciones del documento…
+          </button>
+        )}
         <div className="prop-row">
           <span>Modo de color</span>
           <div className="mode-buttons">

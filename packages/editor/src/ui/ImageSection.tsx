@@ -50,9 +50,9 @@ export function ImageSection({ doc, image, onFit, apply }: Props) {
       {maskedByGroup(doc, image) && (
         <div className="prop-group" role="group" aria-label="Ajuste en la máscara">
           <div className="prop-title">Ajuste en la máscara</div>
-          <div className="mode-buttons">
+          <div className="seg-group prop-seg">
             {FITS.map(([fit, label]) => (
-              <button key={fit} type="button" className={image.fit === fit ? "btn pri" : "btn"}
+              <button key={fit} type="button" className="seg-btn"
                 aria-pressed={image.fit === fit} onClick={() => image.fit !== fit && onFit(fit)}>
                 {label}
               </button>

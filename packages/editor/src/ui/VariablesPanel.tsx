@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   cmyk,
   isEditable,
@@ -32,6 +32,18 @@ const typeLabel = (t: Type) => TYPES.find(([v]) => v === t)![1];
 
 const black = (mode: ColorMode): Color => (mode === "cmyk" ? cmyk(0, 0, 0, 100) : rgb(0, 0, 0));
 const objects = (n: number) => (n === 1 ? "1 objeto" : `${n} objetos`);
+
+const PEN_ICON = (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+  </svg>
+);
+
+const CLOSE_ICON = (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+    <path d="M4 4l8 8M12 4l-8 8" />
+  </svg>
+);
 
 /** Why `name` cannot be a variable's name (null: it can). `keep`: the name being renamed. */
 export function nameProblem(name: string, variables: readonly Variable[], keep?: string): string | null {
@@ -91,11 +103,12 @@ function ImageValue({ doc, path, value, label, onPick, flows }: {
   );
 }
 
-/** Variables: the document's list with editable values, and the form to add one. */
+/** Variables: compact single-row list (`nombre`, `tipo`, editar, eliminar) + modals to add and edit. */
 export function VariablesPanel({ flows, selection }: Props) {
   const store = useDocStore();
   const { document: doc, path } = useDocSnapshot();
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   if (doc === null) return <div className="props" />;
 
@@ -104,11 +117,10 @@ export function VariablesPanel({ flows, selection }: Props) {
     await pendingGuards();
     await execEdit(store, build, label);
   };
-  const setValue = (name: string, value: Variable["value"]) =>
-    void run((d) => (d.variables.some((v) => v.name === name) ? [{ type: "setVariable", name, value }] : []), "Variable");
 
   const doRemove = (name: string) => {
     setRemoving(null);
+    if (editing === name) setEditing(null);
     void run((d) => (d.variables.some((v) => v.name === name) ? [removeVariableCommands(d, name)] : []), "Eliminar variable");
   };
   const askRemove = (name: string) => {
@@ -118,10 +130,25 @@ export function VariablesPanel({ flows, selection }: Props) {
   const select = (name: string) => {
     selection.set(variableUsage(doc, name).filter((id) => isEditable(doc, id)));
   };
-  const rename = (from: string, to: string) =>
-    void run((d) => (d.variables.some((v) => v.name === from) ? [renameVariableCommands(d, from, to)] : []), "Renombrar variable");
 
+  const saveEdit = (original: Variable, nextName: string, nextValue: Variable["value"]) => {
+    setEditing(null);
+    const renamed = nextName !== original.name;
+    const valueChanged = JSON.stringify(nextValue) !== JSON.stringify(original.value);
+    if (!renamed && !valueChanged) return;
+    const label = renamed && !valueChanged ? "Renombrar variable" : "Variable";
+    void run((d) => {
+      if (!d.variables.some((v) => v.name === original.name)) return [];
+      const cmds: Command[] = [];
+      if (renamed) cmds.push(renameVariableCommands(d, original.name, nextName));
+      if (valueChanged) cmds.push({ type: "setVariable", name: renamed ? nextName : original.name, value: nextValue });
+      return cmds;
+    }, label);
+  };
+
+  const editingVar = editing === null ? null : (doc.variables.find((v) => v.name === editing) ?? null);
   const using = removing === null ? 0 : variableUsage(doc, removing).length;
+
   return (
     <div className="props variables">
       <div className="layers-head">
@@ -142,22 +169,35 @@ export function VariablesPanel({ flows, selection }: Props) {
         />
       )}
       {doc.variables.length === 0 && !adding && <div className="hint">Todavía no hay variables.</div>}
-      <ul className="var-list">
-        {doc.variables.map((v) => (
-          <VariableRow
-            key={v.name}
-            doc={doc}
-            path={path}
-            flows={flows}
-            variable={v}
-            used={variableUsage(doc, v.name).length}
-            onSelect={() => select(v.name)}
-            onSet={(value) => setValue(v.name, value)}
-            onRename={(to) => rename(v.name, to)}
-            onRemove={() => askRemove(v.name)}
-          />
-        ))}
-      </ul>
+      {doc.variables.length > 0 && (
+        <ul className="var-list">
+          {doc.variables.map((v) => (
+            <VariableRow
+              key={v.name}
+              variable={v}
+              used={variableUsage(doc, v.name).length}
+              onEdit={() => setEditing(v.name)}
+              onRemove={() => askRemove(v.name)}
+            />
+          ))}
+        </ul>
+      )}
+      {editingVar !== null && (
+        <EditVariableDialog
+          key={editingVar.name}
+          doc={doc}
+          path={path}
+          flows={flows}
+          variable={editingVar}
+          used={variableUsage(doc, editingVar.name).length}
+          onSelect={() => {
+            select(editingVar.name);
+            setEditing(null);
+          }}
+          onCancel={() => setEditing(null)}
+          onSave={(nextName, nextValue) => saveEdit(editingVar, nextName, nextValue)}
+        />
+      )}
       {removing !== null && (
         <Dialog
           title="¿Eliminar la variable?"
@@ -181,107 +221,201 @@ export function VariablesPanel({ flows, selection }: Props) {
 }
 
 type RowProps = {
+  variable: Variable;
+  used: number;
+  onEdit(): void;
+  onRemove(): void;
+};
+
+function VariableRow({ variable: v, used, onEdit, onRemove }: RowProps) {
+  return (
+    <li className="var-row">
+      <div className="var-head">
+        <span
+          className="var-name"
+          title={`${v.name} · ${typeLabel(v.type)} · usada en ${objects(used)} (doble clic para editar)`}
+          onDoubleClick={onEdit}
+        >
+          {v.name}
+        </span>
+        <span className="var-type">{typeLabel(v.type)}</span>
+        <button
+          type="button"
+          className="var-icon-btn"
+          aria-label={`Editar variable ${v.name}`}
+          title="Editar variable"
+          onClick={onEdit}
+        >
+          {PEN_ICON}
+        </button>
+        <button
+          type="button"
+          className="var-icon-btn dan"
+          aria-label={`Eliminar variable ${v.name}`}
+          title="Eliminar variable"
+          onClick={onRemove}
+        >
+          {CLOSE_ICON}
+        </button>
+      </div>
+    </li>
+  );
+}
+
+function EditVariableDialog({
+  doc,
+  path,
+  flows,
+  variable: v,
+  used,
+  onSelect,
+  onCancel,
+  onSave,
+}: {
   doc: VectorDocument;
   path: string | null;
   flows: FileFlows;
   variable: Variable;
   used: number;
   onSelect(): void;
-  onSet(value: Variable["value"]): void;
-  onRename(to: string): void;
-  onRemove(): void;
-};
+  onCancel(): void;
+  onSave(nextName: string, nextValue: Variable["value"]): void;
+}) {
+  const store = useDocStore();
+  const [name, setName] = useState(v.name);
+  const [textVal, setTextVal] = useState(v.type === "text" ? v.value : "");
+  const [numText, setNumText] = useState(v.type === "number" ? variableNumber.format(v.value) : "0");
+  const [colorVal, setColorVal] = useState<Color>(() => (v.type === "color" ? v.value : black(doc.colorMode)));
+  const [imageVal, setImageVal] = useState<string | null>(v.type === "image" ? v.value : null);
 
-function VariableRow({ doc, path, flows, variable: v, used, onSelect, onSet, onRename, onRemove }: RowProps) {
-  const [renaming, setRenaming] = useState<string | null>(null);
-  const problem = renaming === null ? null : nameProblem(renaming, doc.variables, v.name);
-  const finish = (accept: boolean) => {
-    const to = renaming;
-    setRenaming(null);
-    if (accept && to !== null && to !== v.name && nameProblem(to, doc.variables, v.name) === null) onRename(to);
+  // Mirrors the latest typed numeric text so Enter in a Field commits and saves in one event.
+  const latestNum = useRef(numText);
+  const putNum = (t: string) => {
+    latestNum.current = t;
+    setNumText(t);
   };
+
+  useEffect(() => () => store.setPreview(null), [store]);
+
+  const parsedNum = v.type === "number" ? variableNumber.parse(numText) : 0;
+  const nameErr = nameProblem(name, doc.variables, v.name);
+  const valueErr =
+    v.type === "number" && parsedNum === null
+      ? "Escribí un número válido"
+      : v.type === "image" && imageVal === null
+        ? "Elegí una imagen"
+        : null;
+  const ok = nameErr === null && valueErr === null;
+
+  const commit = () => {
+    if (nameErr !== null) return;
+    if (v.type === "text") {
+      onSave(name, textVal);
+    } else if (v.type === "number") {
+      const n = variableNumber.parse(latestNum.current);
+      if (n === null) return;
+      onSave(name, n);
+    } else if (v.type === "color") {
+      store.setPreview(null);
+      onSave(name, colorVal);
+    } else if (v.type === "image" && imageVal !== null) {
+      onSave(name, imageVal);
+    }
+  };
+
+  const label = `Valor de ${v.name}`;
+  const previewColor = (update: ((c: Color | null) => Color | null) | null) => {
+    const next = update?.(colorVal) ?? null;
+    store.setPreview(next === null ? null : [{ type: "setVariable", name: v.name, value: next }]);
+  };
+
   return (
-    <li className="var-row">
-      <div className="var-head">
-        {renaming === null ? (
-          <span className="var-name" title="Doble clic para renombrar" onDoubleClick={() => setRenaming(v.name)}>
-            {v.name}
-          </span>
-        ) : (
+    <Dialog
+      title={`Editar variable`}
+      subtitle={typeLabel(v.type)}
+      onCancel={onCancel}
+      onDefault={commit}
+      canDefault={ok}
+      footer={
+        <>
+          <button type="button" className="btn push-left" onClick={onSelect} disabled={used === 0}>
+            {`Usada en ${objects(used)}`}
+          </button>
+          <button type="button" className="btn" onClick={onCancel}>
+            Cancelar
+          </button>
+          <button type="button" className="btn pri" disabled={!ok} onClick={commit}>
+            Guardar
+          </button>
+        </>
+      }
+    >
+      <div className="var-form" role="group" aria-label={`Editar variable ${v.name}`}>
+        <label className="lbl">
+          Nombre
           <input
             className="vin"
             aria-label={`Renombrar ${v.name}`}
-            aria-invalid={problem !== null}
-            autoFocus
-            value={renaming}
-            onFocus={(e) => e.currentTarget.select()}
-            onChange={(e) => setRenaming(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                finish(true);
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                finish(false);
-              }
-            }}
-            onBlur={() => finish(true)}
+            aria-invalid={nameErr !== null}
+            spellCheck={false}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
           />
-        )}
-        <span className="var-type">{typeLabel(v.type)}</span>
-        <button type="button" className="btn" aria-label={`Eliminar variable ${v.name}`} title="Eliminar variable" onClick={onRemove}>
-          ✕
-        </button>
-      </div>
-      {problem !== null && <div className="field-error">{problem}</div>}
-      <button type="button" className="var-usage" onClick={onSelect} disabled={used === 0}>
-        {`usada en ${objects(used)}`}
-      </button>
-      <ValueEditor doc={doc} path={path} flows={flows} variable={v} onSet={onSet} />
-    </li>
-  );
-}
+        </label>
+        {nameErr !== null && <div className="field-error">{nameErr}</div>}
 
-function ValueEditor({ doc, path, flows, variable: v, onSet }: { doc: VectorDocument; path: string | null; flows: FileFlows; variable: Variable; onSet(value: Variable["value"]): void }) {
-  const store = useDocStore();
-  const label = `Valor de ${v.name}`;
-  switch (v.type) {
-    case "text":
-      return <Field label={label} value={v.value} style={{ width: "100%" }} onCommit={(t) => (onSet(t), true)} />;
-    case "number":
-      return (
-        <Field label={label} number={variableNumber} value={variableNumber.format(v.value)} style={{ width: "100%" }}
-          onCommit={(t) => {
-            const n = variableNumber.parse(t);
-            if (n === null) return false;
-            onSet(n);
-            return true;
-          }} />
-      );
-    case "color": {
-      const preview = (update: ((c: Color | null) => Color | null) | null) => {
-        const next = update?.(v.value) ?? null;
-        store.setPreview(next === null ? null : [{ type: "setVariable", name: v.name, value: next }]);
-      };
-      return (
-        <ColorField
-          mode={doc.colorMode}
-          colors={[v.value]}
-          what={`variable ${v.name}`}
-          noneLabel="Sin color"
-          allowNone={false}
-          onChange={(update) => {
-            const next = update(v.value);
-            if (next !== null) onSet(next);
-          }}
-          onPreview={preview}
-        />
-      );
-    }
-    case "image":
-      return <ImageValue doc={doc} path={path} value={v.value} label={label} onPick={onSet} flows={flows} />;
-  }
+        <div className="lbl">
+          Valor
+          {v.type === "text" && (
+            <input
+              className="vin"
+              data-autofocus
+              aria-label={label}
+              value={textVal}
+              onChange={(e) => setTextVal(e.target.value)}
+            />
+          )}
+          {v.type === "number" && (
+            <Field
+              label={label}
+              number={variableNumber}
+              value={numText}
+              style={{ width: "100%" }}
+              onCommit={(t) => {
+                putNum(t);
+                return variableNumber.parse(t) !== null;
+              }}
+            />
+          )}
+          {v.type === "color" && (
+            <ColorField
+              mode={doc.colorMode}
+              colors={[colorVal]}
+              what={`variable ${v.name}`}
+              noneLabel="Sin color"
+              allowNone={false}
+              onChange={(update) => {
+                const next = update(colorVal);
+                if (next !== null) setColorVal(next);
+              }}
+              onPreview={previewColor}
+            />
+          )}
+          {v.type === "image" && (
+            <ImageValue
+              doc={doc}
+              path={path}
+              value={imageVal}
+              label={label}
+              onPick={setImageVal}
+              flows={flows}
+            />
+          )}
+        </div>
+        {valueErr !== null && <div className="field-error">{valueErr}</div>}
+      </div>
+    </Dialog>
+  );
 }
 
 type Initial = { type: Type; text: string; number: number; color: Color; image: string | null };
@@ -314,68 +448,107 @@ function AddForm({ doc, path, flows, onAdd, onCancel }: {
     if (v !== null) onAdd(v);
   };
   return (
-    <div className="prop-group var-form" role="group" aria-label="Nueva variable">
-      <input
-        className="vin"
-        aria-label="Nombre de la variable"
-        placeholder="nombre"
-        aria-invalid={name !== "" && nameProblem(name, doc.variables) !== null}
-        aria-describedby="var-problem"
-        autoFocus
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            submit();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            onCancel();
-          }
-        }}
-      />
-      <div id="var-problem" className={name === "" ? "hint" : "field-error"}>{problem}</div>
-      <select className="vin" aria-label="Tipo" value={init.type} onChange={(e) => setInit({ ...init, type: e.target.value as Type })}>
-        {TYPES.map(([t, text]) => (
-          <option key={t} value={t}>{text}</option>
-        ))}
-      </select>
-      {init.type === "text" && <Field label="Valor inicial" value={init.text} onCommit={(t) => (setInit({ ...init, text: t }), true)} />}
-      {init.type === "number" && (
-        <Field label="Valor inicial" number={variableNumber} value={variableNumber.format(init.number)}
-          onCommit={(t) => {
-            const n = variableNumber.parse(t);
-            if (n === null) return false;
-            setInit({ ...init, number: n });
-            return true;
-          }} />
-      )}
-      {init.type === "color" && (
-        <ColorField
-          mode={doc.colorMode}
-          colors={[init.color]}
-          what="valor inicial"
-          noneLabel="Sin color"
-          allowNone={false}
-          onChange={(update) => {
-            const next = update(init.color);
-            if (next !== null) setInit({ ...init, color: next });
-          }}
-          onPreview={() => {}}
-        />
-      )}
-      {init.type === "image" && (
-        <ImageValue doc={doc} path={path} value={init.image} label="Imagen inicial" onPick={(id) => setInit((i) => ({ ...i, image: id }))} flows={flows} />
-      )}
-      <div className="confirm-actions">
-        <button type="button" className="btn" onClick={onCancel}>
-          Cancelar
-        </button>
-        <button type="button" className="btn pri" disabled={problem !== null} onClick={submit}>
-          Agregar
-        </button>
+    <Dialog
+      title="Nueva variable"
+      onCancel={onCancel}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onCancel}>
+            Cancelar
+          </button>
+          <button type="button" className="btn pri" disabled={problem !== null} onClick={submit}>
+            Agregar
+          </button>
+        </>
+      }
+    >
+      <div className="var-form" role="group" aria-label="Nueva variable">
+        <label className="lbl">
+          Nombre
+          <input
+            className="vin"
+            data-autofocus
+            aria-label="Nombre de la variable"
+            placeholder="ej. titulo_caja"
+            aria-invalid={name !== "" && nameProblem(name, doc.variables) !== null}
+            aria-describedby="var-problem"
+            spellCheck={false}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+        </label>
+        <div id="var-problem" className={name === "" ? "hint" : "field-error"}>
+          {problem ?? `Se inserta en textos como {{${name}}} o se vincula a propiedades.`}
+        </div>
+
+        <div className="lbl">
+          Tipo
+          <div className="seg-group" role="radiogroup" aria-label="Tipo">
+            {TYPES.map(([t, text]) => (
+              <button
+                key={t}
+                type="button"
+                role="radio"
+                className="seg-btn"
+                aria-checked={init.type === t}
+                onClick={() => setInit({ ...init, type: t })}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="lbl">
+          Valor inicial
+          {init.type === "text" && (
+            <Field label="Valor inicial" value={init.text} onCommit={(t) => (setInit({ ...init, text: t }), true)} />
+          )}
+          {init.type === "number" && (
+            <Field
+              label="Valor inicial"
+              number={variableNumber}
+              value={variableNumber.format(init.number)}
+              onCommit={(t) => {
+                const n = variableNumber.parse(t);
+                if (n === null) return false;
+                setInit({ ...init, number: n });
+                return true;
+              }}
+            />
+          )}
+          {init.type === "color" && (
+            <ColorField
+              mode={doc.colorMode}
+              colors={[init.color]}
+              what="valor inicial"
+              noneLabel="Sin color"
+              allowNone={false}
+              onChange={(update) => {
+                const next = update(init.color);
+                if (next !== null) setInit({ ...init, color: next });
+              }}
+              onPreview={() => {}}
+            />
+          )}
+          {init.type === "image" && (
+            <ImageValue
+              doc={doc}
+              path={path}
+              value={init.image}
+              label="Imagen inicial"
+              onPick={(id) => setInit((i) => ({ ...i, image: id }))}
+              flows={flows}
+            />
+          )}
+        </div>
       </div>
-    </div>
+    </Dialog>
   );
 }
