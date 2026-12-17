@@ -87,6 +87,55 @@ describe("variables panel: add", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Imagen inicial" }), { target: { value: "img1" } });
     expect(addButton().disabled).toBe(false);
   });
+
+  it("picking a color via ColorPicker and clicking Aplicar keeps Nueva variable open and lets you add it", async () => {
+    const { store } = setup([]);
+    fireEvent.click(screen.getByRole("button", { name: "+ Variable" }));
+    const addDialog = screen.getByRole("dialog", { name: "Nueva variable" });
+    // Give Nueva variable a bounding box whose bottom edge is above ColorPicker's Aplicar button,
+    // reproducing the nested light-dismiss bug where pointerdown/pointerup outside the parent dismissed both dialogs.
+    vi.spyOn(addDialog, "getBoundingClientRect").mockReturnValue({
+      x: 100,
+      y: 100,
+      left: 100,
+      top: 100,
+      right: 400,
+      bottom: 300,
+      width: 300,
+      height: 200,
+      toJSON: () => ({}),
+    });
+    fireEvent.change(nameInput(), { target: { value: "acento" } });
+    fireEvent.click(within(addDialog).getByRole("radio", { name: "Color" }));
+    fireEvent.click(within(addDialog).getByRole("button", { name: "Elegir color de valor inicial" }));
+
+    const picker = screen.getByRole("dialog", { name: "Color de valor inicial" });
+    // ColorPicker must be a sibling portal in document.body, not nested inside Nueva variable's DOM node.
+    expect(addDialog.contains(picker)).toBe(false);
+
+    const hex = within(picker).getByRole("textbox", { name: "Hexadecimal" });
+    fireEvent.focus(hex);
+    fireEvent.change(hex, { target: { value: "#112233" } });
+    fireEvent.blur(hex);
+
+    const applyBtn = within(picker).getByRole("button", { name: "Aplicar" });
+    // Pointer press + release outside addDialog's rect (y = 420 > 300) followed by click:
+    fireEvent.pointerDown(applyBtn, { button: 0, clientX: 350, clientY: 420 });
+    fireEvent.pointerUp(applyBtn, { button: 0, clientX: 350, clientY: 420 });
+    fireEvent.click(applyBtn);
+
+    expect(screen.queryByRole("dialog", { name: "Color de valor inicial" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Nueva variable" })).toBeTruthy();
+
+    fireEvent.click(addButton());
+    await settle();
+    expect(store.execs).toEqual([
+      {
+        commands: [{ type: "addVariable", variable: { name: "acento", type: "color", value: rgb(0x11, 0x22, 0x33) } }],
+        label: "Agregar variable",
+      },
+    ]);
+  });
 });
 
 describe("variables panel: edit", () => {
@@ -129,6 +178,22 @@ describe("variables panel: edit", () => {
     fireEvent.click(usage);
     expect(selection.ids).toEqual([a.id]);
     expect(screen.queryByRole("dialog", { name: "Editar variable" })).toBeNull();
+  });
+
+  it("pressing Enter inside nested ColorPicker only applies the color without closing EditVariableDialog", () => {
+    setup([]);
+    fireEvent.click(screen.getByRole("button", { name: "Editar variable fondo" }));
+    const editDialog = screen.getByRole("dialog", { name: "Editar variable" });
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Elegir color de variable fondo" }));
+
+    const picker = screen.getByRole("dialog", { name: "Color de variable fondo" });
+    const hex = within(picker).getByRole("textbox", { name: "Hexadecimal" });
+    fireEvent.focus(hex);
+    fireEvent.change(hex, { target: { value: "#334455" } });
+    fireEvent.keyDown(hex, { key: "Enter" });
+
+    expect(screen.queryByRole("dialog", { name: "Color de variable fondo" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Editar variable" })).toBeTruthy();
   });
 });
 

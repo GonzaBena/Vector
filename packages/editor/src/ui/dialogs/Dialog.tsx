@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
-/** How many modal dialogs are up: while any is, the editor's shortcuts and tools ignore keys. */
-let openModals = 0;
-export const modalOpen = (): boolean => openModals > 0;
+/** Stack of currently open modal dialogs (topmost last): while non-empty, editor shortcuts ignore keys. */
+const modalStack: HTMLDialogElement[] = [];
+export const modalOpen = (): boolean => modalStack.length > 0;
 
 type Props = {
   title: string;
@@ -30,7 +31,9 @@ function isOutsideRect(e: PointerEvent, el: HTMLElement): boolean {
 
 /**
  * A modal dialog (`<dialog>` with `showModal()` where the browser has it: the rest of the page is
- * inert). Focus moves in (to `[data-autofocus]` or the first body/footer control), Tab stays inside,
+ * inert). Portaled to `document.body` so nested modals (such as ColorPicker opened from a Variable
+ * or Effects dialog) are DOM siblings and never bubble pointer/click events into a parent dialog.
+ * Focus moves in (to `[data-autofocus]` or the first body/footer control), Tab stays inside,
  * Esc and optional backdrop light-dismiss cancel, Enter runs the default action (except on a button
  * or textarea), and focus goes back where it was when the dialog goes away.
  */
@@ -55,7 +58,7 @@ export function Dialog({
     const el = ref.current!;
     const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     unmountingRef.current = false;
-    openModals++;
+    modalStack.push(el);
     el.setAttribute("closedby", lightDismiss ? "any" : "closerequest");
     if (typeof el.showModal === "function") el.showModal();
     else {
@@ -70,7 +73,8 @@ export function Dialog({
     first?.focus();
     return () => {
       unmountingRef.current = true;
-      openModals--;
+      const idx = modalStack.lastIndexOf(el);
+      if (idx >= 0) modalStack.splice(idx, 1);
       if (typeof el.close === "function" && el.open) el.close();
       if (back?.isConnected) back.focus();
     };
@@ -79,26 +83,30 @@ export function Dialog({
   // Native cancel (Esc or `closedby="any"` light-dismiss) routes through React's onCancel.
   useEffect(() => {
     const el = ref.current!;
+    const isTopmost = () => modalStack[modalStack.length - 1] === el;
     const onNativeCancel = (e: Event) => {
       e.preventDefault();
-      cancelRef.current();
+      if (isTopmost()) cancelRef.current();
     };
     const onNativeClose = () => {
-      if (!unmountingRef.current) cancelRef.current();
+      if (!unmountingRef.current && isTopmost()) cancelRef.current();
     };
     el.addEventListener("cancel", onNativeCancel);
     el.addEventListener("close", onNativeClose);
 
-    // Fallback for browsers without native `closedby` (e.g. Safari): require press AND release outside
-    // so a text-selection drag ending on the backdrop does not dismiss.
+    // Fallback for browsers without native `closedby` (e.g. Safari): require press AND release on
+    // this dialog's own backdrop (while topmost) so drags or nested dialogs never dismiss a parent.
     let pressedOutside = false;
     const useFallback = lightDismiss && typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype);
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0) return;
-      pressedOutside = isOutsideRect(e, el);
+      if (e.button !== 0 || !isTopmost()) {
+        pressedOutside = false;
+        return;
+      }
+      pressedOutside = e.target === el && isOutsideRect(e, el);
     };
     const onPointerUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutsideRect(e, el)) cancelRef.current();
+      if (pressedOutside && isTopmost() && e.target === el && isOutsideRect(e, el)) cancelRef.current();
       pressedOutside = false;
     };
     if (useFallback) {
@@ -116,11 +124,13 @@ export function Dialog({
   }, [lightDismiss]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
+    if (modalStack[modalStack.length - 1] !== ref.current) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       onCancel();
     } else if (e.key === "Enter") {
+      e.stopPropagation();
       const t = e.target as HTMLElement;
       if (t instanceof HTMLButtonElement || t instanceof HTMLTextAreaElement) return;
       e.preventDefault();
@@ -141,7 +151,7 @@ export function Dialog({
     }
   };
 
-  return (
+  const node = (
     <dialog ref={ref} className={className ? `dlg ${className}` : "dlg"} aria-labelledby={titleId} onKeyDown={onKeyDown}>
       <div className="dh">
         <div className="dh-titles">
@@ -160,4 +170,6 @@ export function Dialog({
       <div className="df">{footer}</div>
     </dialog>
   );
+
+  return typeof document !== "undefined" && document.body ? createPortal(node, document.body) : node;
 }
