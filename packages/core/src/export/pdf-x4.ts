@@ -31,6 +31,17 @@ export type PdfIccProfile = {
   registryName?: string;
 };
 
+export type CmykImageData = {
+  width: number;
+  height: number;
+  /** Packed 8-bit CMYK channels (`width * height * 4`), 0 = 0% ink, 255 = 100% ink. */
+  cmyk: Uint8Array;
+  /** Optional 8-bit alpha mask (`width * height`), omitted when fully opaque. */
+  alpha?: Uint8Array;
+};
+
+export type PdfImageCmykConverter = (bytes: Uint8Array, mime: string) => Promise<CmykImageData | null>;
+
 export type PdfExportOptions = {
   /** PDF conformance target. */
   standard: PdfStandard;
@@ -40,6 +51,8 @@ export type PdfExportOptions = {
   srgbProfile?: PdfIccProfile;
   /** CMYK ICC profile used to tag CMYK vectors/images under an RGB OutputIntent (optional). */
   cmykProfile?: PdfIccProfile;
+  /** Optional callback to pre-convert raster images (PNG/JPEG/effect rasters) to DeviceCMYK. */
+  convertImageToCmyk?: PdfImageCmykConverter;
   /** Fixed export timestamp (defaults to `new Date()`). */
   date?: Date;
 };
@@ -241,4 +254,47 @@ export async function tagImageColorSpace(
       cs.set(1, pdf.context.obj([PDFName.of("ICCBased"), iccRefs.cmyk]));
     }
   }
+}
+
+/**
+ * Embeds raw 8-bit CMYK raster bytes as a lossless (`FlateDecode`) `/DeviceCMYK` Image XObject,
+ * attaching an 8-bit `/DeviceGray` `/SMask` stream when `data.alpha` is provided.
+ */
+export function embedCmykImage(pdf: PDFDocument, data: CmykImageData): PDFRef {
+  const expectedCmyk = data.width * data.height * 4;
+  if (data.width <= 0 || data.height <= 0 || data.cmyk.byteLength !== expectedCmyk) {
+    throw new ExportError(
+      "INVALID_PDF_OPTIONS",
+      `invalid CMYK image buffer: expected ${expectedCmyk} bytes for ${data.width}x${data.height}, got ${data.cmyk.byteLength}`,
+    );
+  }
+  let smaskRef: PDFRef | undefined;
+  if (data.alpha !== undefined) {
+    const expectedAlpha = data.width * data.height;
+    if (data.alpha.byteLength !== expectedAlpha) {
+      throw new ExportError(
+        "INVALID_PDF_OPTIONS",
+        `invalid alpha mask buffer: expected ${expectedAlpha} bytes for ${data.width}x${data.height}, got ${data.alpha.byteLength}`,
+      );
+    }
+    const smaskStream = pdf.context.flateStream(data.alpha, {
+      Type: "XObject",
+      Subtype: "Image",
+      Width: data.width,
+      Height: data.height,
+      ColorSpace: "DeviceGray",
+      BitsPerComponent: 8,
+    });
+    smaskRef = pdf.context.register(smaskStream);
+  }
+  const imgStream = pdf.context.flateStream(data.cmyk, {
+    Type: "XObject",
+    Subtype: "Image",
+    Width: data.width,
+    Height: data.height,
+    ColorSpace: "DeviceCMYK",
+    BitsPerComponent: 8,
+    ...(smaskRef ? { SMask: smaskRef } : {}),
+  });
+  return pdf.context.register(imgStream);
 }

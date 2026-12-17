@@ -43,6 +43,7 @@ import { resolveDocument } from "../variables/resolve";
 import {
   attachOutputIntent,
   attachPdfX4Xmp,
+  embedCmykImage,
   embedIccProfile,
   formatUuidFromHex,
   formatXmpDate,
@@ -280,16 +281,18 @@ function outlineOf(node: SceneNode, ctx: Ctx): Subpath[] | null {
   return nodeToSubpaths(node);
 }
 
-async function imageName(node: ImageNode, ctx: Ctx): Promise<PDFName> {
-  const cached = ctx.images.get(node.asset);
-  if (cached) return cached;
-  const bytes = ctx.opts.assets.get(node.asset);
-  if (!bytes) throw new ExportError("MISSING_ASSET", `no bytes for asset "${node.asset}"`);
-  const mime = ctx.doc.assets[node.asset]?.mime;
+async function embedRasterXObject(bytes: Uint8Array, mime: string, ctx: Ctx): Promise<PDFRef> {
+  const converter = ctx.opts.pdf?.convertImageToCmyk;
+  if (converter && (!ctx.pdfX4 || ctx.pdfX4.targetSpace === "cmyk")) {
+    const converted = await converter(bytes, mime);
+    if (converted !== null) {
+      return embedCmykImage(ctx.pdf, converted);
+    }
+  }
   let image;
   if (mime === "image/png") image = await ctx.pdf.embedPng(bytes);
   else if (mime === "image/jpeg") image = await ctx.pdf.embedJpg(bytes);
-  else throw new ExportError("UNSUPPORTED_ASSET", `asset "${node.asset}" has unsupported mime "${mime ?? "unknown"}"`);
+  else throw new ExportError("UNSUPPORTED_ASSET", `unsupported image mime "${mime}"`);
   if (ctx.pdfX4) {
     const srgb = ensureProfileRef("srgb", ctx);
     const cmyk = ensureProfileRef("cmyk", ctx);
@@ -298,7 +301,20 @@ async function imageName(node: ImageNode, ctx: Ctx): Promise<PDFName> {
       ...(cmyk ? { cmyk } : {}),
     });
   }
-  const name = ctx.page.node.newXObject("Im", image.ref);
+  return image.ref;
+}
+
+async function imageName(node: ImageNode, ctx: Ctx): Promise<PDFName> {
+  const cached = ctx.images.get(node.asset);
+  if (cached) return cached;
+  const bytes = ctx.opts.assets.get(node.asset);
+  if (!bytes) throw new ExportError("MISSING_ASSET", `no bytes for asset "${node.asset}"`);
+  const mime = ctx.doc.assets[node.asset]?.mime;
+  if (mime !== "image/png" && mime !== "image/jpeg") {
+    throw new ExportError("UNSUPPORTED_ASSET", `asset "${node.asset}" has unsupported mime "${mime ?? "unknown"}"`);
+  }
+  const ref = await embedRasterXObject(bytes, mime, ctx);
+  const name = ctx.page.node.newXObject("Im", ref);
   ctx.images.set(node.asset, name);
   return name;
 }
@@ -306,16 +322,8 @@ async function imageName(node: ImageNode, ctx: Ctx): Promise<PDFName> {
 async function drawEffectRaster(raster: EffectRaster, own: number, ctx: Ctx): Promise<void> {
   const { width, height, x, y } = raster.bounds;
   if (width <= 0 || height <= 0 || own <= 0) return;
-  const img = await ctx.pdf.embedPng(raster.png);
-  if (ctx.pdfX4) {
-    const srgb = ensureProfileRef("srgb", ctx);
-    const cmyk = ensureProfileRef("cmyk", ctx);
-    await tagImageColorSpace(ctx.pdf, img, ctx.pdfX4.targetSpace, {
-      ...(srgb ? { srgb } : {}),
-      ...(cmyk ? { cmyk } : {}),
-    });
-  }
-  const name = ctx.page.node.newXObject("Im", img.ref);
+  const ref = await embedRasterXObject(raster.png, "image/png", ctx);
+  const name = ctx.page.node.newXObject("Im", ref);
   ctx.ops.push(pushGraphicsState());
   pushOpacity(own, own, ctx);
   // Flip Y back because page CTM points y down.

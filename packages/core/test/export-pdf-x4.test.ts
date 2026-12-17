@@ -289,4 +289,56 @@ describe("exportPdf (PDF/X-4:2008)", () => {
     expect(pdf.catalog.get(PDFName.of("OutputIntents"))).toBeUndefined();
     expect(pdf.catalog.get(PDFName.of("Metadata"))).toBeUndefined();
   });
+
+  it("embeds images and effect rasters as DeviceCMYK (with optional SMask) when convertImageToCmyk is supplied", async () => {
+    const imgNode = createImage("img", { width: 30, height: 15 });
+    const fxRect = createRect({
+      width: 20,
+      height: 20,
+      style: { fill: cmyk(100, 0, 0, 0), stroke: null },
+      effects: { blur: { enabled: true, radius: 2 } },
+    });
+    let calls = 0;
+    const bytes = await exportPdf(docWith([imgNode, fxRect]), {
+      assets: assets(),
+      effectRasters: new Map([[fxRect.id, { png, bounds: { x: 0, y: 0, width: 24, height: 24 } }]]),
+      pdf: {
+        standard: "pdf-x4",
+        outputIntent: SWOP_PROFILE,
+        srgbProfile: SRGB_PROFILE,
+        date: FIXED_DATE,
+        convertImageToCmyk: async () => {
+          calls++;
+          // First call: opaque 4x2 CMYK image; second call: 2x2 CMYK image with alpha SMask
+          if (calls === 1) {
+            return { width: 4, height: 2, cmyk: new Uint8Array(4 * 2 * 4).fill(128) };
+          }
+          return {
+            width: 2,
+            height: 2,
+            cmyk: new Uint8Array(2 * 2 * 4).fill(64),
+            alpha: new Uint8Array([255, 128, 0, 255]),
+          };
+        },
+      },
+    });
+
+    expect(calls).toBe(2);
+    const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
+    const xobjs = pdf.getPage(0).node.Resources()!.lookup(PDFName.of("XObject"), PDFDict);
+    const images: PDFStream[] = [];
+    for (const k of xobjs.keys()) {
+      const stream = xobjs.lookup(k, PDFStream);
+      if (stream.dict.get(PDFName.of("Subtype")) === PDFName.of("Image")) images.push(stream);
+    }
+    expect(images).toHaveLength(2);
+    for (const im of images) {
+      expect(im.dict.get(PDFName.of("ColorSpace"))).toBe(PDFName.of("DeviceCMYK"));
+      expect(im.dict.lookup(PDFName.of("BitsPerComponent"), PDFNumber).asNumber()).toBe(8);
+    }
+    const withSmask = images.filter((im) => im.dict.get(PDFName.of("SMask")) !== undefined);
+    expect(withSmask).toHaveLength(1);
+    const smask = withSmask[0]!.dict.lookup(PDFName.of("SMask"), PDFStream);
+    expect(smask.dict.get(PDFName.of("ColorSpace"))).toBe(PDFName.of("DeviceGray"));
+  });
 });

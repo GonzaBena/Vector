@@ -300,9 +300,17 @@ export function registerTools(
         .optional()
         .describe("Estándar PDF (solo pdf): pdf-x4 (PDF/X-4:2008, por defecto) o standard (PDF 1.7)."),
       colorProfile: z
-        .enum(["swop-v2", "fogra39", "srgb"])
+        .enum(["swop-v2", "us-swop-v2", "fogra39", "srgb"])
         .optional()
-        .describe("Perfil ICC de salida para PDF/X-4 (solo pdf): swop-v2 (CMYK, por defecto), fogra39 (CMYK ISO Coated v2 300%) o srgb (RGB)."),
+        .describe(
+          "Perfil ICC de salida para PDF/X-4 (solo pdf): swop-v2 (SWOP 2006 Coated #3 v2, por defecto), us-swop-v2 (U.S. Web Coated SWOP v2), fogra39 (CMYK ISO Coated v2 300%) o srgb (RGB).",
+        ),
+      convertImagesToCmyk: z
+        .boolean()
+        .optional()
+        .describe(
+          "Convierte imágenes raster y efectos a DeviceCMYK usando el perfil ICC elegido (por defecto true en PDF/X-4 CMYK; false conserva imágenes sRGB con perfil ICC).",
+        ),
     },
   );
 

@@ -299,6 +299,33 @@ describe("exportar", () => {
     await waitFor(() => expect(exportCalls({ request: spy2 })).toHaveLength(1));
     expect(exportCalls({ request: spy2 })[0]).toMatchObject({ format: "pdf", pdfStandard: "standard" });
     expect(exportCalls({ request: spy2 })[0]).not.toHaveProperty("colorProfile");
+    expect(exportCalls({ request: spy2 })[0]).not.toHaveProperty("convertImagesToCmyk");
+  });
+
+  it("PDF CMYK export checks convertImagesToCmyk by default, supports us-swop-v2, and hides it on sRGB", async () => {
+    const s = await renderExport({ tree: { "/tmp": [], [HOME]: [] } });
+    const spy = vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) =>
+      (op.op === "export" ? { outPath: "/tmp/caja.pdf", bytes: 380_000 } : { summary: {} }) as never,
+    );
+    await waitFor(() => expect((within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(false));
+    const chk = within(s.d).getByLabelText("Convertir imágenes a CMYK") as HTMLInputElement;
+    expect(chk.checked).toBe(true);
+    fireEvent.change(within(s.d).getByLabelText("Perfil de color"), { target: { value: "us-swop-v2" } });
+    fireEvent.click(chk);
+    expect(chk.checked).toBe(false);
+    fireEvent.click(within(s.d).getByRole("button", { name: "Exportar" }));
+    await waitFor(() => expect(exportCalls({ request: spy })).toHaveLength(1));
+    expect(exportCalls({ request: spy })[0]).toMatchObject({
+      format: "pdf",
+      pdfStandard: "pdf-x4",
+      colorProfile: "us-swop-v2",
+      convertImagesToCmyk: false,
+    });
+
+    const s2 = await renderExport({ tree: { "/tmp": [], [HOME]: [] } });
+    await waitFor(() => expect((within(s2.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.change(within(s2.d).getByLabelText("Perfil de color"), { target: { value: "srgb" } });
+    expect(within(s2.d).queryByLabelText("Convertir imágenes a CMYK")).toBeNull();
   });
 
   it("EXPORT_FAILED keeps the dialog open with the message", async () => {

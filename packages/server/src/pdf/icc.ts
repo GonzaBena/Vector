@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import type { PdfExportOptions, PdfIccProfile, PdfStandard } from "@vector/core";
+import { createCmykImageConverter } from "./cmyk-image";
 
-export type PdfColorProfileId = "swop-v2" | "fogra39" | "srgb";
+export type PdfColorProfileId = "swop-v2" | "us-swop-v2" | "fogra39" | "srgb";
 
 export const DEFAULT_PDF_STANDARD: PdfStandard = "pdf-x4";
 export const DEFAULT_PDF_COLOR_PROFILE: PdfColorProfileId = "swop-v2";
@@ -15,6 +16,14 @@ const SPECS: Record<PdfColorProfileId, ProfileSpec> = {
     space: "cmyk",
     outputConditionIdentifier: "CGATS TR003",
     info: "SWOP2006_Coated3v2",
+    registryName: "http://www.color.org",
+  },
+  "us-swop-v2": {
+    file: "USWebCoatedSWOP.icc",
+    components: 4,
+    space: "cmyk",
+    outputConditionIdentifier: "CGATS TR001",
+    info: "U.S. Web Coated (SWOP) v2",
     registryName: "http://www.color.org",
   },
   fogra39: {
@@ -60,13 +69,25 @@ export function loadIccProfile(id: PdfColorProfileId): PdfIccProfile {
 export function resolvePdfExportOptions(
   standard: PdfStandard = DEFAULT_PDF_STANDARD,
   colorProfile: PdfColorProfileId = DEFAULT_PDF_COLOR_PROFILE,
+  convertImagesToCmyk?: boolean,
 ): PdfExportOptions {
-  if (standard === "standard") return { standard: "standard" };
+  if (standard === "standard") {
+    if (convertImagesToCmyk === true) {
+      return {
+        standard: "standard",
+        convertImageToCmyk: createCmykImageConverter(loadIccProfile("srgb"), loadIccProfile(colorProfile === "srgb" ? DEFAULT_PDF_COLOR_PROFILE : colorProfile)),
+      };
+    }
+    return { standard: "standard" };
+  }
   const outputIntent = loadIccProfile(colorProfile);
+  const srgbProfile = loadIccProfile("srgb");
+  const shouldConvertCmyk = outputIntent.space === "cmyk" && (convertImagesToCmyk ?? true);
   return {
     standard: "pdf-x4",
     outputIntent,
-    srgbProfile: loadIccProfile("srgb"),
+    srgbProfile,
     ...(outputIntent.space === "rgb" ? { cmykProfile: loadIccProfile("swop-v2") } : {}),
+    ...(shouldConvertCmyk ? { convertImageToCmyk: createCmykImageConverter(srgbProfile, outputIntent) } : {}),
   };
 }

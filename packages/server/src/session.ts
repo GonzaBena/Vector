@@ -638,7 +638,7 @@ export class DocumentSession {
           fonts: fontLibraryFor(file),
           includeReferences,
           ...(effectRasters ? { effectRasters } : {}),
-          pdf: resolvePdfExportOptions(op.pdfStandard, op.colorProfile),
+          pdf: resolvePdfExportOptions(op.pdfStandard, op.colorProfile, op.convertImagesToCmyk),
         });
         break;
       }

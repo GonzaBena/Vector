@@ -18,6 +18,7 @@ const RED_PNG = new Uint8Array(
 describe("bundled ICC profiles", () => {
   it.each<[PdfColorProfileId, string, string, 3 | 4]>([
     ["swop-v2", "prtr", "CMYK", 4],
+    ["us-swop-v2", "prtr", "CMYK", 4],
     ["fogra39", "prtr", "CMYK", 4],
     ["srgb", "mntr", "RGB ", 3],
   ])("loads %s with valid ICC header", (id, expectedClass, expectedSpace, expectedComponents) => {
@@ -52,7 +53,7 @@ describe("DocumentSession PDF/X-4:2008 export", () => {
       });
       const docPath = join(dir, "caja.vct");
 
-      // Default PDF export -> PDF/X-4:2008 with SWOP v2
+      // Default PDF export -> PDF/X-4:2008 with SWOP v2 and images converted to DeviceCMYK
       const outPath = join(dir, "caja.pdf");
       const defaultOp = parseOperation({ op: "export", path: docPath, format: "pdf", outPath });
       if (defaultOp.op !== "export") throw new Error("unexpected op");
@@ -67,6 +68,59 @@ describe("DocumentSession PDF/X-4:2008 export", () => {
       expect(oi.get(PDFName.of("S"))).toBe(PDFName.of("GTS_PDFX"));
       expect((oi.get(PDFName.of("OutputConditionIdentifier")) as PDFString).decodeText()).toBe("CGATS TR003");
       expect((oi.get(PDFName.of("Info")) as PDFString).decodeText()).toBe("SWOP2006_Coated3v2");
+
+      // Default CMYK export pre-converts RGB raster images to DeviceCMYK
+      const xobjs = pdf.getPage(0).node.Resources()!.lookup(PDFName.of("XObject"), PDFDict);
+      const imgStreams: PDFStream[] = [];
+      for (const k of xobjs.keys()) {
+        const st = xobjs.lookup(k, PDFStream);
+        if (st.dict.get(PDFName.of("Subtype")) === PDFName.of("Image")) imgStreams.push(st);
+      }
+      expect(imgStreams.length).toBeGreaterThan(0);
+      for (const st of imgStreams) {
+        expect(st.dict.get(PDFName.of("ColorSpace"))).toBe(PDFName.of("DeviceCMYK"));
+      }
+
+      // Opt-out convertImagesToCmyk: false keeps ICCBased sRGB images
+      const keepRgbPath = join(dir, "caja-keep-rgb.pdf");
+      const keepRgbOp = parseOperation({
+        op: "export",
+        path: docPath,
+        format: "pdf",
+        outPath: keepRgbPath,
+        convertImagesToCmyk: false,
+      });
+      if (keepRgbOp.op !== "export") throw new Error("unexpected op");
+      await s.apply(keepRgbOp);
+      const keepRgbPdf = await PDFDocument.load(readFileSync(keepRgbPath), { updateMetadata: false });
+      const keepXobjs = keepRgbPdf.getPage(0).node.Resources()!.lookup(PDFName.of("XObject"), PDFDict);
+      let checkedKeep = 0;
+      for (const k of keepXobjs.keys()) {
+        const st = keepXobjs.lookup(k, PDFStream);
+        if (st.dict.get(PDFName.of("Subtype")) === PDFName.of("Image")) {
+          checkedKeep++;
+          const cs = st.dict.lookup(PDFName.of("ColorSpace"));
+          expect(cs).toBeInstanceOf(PDFArray);
+          expect((cs as PDFArray).get(0)).toBe(PDFName.of("ICCBased"));
+        }
+      }
+      expect(checkedKeep).toBeGreaterThan(0);
+
+      // U.S. Web Coated (SWOP) v2 profile option
+      const usSwopPath = join(dir, "caja-us-swop.pdf");
+      const usSwopOp = parseOperation({
+        op: "export",
+        path: docPath,
+        format: "pdf",
+        outPath: usSwopPath,
+        colorProfile: "us-swop-v2",
+      });
+      if (usSwopOp.op !== "export") throw new Error("unexpected op");
+      await s.apply(usSwopOp);
+      const usSwopPdf = await PDFDocument.load(readFileSync(usSwopPath), { updateMetadata: false });
+      const usSwopOi = usSwopPdf.catalog.lookup(PDFName.of("OutputIntents"), PDFArray).lookup(0, PDFDict);
+      expect((usSwopOi.get(PDFName.of("OutputConditionIdentifier")) as PDFString).decodeText()).toBe("CGATS TR001");
+      expect((usSwopOi.get(PDFName.of("Info")) as PDFString).decodeText()).toBe("U.S. Web Coated (SWOP) v2");
 
       const meta = pdf.catalog.lookup(PDFName.of("Metadata"), PDFStream);
       expect(meta).toBeInstanceOf(PDFRawStream);

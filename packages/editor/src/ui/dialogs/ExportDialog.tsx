@@ -33,6 +33,7 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
   const [format, setFormat] = useState<ExportFormat>("pdf");
   const [pdfStandard, setPdfStandard] = useState<PdfStandardOption>("pdf-x4");
   const [colorProfile, setColorProfile] = useState<PdfColorProfileOption>("swop-v2");
+  const [convertImagesToCmyk, setConvertImagesToCmyk] = useState(true);
   const [dpiText, setDpiText] = useState("150");
   const [refs, setRefs] = useState(false);
   const [name, setName] = useState(() =>
@@ -77,7 +78,12 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
         outPath,
         ...(format === "png" ? { dpi } : {}),
         ...(format === "pdf"
-          ? { pdfStandard, ...(pdfStandard === "pdf-x4" ? { colorProfile } : {}) }
+          ? {
+              pdfStandard,
+              ...(pdfStandard === "pdf-x4"
+                ? { colorProfile, ...(colorProfile !== "srgb" ? { convertImagesToCmyk } : {}) }
+                : {}),
+            }
           : {}),
         includeReferences: refs,
       });
@@ -184,12 +190,27 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
                       value={colorProfile}
                       onChange={(e) => setColorProfile(e.target.value as PdfColorProfileOption)}
                     >
-                      <option value="swop-v2">CMYK — SWOP v2 (Por defecto)</option>
+                      <option value="swop-v2">CMYK — SWOP 2006 Coated #3 v2 (Por defecto)</option>
+                      <option value="us-swop-v2">CMYK — U.S. Web Coated (SWOP) v2</option>
                       <option value="fogra39">CMYK — FOGRA39 (ISO Coated v2)</option>
                       <option value="srgb">RGB — sRGB</option>
                     </select>
                   </label>
-                  <span className="hint">Conserva transparencias vivas y perfil ICC para imprenta.</span>
+                  {colorProfile !== "srgb" && (
+                    <label className="chk">
+                      <input
+                        type="checkbox"
+                        checked={convertImagesToCmyk}
+                        onChange={(e) => setConvertImagesToCmyk(e.target.checked)}
+                      />
+                      Convertir imágenes a CMYK
+                    </label>
+                  )}
+                  <span className="hint">
+                    {colorProfile !== "srgb" && convertImagesToCmyk
+                      ? "Pre-convierte fotos y efectos a DeviceCMYK con el perfil ICC elegido."
+                      : "Conserva transparencias vivas y perfil ICC para imprenta."}
+                  </span>
                 </>
               )}
             </div>

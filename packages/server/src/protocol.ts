@@ -273,7 +273,8 @@ export const RenderOperationSchema = [
     dpi: z.number().optional(),
     includeReferences: z.boolean().optional(),
     pdfStandard: z.enum(["pdf-x4", "standard"]).optional(),
-    colorProfile: z.enum(["swop-v2", "fogra39", "srgb"]).optional(),
+    colorProfile: z.enum(["swop-v2", "us-swop-v2", "fogra39", "srgb"]).optional(),
+    convertImagesToCmyk: z.boolean().optional(),
   }),
 ] as const;
 
