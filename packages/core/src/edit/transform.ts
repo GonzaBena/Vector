@@ -5,6 +5,7 @@ import { nodeToSubpaths, transformSubpaths } from "../geometry/shapes";
 import type { Found } from "../model/tree";
 import type { Point, SceneNode, TextNode, VectorDocument } from "../model/types";
 import { pageDeltaIn, parentMatrix, safeInvert, topmost } from "./common";
+import type { PageAnchor } from "./page";
 
 export type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 type Measure = (n: TextNode) => Box;
@@ -14,6 +15,25 @@ export type ResizeOptions = {
   measureText?: Measure;
   /** When true, resizing a box text scales transform.scaleX/scaleY instead of resizing width/height. */
   scaleBoxText?: boolean;
+};
+export type ResizeToSizeOptions = {
+  anchor?: PageAnchor;
+  keepRatio?: boolean;
+  measureText?: Measure;
+  scaleBoxText?: boolean;
+};
+
+/** Fractions along a selection box's width/height for each of the 9 anchor points. */
+export const ANCHOR_FRACTION: Record<PageAnchor, Point> = {
+  nw: { x: 0, y: 0 },
+  n: { x: 0.5, y: 0 },
+  ne: { x: 1, y: 0 },
+  w: { x: 0, y: 0.5 },
+  center: { x: 0.5, y: 0.5 },
+  e: { x: 1, y: 0.5 },
+  sw: { x: 0, y: 1 },
+  s: { x: 0.5, y: 1 },
+  se: { x: 1, y: 1 },
 };
 
 // A scale factor of exactly 0 would make the node's matrix singular and impossible to edit again.
@@ -194,21 +214,19 @@ function resizeOne(doc: VectorDocument, f: Found, handle: Handle, from: Point, t
   return [{ type: "updateNode", id: node.id, patch: scalePatch(node, r.sx, r.sy, r.fixed) }];
 }
 
-/**
- * Each object keeps its rotation: its local axes are stretched by how much the page scaling
- * lengthens them (exact for 0/90/180/270° and for uniform scaling), and its local box center
- * follows the page scaling of the common box.
- */
-function resizeMany(doc: VectorDocument, found: Found[], handle: Handle, from: Point, to: Point, opts: ResizeOptions): Command[] {
-  const worlds = found.map((f) => nodeWorldMatrix(doc, f.node.id));
-  let common: Box | null = null;
-  for (const [i, f] of found.entries()) common = union(common, contentBox(f.node, worlds[i]!, opts.measureText));
-  if (!common) return [];
-  const { sx, sy, fixed } = handleScale(common, handle, from, to, opts);
+function scaleMany(
+  doc: VectorDocument,
+  found: Found[],
+  worlds: Matrix[],
+  sx: number,
+  sy: number,
+  fixed: Point,
+  measureText?: Measure,
+): Command[] {
   const out: Command[] = [];
   found.forEach((f, i) => {
     const W = worlds[i]!;
-    const local = contentBox(f.node, IDENTITY, opts.measureText);
+    const local = contentBox(f.node, IDENTITY, measureText);
     const lenX = Math.hypot(W[0], W[1]);
     const lenY = Math.hypot(W[2], W[3]);
     if (!local || lenX === 0 || lenY === 0) return;
@@ -224,6 +242,98 @@ function resizeMany(doc: VectorDocument, found: Found[], handle: Handle, from: P
     out.push({ type: "updateNode", id: f.node.id, patch });
   });
   return out;
+}
+
+/**
+ * Each object keeps its rotation: its local axes are stretched by how much the page scaling
+ * lengthens them (exact for 0/90/180/270° and for uniform scaling), and its local box center
+ * follows the page scaling of the common box.
+ */
+function resizeMany(doc: VectorDocument, found: Found[], handle: Handle, from: Point, to: Point, opts: ResizeOptions): Command[] {
+  const worlds = found.map((f) => nodeWorldMatrix(doc, f.node.id));
+  let common: Box | null = null;
+  for (const [i, f] of found.entries()) common = union(common, contentBox(f.node, worlds[i]!, opts.measureText));
+  if (!common) return [];
+  const { sx, sy, fixed } = handleScale(common, handle, from, to, opts);
+  return scaleMany(doc, found, worlds, sx, sy, fixed, opts.measureText);
+}
+
+/**
+ * Resizes the selection to exact page dimensions (mm) while keeping `opts.anchor` (default `"nw"`)
+ * fixed in page space. When only one of `width` or `height` is provided and `opts.keepRatio` is
+ * true, the other side scales proportionally.
+ */
+export function resizeToSizeCommands(
+  doc: VectorDocument,
+  ids: string[],
+  target: { width?: number; height?: number },
+  opts: ResizeToSizeOptions = {},
+): Command[] {
+  const found = topmost(doc, ids);
+  if (found.length === 0) return [];
+  const anchor = ANCHOR_FRACTION[opts.anchor ?? "nw"];
+  const EPS = 1e-9;
+
+  const resolveSizes = (curW: number, curH: number): { w: number; h: number } | null => {
+    let w: number;
+    let h: number;
+    if (target.width !== undefined && target.height !== undefined) {
+      w = Math.max(0, target.width);
+      h = Math.max(0, target.height);
+    } else if (target.width !== undefined) {
+      w = Math.max(0, target.width);
+      h = opts.keepRatio && curW > EPS ? curH * (w / curW) : curH;
+    } else if (target.height !== undefined) {
+      h = Math.max(0, target.height);
+      w = opts.keepRatio && curH > EPS ? curW * (h / curH) : curW;
+    } else {
+      return null;
+    }
+    if (Math.abs(w - curW) < EPS && Math.abs(h - curH) < EPS) return null;
+    return { w, h };
+  };
+
+  const only = found[0];
+  if (found.length === 1 && only) {
+    const W = nodeWorldMatrix(doc, only.node.id);
+    const box = contentBox(only.node, IDENTITY, opts.measureText);
+    const scaleX = Math.hypot(W[0], W[1]);
+    const scaleY = Math.hypot(W[2], W[3]);
+    if (!box || scaleX === 0 || scaleY === 0) return [];
+    const next = resolveSizes(box.width * scaleX, box.height * scaleY);
+    if (!next) return [];
+    const localW = next.w / scaleX;
+    const localH = next.h / scaleY;
+    const fixed = { x: box.x + anchor.x * box.width, y: box.y + anchor.y * box.height };
+    const node = only.node;
+    const resizeFrame =
+      node.type === "rect" ||
+      node.type === "ellipse" ||
+      node.type === "image" ||
+      node.type === "reference" ||
+      (node.type === "text" && node.mode === "box" && !opts.scaleBoxText);
+    if (resizeFrame) {
+      const o = applyToPoint(fromTransform(node.transform), {
+        x: fixed.x - anchor.x * localW,
+        y: fixed.y - anchor.y * localH,
+      });
+      return [{ type: "updateNode", id: node.id, patch: { width: localW, height: localH, transform: { x: o.x, y: o.y } } }];
+    }
+    const sx = box.width > 0 ? localW / box.width : 1;
+    const sy = box.height > 0 ? localH / box.height : 1;
+    return [{ type: "updateNode", id: node.id, patch: scalePatch(node, sx, sy, fixed) }];
+  }
+
+  const worlds = found.map((f) => nodeWorldMatrix(doc, f.node.id));
+  let common: Box | null = null;
+  for (const [i, f] of found.entries()) common = union(common, contentBox(f.node, worlds[i]!, opts.measureText));
+  if (!common) return [];
+  const next = resolveSizes(common.width, common.height);
+  if (!next) return [];
+  const sx = common.width > 0 ? next.w / common.width : 1;
+  const sy = common.height > 0 ? next.h / common.height : 1;
+  const fixed = { x: common.x + anchor.x * common.width, y: common.y + anchor.y * common.height };
+  return scaleMany(doc, found, worlds, sx, sy, fixed, opts.measureText);
 }
 
 /**

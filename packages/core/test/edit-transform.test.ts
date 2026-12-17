@@ -6,7 +6,7 @@ import type { Command } from "../src/commands/types";
 import { findNode } from "../src/model/tree";
 import { nodeBounds, nodeWorldMatrix, type Box } from "../src/geometry/bounds";
 import { applyToPoint, IDENTITY } from "../src/geometry/matrix";
-import { moveCommands, resizeCommands, rotateCommands, selectionBox } from "../src/edit/transform";
+import { moveCommands, resizeCommands, resizeToSizeCommands, rotateCommands, selectionBox } from "../src/edit/transform";
 
 const tr = (o: Partial<{ x: number; y: number; rotation: number; scaleX: number; scaleY: number }>) => ({
   x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, ...o,
@@ -272,5 +272,46 @@ describe("rotateCommands", () => {
     expect(after.x).toBeCloseTo(before.x, 9);
     expect(after.y).toBeCloseTo(before.y, 9);
     expect(node(out, r.id).transform.rotation).toBe(60);
+  });
+});
+
+describe("resizeToSizeCommands", () => {
+  it("resizes keeping center, se, and edge anchors fixed", () => {
+    const r = createRect({ width: 20, height: 10, transform: tr({ x: 10, y: 20 }) });
+    const doc = docWith(r);
+
+    // Center anchor: center (20, 25) stays fixed when widening to 40
+    const byCenter = run(doc, resizeToSizeCommands(doc, [r.id], { width: 40 }, { anchor: "center" }));
+    expectBox(bounds(byCenter, r.id), 0, 20, 40, 10);
+
+    // Bottom-right anchor: (30, 30) stays fixed when changing height to 20 with keepRatio
+    const bySe = run(doc, resizeToSizeCommands(doc, [r.id], { height: 20 }, { anchor: "se", keepRatio: true }));
+    expectBox(bounds(bySe, r.id), -10, 10, 40, 20);
+
+    // Top-center anchor: (20, 20) stays fixed when changing width to 10 with keepRatio
+    const byN = run(doc, resizeToSizeCommands(doc, [r.id], { width: 10 }, { anchor: "n", keepRatio: true }));
+    expectBox(bounds(byN, r.id), 15, 20, 10, 5);
+  });
+
+  it("keeps rotated node center fixed when resized from center", () => {
+    const r = createRect({ width: 20, height: 10, transform: tr({ x: 10, y: 20, rotation: 45 }) });
+    const doc = docWith(r);
+    const before = applyToPoint(nodeWorldMatrix(doc, r.id), { x: 10, y: 5 });
+    const out = run(doc, resizeToSizeCommands(doc, [r.id], { width: 40 }, { anchor: "center", keepRatio: true }));
+    const n = node(out, r.id) as typeof r;
+    expect(n.width).toBeCloseTo(40, 9);
+    expect(n.height).toBeCloseTo(20, 9);
+    const after = applyToPoint(nodeWorldMatrix(out, r.id), { x: 20, y: 10 });
+    expect(after.x).toBeCloseTo(before.x, 9);
+    expect(after.y).toBeCloseTo(before.y, 9);
+  });
+
+  it("resizes multiple nodes proportionally around chosen anchor", () => {
+    const a = createRect({ width: 10, height: 10, transform: tr({ x: 0, y: 0 }) });
+    const b = createRect({ width: 10, height: 10, transform: tr({ x: 10, y: 10 }) });
+    const doc = docWith(a, b);
+    // Common box is (0, 0, 20, 20); center is (10, 10). Scaling width to 40 with keepRatio -> (-10, -10, 40, 40)
+    const out = run(doc, resizeToSizeCommands(doc, [a.id, b.id], { width: 40 }, { anchor: "center", keepRatio: true }));
+    expectBox(selectionBox(out, [a.id, b.id])!.box, -10, -10, 40, 40);
   });
 });

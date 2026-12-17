@@ -1,4 +1,4 @@
-import { findNode, type ImageNode, type SceneNode, type VectorDocument } from "@vector/core";
+import { applyToPoint, findNode, fromTransform, type ImageNode, type SceneNode, type VectorDocument } from "@vector/core";
 import { BindButton, bindState, BoundChip } from "./BindButton";
 
 type Fit = ImageNode["fit"];
@@ -14,6 +14,8 @@ type Props = {
   image: ImageNode;
   /** Sends `fit` as one edit (Ajuste de imagen). */
   onFit(fit: Fit): void;
+  /** Opens the image picker to replace this image's asset. */
+  onReplace?: () => void;
   /** Opens the Remove Background dialog for this image. */
   onRemoveBg?: () => void;
   /** Opens the Image Trace dialog for this image. */
@@ -28,8 +30,39 @@ function maskedByGroup(doc: VectorDocument, image: ImageNode): boolean {
   return parent !== undefined && "type" in parent && parent.type === "group" && parent.clip && parent.children[0]?.id !== image.id;
 }
 
+/**
+ * Patch that swaps `node`'s image asset to `assetId`. Unbinds `asset` if it was bound to a
+ * variable, and (when not auto-fitted by a clipping mask) adjusts `width`/`height` to preserve the
+ * new image's aspect ratio centered inside the old image's frame.
+ */
+export function replaceImagePatch(node: SceneNode, doc: VectorDocument, assetId: string): Record<string, unknown> | null {
+  if (node.type !== "image") return null;
+  const bindings = node.bindings.filter((b) => b.property !== "asset");
+  const patch: Record<string, unknown> = { asset: assetId };
+  if (bindings.length !== node.bindings.length) patch.bindings = bindings;
+
+  if (maskedByGroup(doc, node) && node.fit !== "keep") return patch;
+
+  const asset = doc.assets[assetId];
+  const aw = asset?.width;
+  const ah = asset?.height;
+  if (aw && ah && node.width > 0 && node.height > 0) {
+    const s = Math.min(node.width / aw, node.height / ah);
+    const width = aw * s;
+    const height = ah * s;
+    const origin = applyToPoint(fromTransform(node.transform), {
+      x: (node.width - width) / 2,
+      y: (node.height - height) / 2,
+    });
+    patch.width = width;
+    patch.height = height;
+    patch.transform = { x: origin.x, y: origin.y };
+  }
+  return patch;
+}
+
 /** The selected image: its file, its pixel size and, inside a clipping mask, how it fits the mask. */
-export function ImageSection({ doc, image, onFit, onRemoveBg, onTrace, apply }: Props) {
+export function ImageSection({ doc, image, onFit, onReplace, onRemoveBg, onTrace, apply }: Props) {
   const bound = bindState([image], "asset");
   const asset = doc.assets[image.asset];
   const pixels = asset?.width !== undefined && asset.height !== undefined ? `${asset.width} × ${asset.height} px` : null;
@@ -50,8 +83,13 @@ export function ImageSection({ doc, image, onFit, onRemoveBg, onTrace, apply }: 
             <span className="prop-value">{pixels}</span>
           </div>
         )}
-        {(onRemoveBg || onTrace) && (
+        {(onReplace || onRemoveBg || onTrace) && (
           <div className="prop-actions prop-actions-stack">
+            {onReplace && (
+              <button type="button" className="btn pri prop-full-btn" onClick={onReplace}>
+                Reemplazar imagen…
+              </button>
+            )}
             {onRemoveBg && (
               <button type="button" className="btn prop-full-btn" onClick={onRemoveBg}>
                 Quitar fondo…

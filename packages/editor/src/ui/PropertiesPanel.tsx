@@ -30,10 +30,11 @@ import { BindButton, bindState, BoundChip } from "./BindButton";
 import { ColorField, common, type ColorUpdate } from "./ColorField";
 import { EffectsSection } from "./EffectsSection";
 import { Field } from "./Field";
-import { ImageSection } from "./ImageSection";
+import { ImageSection, replaceImagePatch } from "./ImageSection";
 import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
 import { previewDimensions } from "./dialogs/PagePreview";
 import { TextSection } from "./TextSection";
+import { TransformSection } from "./TransformSection";
 import type { FontSupport, MeasureText } from "../tools/types";
 import { measureFrame } from "../tools/types";
 import { percent as percentField, size } from "./fields";
@@ -104,6 +105,7 @@ type Edits = ReturnType<typeof edits>;
 export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
   const store = useDocStore();
   const view = useOptionalView();
+  const [transformAnchor, setTransformAnchor] = useState<PageAnchor>("nw");
   const viewSnap = useSyncExternalStore(
     view ? view.subscribe : NOOP_SUBSCRIBE,
     () => (view ? view.getSnapshot() : null),
@@ -131,11 +133,14 @@ export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
       key={ids.join(" ")}
       doc={doc}
       nodes={nodes}
+      ids={ids}
       selection={selection}
       edit={edits(store, ids)}
       measure={measure?.current ?? measureFrame}
       fonts={fonts?.current}
       flows={flows}
+      anchor={transformAnchor}
+      onAnchor={setTransformAnchor}
     />
   );
 }
@@ -145,14 +150,17 @@ const NOOP_SUBSCRIBE = () => () => {};
 type SelectionPropsProps = {
   doc: VectorDocument;
   nodes: SceneNode[];
+  ids: readonly string[];
   selection: Selection;
   edit: Edits;
   measure: MeasureText;
   fonts: FontSupport | undefined;
   flows: FileFlows | undefined;
+  anchor: PageAnchor;
+  onAnchor(next: PageAnchor): void;
 };
 
-function SelectionProps({ doc, nodes, selection, edit, measure, fonts, flows }: SelectionPropsProps) {
+function SelectionProps({ doc, nodes, ids, selection, edit, measure, fonts, flows, anchor, onAnchor }: SelectionPropsProps) {
   const texts = nodes.filter((n): n is TextNode => n.type === "text");
   const rects = nodes.every((n) => n.type === "rect") ? (nodes as RectNode[]) : [];
   const filled = nodes.filter((n) => FILLED.has(n.type));
@@ -160,6 +168,7 @@ function SelectionProps({ doc, nodes, selection, edit, measure, fonts, flows }: 
   const fillBound = bindState(filled, "style.fill");
   return (
     <div className="props">
+      <TransformSection doc={doc} nodes={nodes} ids={ids} measure={measure} anchor={anchor} onAnchor={onAnchor} />
       {nodes.length === 1 && nodes[0]!.type === "image" && (
         <ImageSection
           doc={doc}
@@ -168,6 +177,15 @@ function SelectionProps({ doc, nodes, selection, edit, measure, fonts, flows }: 
           onFit={(fit) => void edit.apply("Ajuste de imagen", (n) => (n.type === "image" && n.fit !== fit ? { fit } : null))}
           {...(flows
             ? {
+                onReplace: () =>
+                  flows.show({
+                    kind: "import",
+                    title: "Reemplazar imagen",
+                    confirmLabel: "Reemplazar",
+                    pickImage: (assetId) => {
+                      void edit.apply("Reemplazar imagen", (n, d) => replaceImagePatch(n, d, assetId));
+                    },
+                  }),
                 onRemoveBg: () => flows.show({ kind: "removeBackground" }),
                 onTrace: () => flows.show({ kind: "imageTrace" }),
               }

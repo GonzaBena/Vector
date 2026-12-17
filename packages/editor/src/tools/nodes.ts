@@ -74,7 +74,11 @@ const sameNode = (a: Sel, b: Sel) => a.id === b.id && a.ref.subpath === b.ref.su
 
 /** Whether `id` can be edited node by node: a path, a line, or a rect without size or radius bindings. */
 const editsNodes = (doc: VectorDocument, id: string) => editsAsPath(doc, id) && isEditable(doc, id);
-const isImage = (doc: VectorDocument, id: string) => findNode(doc, id)?.node.type === "image";
+/** Whether `id` cannot be edited node by node (text, image, ellipse, reference, bound rect) and uses a selection frame. */
+const usesFrame = (doc: VectorDocument, id: string) => {
+  const node = findNode(doc, id)?.node;
+  return node !== undefined && node.type !== "group" && !editsAsPath(doc, id);
+};
 
 /**
  * The objects the tool works on for the selection `ids`: each id, and for a group everything inside
@@ -111,15 +115,22 @@ export function deepestHit(doc: VectorDocument, p: Point, tol: number, measureTe
   }
 }
 
+export type NodesOptions = {
+  /** Called on double-clicking a text node in the Nodes tool (e.g. to enter inline text editing). */
+  onDoubleClickText?: (node: SceneNode, ctx: ToolContext) => boolean;
+};
+
 /**
  * Nodos (A). Shows the nodes of the selected paths and lines (the handles of the selected nodes).
  * A click on an object selects it (the deepest one under the pointer); on a node selects it (Shift
  * adds or removes); on a segment inserts a node; a drag from empty space selects the nodes inside
- * the box. Dragging nodes or a handle (Alt: breaks the symmetry) is a preview, released it sends
- * one edit, Esc cancels it. A double click on a node switches corner/smooth; Supr deletes the
- * selected nodes. Esc deselects the nodes, and then goes back to Seleccionar.
+ * the box. Non-path objects (text, images, ellipses, references, bound rects) show a normal
+ * selection frame and can be selected, moved, resized and rotated directly (even inside groups).
+ * Dragging nodes or a handle (Alt: breaks the symmetry) is a preview, released it sends one edit,
+ * Esc cancels it. A double click on a node switches corner/smooth; Supr deletes the selected nodes.
+ * Esc deselects the nodes, and then goes back to Seleccionar.
  */
-export function nodesTool(): Tool {
+export function nodesTool(options: NodesOptions = {}): Tool {
   let nodes: Sel[] = [];
   let start: ToolPointer | null = null;
   let grab: Grab | null = null;
@@ -155,10 +166,10 @@ export function nodesTool(): Tool {
   /** The selected path and line objects that can still be edited. */
   const targets = (doc: VectorDocument, ctx: ToolContext) => reach(doc, ctx.selection.ids).filter((id) => editsNodes(doc, id));
 
-  /** Selection frame when the selection is made solely of editable images (behaves like Select). */
-  const imageFrame = (doc: VectorDocument, ctx: ToolContext) => {
+  /** Selection frame when the selection is made solely of editable non-path objects (behaves like Select). */
+  const objectFrame = (doc: VectorDocument, ctx: ToolContext) => {
     const selIds = ctx.selection.ids;
-    if (selIds.length === 0 || !selIds.every((id) => isImage(doc, id) && isEditable(doc, id))) return null;
+    if (selIds.length === 0 || !selIds.every((id) => usesFrame(doc, id) && isEditable(doc, id))) return null;
     return selectionBox(doc, [...selIds], ctx.measureText);
   };
 
@@ -338,7 +349,7 @@ export function nodesTool(): Tool {
       if (held !== null) return held;
       const doc = ctx.store.displayDocument;
       if (h.screen === null || doc === null) return "default";
-      const sel = imageFrame(doc, ctx);
+      const sel = objectFrame(doc, ctx);
       return sel === null ? "default" : frameCursor(sel, h.screen, ctx.viewport);
     },
 
@@ -346,13 +357,13 @@ export function nodesTool(): Tool {
       const doc = ctx.store.displayDocument;
       if (doc === null) return null;
       prune(ctx.store.getSnapshot().document, ctx);
-      const imgSel = imageFrame(doc, ctx);
-      if (imgSel !== null) return { selection: imgSel };
-      const shown = targets(doc, ctx);
       const convert = reach(doc, ctx.selection.ids).some((id) => {
         const t = findNode(doc, id)?.node.type;
         return t === "ellipse" || (t === "rect" && !editsAsPath(doc, id));
       });
+      const frameSel = objectFrame(doc, ctx);
+      if (frameSel !== null) return { selection: frameSel, ...(convert ? { hint: CONVERT_HINT } : {}) };
+      const shown = targets(doc, ctx);
       // During a widget drag the preview's rect has other nodes: show those of the grabbed corners.
       const g = grab;
       const live = g?.kind === "corner" && dragging && g.selected ? [...nodes.filter((n) => n.id !== g.id), ...cornerNodes(doc, g.id, g.corners)] : nodes;
@@ -369,20 +380,20 @@ export function nodesTool(): Tool {
       prune(doc, ctx);
       start = e;
       const tol = HIT_PX / ctx.viewport.pxPerMm();
-      const imgSel = imageFrame(doc, ctx);
-      const handle = imgSel ? handleAt(frameGeometry(imgSel, ctx.viewport), e.screen) : null;
-      if (imgSel && handle !== null) {
+      const frameSel = objectFrame(doc, ctx);
+      const handle = frameSel ? handleAt(frameGeometry(frameSel, ctx.viewport), e.screen) : null;
+      if (frameSel && handle !== null) {
         const moveIds = [...ctx.selection.ids];
         if (handle === "rotate") {
-          const { box, matrix } = imgSel;
+          const { box, matrix } = frameSel;
           const center = applyToPoint(matrix, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-          grab = { kind: "rotate", ids: moveIds, center, rotation: imgSel.rotation };
+          grab = { kind: "rotate", ids: moveIds, center, rotation: frameSel.rotation };
           held = ROTATE_CURSOR;
         } else {
-          const at = frameGeometry(imgSel, ctx.viewport).handles.find((h) => h.handle === handle)!.at;
+          const at = frameGeometry(frameSel, ctx.viewport).handles.find((h) => h.handle === handle)!.at;
           grab = { kind: "resize", ids: moveIds, handle, anchor: ctx.viewport.toPage(at) };
           snapper = ctx.snapper(moveIds);
-          held = handleCursor(handle, imgSel.matrix);
+          held = handleCursor(handle, frameSel.matrix);
         }
         ids = moveIds;
         watch(ctx, true);
@@ -437,7 +448,14 @@ export function nodesTool(): Tool {
         return;
       }
       const hit = deepestHit(doc, e.page, tol, ctx.measureText);
-      if (hit !== null && isImage(doc, hit)) {
+      if (hit !== null && usesFrame(doc, hit)) {
+        if ((e.detail ?? 1) >= 2 && !e.shift) {
+          const hitNode = findNode(doc, hit)?.node;
+          if (hitNode?.type === "text" && options.onDoubleClickText?.(hitNode, ctx)) {
+            reset();
+            return;
+          }
+        }
         const selected = ctx.selection.ids;
         if (e.shift) {
           click = { kind: "toggleObject", id: hit };

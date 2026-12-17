@@ -641,4 +641,150 @@ describe("image section", () => {
     act(() => selection.set([a.id]));
     expect(document.querySelector(".contextbar")!.textContent).toContain("Grupo «caja» ›");
   });
+
+  it("Reemplazar imagen opens the image picker and replaces the asset preserving aspect ratio centered", async () => {
+    const img = createImage("img1", { width: 40, height: 60, transform: at(10, 20), fit: "keep" });
+    const doc = withAsset([img]);
+    doc.assets["img2"] = { id: "img2", kind: "image", mime: "image/png", path: "assets/nuevo.png", name: "nuevo.png", width: 1000, height: 1000 };
+    const store = new FakeDocStore(doc);
+    const selection = new Selection();
+    selection.set([img.id]);
+    const show = vi.fn();
+    const flows = { show } as unknown as Parameters<typeof PropertiesPanel>[0]["flows"];
+    render(
+      <DocStoreContext.Provider value={store as unknown as DocStore}>
+        <PropertiesPanel selection={selection} flows={flows} />
+      </DocStoreContext.Provider>,
+    );
+
+    const btn = within(group("Imagen")).getByRole("button", { name: "Reemplazar imagen…" });
+    fireEvent.click(btn);
+    expect(show).toHaveBeenCalledWith({
+      kind: "import",
+      title: "Reemplazar imagen",
+      confirmLabel: "Reemplazar",
+      pickImage: expect.any(Function),
+    });
+
+    const pickImage = show.mock.calls[0]![0].pickImage as (assetId: string) => void;
+    act(() => pickImage("img2"));
+    await settle();
+
+    expect(store.execs).toHaveLength(1);
+    expect(store.execs[0]!.label).toBe("Reemplazar imagen");
+    const updated = store.doc.layers[0]!.children[0] as typeof img;
+    expect(updated.asset).toBe("img2");
+    // 1000x1000 contained in 40x60 -> 40x40 centered at (30, 50) -> origin (10, 30)
+    expect(updated.width).toBeCloseTo(40, 6);
+    expect(updated.height).toBeCloseTo(40, 6);
+    expect(updated.transform.x).toBeCloseTo(10, 6);
+    expect(updated.transform.y).toBeCloseTo(30, 6);
+  });
+
+  it("Reemplazar imagen unbinds an asset variable and keeps mask auto-fit when inside a clip group", async () => {
+    const mask = createRect({ width: 50, height: 50 });
+    const img = createImage("img1", {
+      width: 40,
+      height: 60,
+      fit: "fill",
+      bindings: [{ property: "asset", variable: "foto" }],
+    });
+    const clip = createGroup([mask, img], { clip: true });
+    const doc = withAsset([clip]);
+    doc.assets["img2"] = { id: "img2", kind: "image", mime: "image/png", path: "assets/nuevo.png", name: "nuevo.png", width: 1000, height: 500 };
+    const store = new FakeDocStore(doc);
+    const selection = new Selection();
+    selection.set([img.id]);
+    const show = vi.fn();
+    const flows = { show } as unknown as Parameters<typeof PropertiesPanel>[0]["flows"];
+    render(
+      <DocStoreContext.Provider value={store as unknown as DocStore}>
+        <PropertiesPanel selection={selection} flows={flows} />
+      </DocStoreContext.Provider>,
+    );
+
+    fireEvent.click(within(group("Imagen")).getByRole("button", { name: "Reemplazar imagen…" }));
+    const pickImage = show.mock.calls[0]![0].pickImage as (assetId: string) => void;
+    act(() => pickImage("img2"));
+    await settle();
+
+    expect(store.execs[0]!.commands).toEqual([
+      { type: "updateNode", id: img.id, patch: { asset: "img2", bindings: [] } },
+    ]);
+  });
+});
+
+describe("transform section in properties panel", () => {
+  it("shows X, Y, W, H, R relative to chosen 9-point anchor and edits them precisely", async () => {
+    const rect = createRect({ width: 20, height: 10, transform: at(10, 20) });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    const tf = group("Transformar");
+
+    expect(input("Posición X", tf).value).toBe("10");
+    expect(input("Posición Y", tf).value).toBe("20");
+    expect(input("Ancho", tf).value).toBe("20");
+    expect(input("Alto", tf).value).toBe("10");
+    expect(input("Rotación", tf).value).toBe("0");
+
+    // Switch anchor to center: X/Y now read center (20, 25)
+    fireEvent.click(within(tf).getByRole("button", { name: "Anclaje: centro" }));
+    expect(input("Posición X", tf).value).toBe("20");
+    expect(input("Posición Y", tf).value).toBe("25");
+
+    // Move center X to 50 -> origin shifts from 10 to 40
+    await type(input("Posición X", tf), "50");
+    let node = store.doc.layers[0]!.children[0] as typeof rect;
+    expect(node.transform.x).toBeCloseTo(40, 6);
+    expect(node.transform.y).toBeCloseTo(20, 6);
+
+    // Lock aspect ratio and change width to 40 around center (50, 25) -> 40x20 at (30, 15)
+    const link = within(tf).getByRole("button", { name: "Mantener proporción" });
+    expect(link.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(link);
+    expect(link.getAttribute("aria-pressed")).toBe("true");
+    await type(input("Ancho", tf), "40");
+    node = store.doc.layers[0]!.children[0] as typeof rect;
+    expect(node.width).toBeCloseTo(40, 6);
+    expect(node.height).toBeCloseTo(20, 6);
+    expect(node.transform.x).toBeCloseTo(30, 6);
+    expect(node.transform.y).toBeCloseTo(15, 6);
+
+    // Rotate +90° around center (50, 25)
+    fireEvent.click(within(tf).getByRole("button", { name: "Rotar 90° a la derecha" }));
+    await settle();
+    node = store.doc.layers[0]!.children[0] as typeof rect;
+    expect(node.transform.rotation).toBe(90);
+    expect(input("Rotación", tf).value).toBe("90");
+    expect(input("Posición X", tf).value).toBe("50");
+    expect(input("Posición Y", tf).value).toBe("25");
+  });
+
+  it("defaults aspect-ratio lock ON for a single image and persists anchor across selections", async () => {
+    const img = createImage("img1", { width: 40, height: 20, transform: at(0, 0) });
+    const rect = createRect({ width: 10, height: 10, transform: at(50, 50) });
+    const doc = docWith([img, rect]);
+    doc.assets["img1"] = { id: "img1", kind: "image", mime: "image/png", path: "assets/a.png", name: "a.png", width: 400, height: 200 };
+    const { store, selection } = setup(doc, [img.id]);
+
+    const tf = group("Transformar");
+    expect(within(tf).getByRole("button", { name: "Mantener proporción" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(tf).getByRole("button", { name: "Anclaje: abajo derecha" }));
+    expect(input("Posición X", tf).value).toBe("40");
+    expect(input("Posición Y", tf).value).toBe("20");
+
+    // Resizing height to 10 scales width to 20 keeping (40, 20) fixed -> origin (20, 10)
+    await type(input("Alto", tf), "10");
+    const updatedImg = store.doc.layers[0]!.children[0] as typeof img;
+    expect(updatedImg.width).toBeCloseTo(20, 6);
+    expect(updatedImg.height).toBeCloseTo(10, 6);
+    expect(updatedImg.transform.x).toBeCloseTo(20, 6);
+    expect(updatedImg.transform.y).toBeCloseTo(10, 6);
+
+    // Switching selection keeps the chosen bottom-right anchor
+    act(() => selection.set([rect.id]));
+    const tf2 = group("Transformar");
+    expect(within(tf2).getByRole("button", { name: "Anclaje: abajo derecha" }).getAttribute("aria-pressed")).toBe("true");
+    expect(input("Posición X", tf2).value).toBe("60");
+    expect(input("Posición Y", tf2).value).toBe("60");
+  });
 });

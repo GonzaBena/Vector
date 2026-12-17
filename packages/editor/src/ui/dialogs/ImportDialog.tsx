@@ -20,12 +20,16 @@ export function ImportDialog({
   view,
   selection,
   pickImage,
+  title,
+  confirmLabel,
 }: {
   flows: FileFlows;
   view: ViewState;
   selection: Selection;
-  /** Set (from a variable's "Importar imagen…"): lists images only and, instead of placing one, adds it as an asset and hands its id over. */
+  /** Set (from a variable's "Importar imagen…" or replacing an image): lists images only and, instead of placing one, adds it as an asset and hands its id over. */
   pickImage?: (assetId: string) => void;
+  title?: string;
+  confirmLabel?: string;
 }) {
   const folder = useFolder(flows, flows.getItem(IMPORT_DIR_KEY) ?? undefined, {
     kinds: pickImage ? ["image"] : ["image", "pdf"],
@@ -89,7 +93,7 @@ export function ImportDialog({
 
   return (
     <Dialog
-      title={pickImage ? "Importar imagen" : "Importar"}
+      title={title ?? (pickImage ? "Importar imagen" : "Importar")}
       className="wide"
       onCancel={() => flows.dismiss()}
       onDefault={() => (pages === null ? importEntry(entry) : importPage())}
@@ -110,7 +114,7 @@ export function ImportDialog({
             disabled={!ready || busy}
             onClick={() => (pages === null ? importEntry(entry) : importPage())}
           >
-            Importar
+            {confirmLabel ?? "Importar"}
           </button>
         </>
       }

@@ -7,6 +7,7 @@ import {
   createPath,
   createEllipse,
   createRect,
+  createText,
   findNode,
   nodePositions,
   rectCornerOf,
@@ -14,6 +15,7 @@ import {
   type PathNode,
   type PathPoint,
   type RectNode,
+  type TextNode,
   type Point,
 } from "@vector/core";
 import { registerObjectActions } from "../src/actions/object";
@@ -1027,5 +1029,88 @@ describe("nodes tool: images behave like Select while picking inside groups", ()
     expect(selection.ids).toEqual([r.id]);
     expect(tool.overlay!(ctx)!.selection).toBeUndefined();
     expect(tool.overlay!(ctx)!.nodes).toHaveLength(4);
+  });
+});
+
+describe("nodes tool: non-path objects (text, ellipse, bound rect) can be selected and transformed", () => {
+  it("clicking a text (standalone or inside a group) selects it with a selection frame and supports drag/resize/rotate", async () => {
+    const s = setup();
+    const txt = createText({
+      name: "titulo",
+      content: "HUGO",
+      width: 40,
+      height: 12,
+      transform: { x: 20, y: 30, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    const g = createGroup([txt], { name: "Textos" });
+    s.fake.doc.layers[0]!.children = [g];
+    s.fake.setDocument(s.fake.doc);
+
+    // Clicking text inside an unselected group picks the text itself with a frame
+    s.click({ x: 35, y: 36 });
+    expect(s.selection.ids).toEqual([txt.id]);
+    const o = s.tool.overlay!(s.ctx)!;
+    expect(o.selection).toBeDefined();
+    expect(o.selection!.box).toEqual({ x: 0, y: 0, width: 40, height: 12 });
+    expect(o.hint).toBeUndefined();
+    expect(s.tool.cursorAt!({ screen: s.ctx.viewport.toScreen({ x: 35, y: 36 }), alt: false }, s.ctx)).toBe("move");
+
+    // Drag moves the selected text
+    s.drag({ x: 35, y: 36 }, { x: 45, y: 40 });
+    await tick();
+    expect(s.fake.execs.map((e) => e.label)).toEqual(["Mover"]);
+    expect((findNode(s.fake.doc, txt.id)!.node as TextNode).transform).toMatchObject({ x: 30, y: 34 });
+
+    // Selecting the enclosing group and then clicking the text selects the text directly
+    s.selection.set([g.id]);
+    s.click({ x: 45, y: 40 });
+    expect(s.selection.ids).toEqual([txt.id]);
+    expect(s.tool.overlay!(s.ctx)!.selection).toBeDefined();
+  });
+
+  it("double-clicking a text in the Nodes tool invokes onDoubleClickText", () => {
+    const s = setup();
+    const txt = createText({
+      content: "HUGO",
+      width: 40,
+      height: 12,
+      transform: { x: 20, y: 30, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    s.fake.doc.layers[0]!.children = [txt];
+    s.fake.setDocument(s.fake.doc);
+
+    const edited: string[] = [];
+    const tool = nodesTool({
+      onDoubleClickText: (node) => {
+        edited.push(node.id);
+        return true;
+      },
+    });
+    tool.onPointerDown(s.at({ x: 35, y: 36 }, { detail: 2 }), s.ctx);
+    tool.onPointerUp(s.at({ x: 35, y: 36 }, { detail: 2 }), s.ctx);
+    expect(edited).toEqual([txt.id]);
+  });
+
+  it("clicking an ellipse selects it with both a selection frame and the convert hint, and dragging moves it", async () => {
+    const s = setup();
+    const ellipse = createEllipse({
+      name: "circulo",
+      width: 20,
+      height: 20,
+      transform: { x: 10, y: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    s.fake.doc.layers[0]!.children = [ellipse];
+    s.fake.setDocument(s.fake.doc);
+
+    s.click({ x: 20, y: 20 });
+    expect(s.selection.ids).toEqual([ellipse.id]);
+    const o = s.tool.overlay!(s.ctx)!;
+    expect(o.selection).toBeDefined();
+    expect(o.hint).toBe(CONVERT_HINT);
+
+    s.drag({ x: 20, y: 20 }, { x: 30, y: 25 });
+    await tick();
+    expect(s.fake.execs.map((e) => e.label)).toEqual(["Mover"]);
+    expect(findNode(s.fake.doc, ellipse.id)!.node.transform).toMatchObject({ x: 20, y: 15 });
   });
 });
