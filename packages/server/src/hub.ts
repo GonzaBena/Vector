@@ -362,9 +362,11 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       if ((await stat(file)).isDirectory()) file = await realpath(join(file, "index.html"));
       if (!inside(root, file)) return notFound();
       const body = await readFile(file);
+      const ext = extname(file).toLowerCase();
       res.writeHead(200, {
-        "content-type": CONTENT_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream",
+        "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
         "content-length": body.length,
+        ...(ext === ".html" ? { "cache-control": "no-cache" } : {}),
       });
       res.end(req.method === "HEAD" ? undefined : body);
     } catch {
