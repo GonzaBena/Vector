@@ -1,4 +1,4 @@
-import type { Box, FontLibrary, Guide, Matrix, Point, Subpath, TextNode } from "@vector/core";
+import type { Box, FontLibrary, Guide, Matrix, Point, SnapVisuals, Subpath, TextNode } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
 import type { FontFamily, UploadedFont } from "../net/api";
 import type { Selection } from "../edit/selection";
@@ -21,6 +21,8 @@ export type Overlay = {
   marquee?: Box;
   label?: string;
   guides?: Guide[];
+  /** Rich smart-guide visuals: finite alignment/edge highlights, contact markers, equal spacing, and center indicators. */
+  snapVisuals?: SnapVisuals;
   /** The outline of the objects being edited node by node (page mm; 1 px accent line). */
   outline?: Subpath[];
   /** Their nodes (6 px squares: filled when selected) and, for the selected ones, the handles' points. */

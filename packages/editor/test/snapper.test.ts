@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createDocument, createGroup, createRect } from "@vector/core";
+import { createDocument, createEllipse, createGroup, createRect, snapSource } from "@vector/core";
 import { registerViewActions } from "../src/actions/view";
 import { type EditorState } from "../src/actions/registry";
 import { placeholderRegistry } from "../src/actions/placeholders";
-import { Snapper } from "../src/edit/snapper";
+import { SNAP_PX, Snapper } from "../src/edit/snapper";
 import { measureFrame } from "../src/tools/types";
 import { ViewState } from "../src/view/view-state";
 
@@ -28,13 +28,14 @@ describe("Snapper", () => {
     expect(s.grid).toBe(false);
   });
 
-  it("point: snaps 3 px from an edge, not 6 px", () => {
+  it("point: snaps within SNAP_PX (6 px), not beyond it (10 px)", () => {
     const { snapper, mm } = setup();
-    const near = snapper.point({ x: 50 + mm(3), y: 123.4 }, { ctrl: false });
+    expect(SNAP_PX).toBe(8);
+    const near = snapper.point({ x: 50 + mm(6), y: 123.4 }, { ctrl: false });
     expect(near.p.x).toBe(50);
     expect(near.guides).toContainEqual({ axis: "x", at: 50 });
-    const far = snapper.point({ x: 50 + mm(6), y: 123.4 }, { ctrl: false });
-    expect(far.p.x).toBeCloseTo(50 + mm(6), 9);
+    const far = snapper.point({ x: 50 + mm(10), y: 123.4 }, { ctrl: false });
+    expect(far.p.x).toBeCloseTo(50 + mm(10), 9);
     expect(far.guides).toEqual([]);
   });
 
@@ -98,8 +99,8 @@ describe("view.grid and view.snap actions", () => {
   });
 });
 
-describe("Snapper inside an entered group", () => {
-  it("snaps to siblings, not to the parent group", () => {
+describe("Snapper with groups and move visuals", () => {
+  it("snaps to children inside groups both when entered and from top level, never to parent group ghost box", () => {
     const doc = createDocument();
     const moved = createRect({ id: "m", transform: { x: 10, y: 10, rotation: 0, scaleX: 1, scaleY: 1 } });
     const sib = createRect({ id: "s", transform: { x: 100, y: 10, rotation: 0, scaleX: 1, scaleY: 1 } });
@@ -107,8 +108,39 @@ describe("Snapper inside an entered group", () => {
     doc.layers[0]!.children = [g as never];
     const view = new ViewState();
     view.viewport.setSize(1000, 800);
-    const at = (scope: string | null) => new Snapper(doc, ["m"], view.viewport, view.getSnapshot(), measureFrame, scope).point({ x: 100.1, y: 70 }, { ctrl: false });
+    const at = (scope: string | null) =>
+      new Snapper(doc, ["m"], view.viewport, view.getSnapshot(), measureFrame, scope).point({ x: 100.1, y: 70 }, { ctrl: false });
     expect(at(g.id).p.x).toBe(100);
-    expect(at(null).p.x).toBe(100.1); // top level: the sibling is no target
+    expect(at(null).p.x).toBe(100); // top level now snaps to group children too
+  });
+
+  it("move: snaps a circle onto a rect's edge and midpoint with smart visuals and Ctrl disables both", () => {
+    const doc = createDocument();
+    const target = createRect({ id: "r", width: 40, height: 40, transform: { x: 60, y: 60, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const circle = createEllipse({ id: "c", width: 20, height: 20, transform: { x: 39.2, y: 63, rotation: 0, scaleX: 1, scaleY: 1 } });
+    doc.layers[0]!.children = [target, circle as never];
+    const view = new ViewState();
+    view.viewport.setSize(1000, 800);
+    const snapper = new Snapper(doc, [circle.id], view.viewport, view.getSnapshot(), measureFrame);
+    const src = snapSource(doc, [circle.id], measureFrame)!;
+
+    // Along the rect's left edge away from midpoint/corners -> "borde" contact marker.
+    const snapped = snapper.move(src, 0, 0, { ctrl: false });
+    expect(src.box.x + src.box.width + snapped.dx).toBeCloseTo(60, 6);
+    expect(snapped.visuals.segments.length).toBeGreaterThan(0);
+    expect(snapped.visuals.markers.some((m) => m.label === "borde")).toBe(true);
+    expect(snapped.visuals.centers.length).toBeGreaterThanOrEqual(1);
+
+    // Sliding down 7 mm aligns the circle's center with the rect's left-edge midpoint (60, 80) -> "punto medio".
+    const snappedMid = snapper.move(src, 0, 7, { ctrl: false });
+    expect(src.box.x + src.box.width + snappedMid.dx).toBeCloseTo(60, 6);
+    expect(snappedMid.visuals.markers.some((m) => m.kind === "midpoint" && m.label === "punto medio")).toBe(true);
+    expect(snappedMid.visuals.centers.some((c) => c.active)).toBe(true);
+
+    const free = snapper.move(src, 0, 0, { ctrl: true });
+    expect(free.dx).toBe(0);
+    expect(free.dy).toBe(0);
+    expect(free.visuals.centers).toEqual([]);
+    expect(free.visuals.markers).toEqual([]);
   });
 });

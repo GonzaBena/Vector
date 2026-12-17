@@ -11,7 +11,7 @@ import {
   type SceneNode,
   type VectorDocument,
 } from "@vector/core";
-import { landedGuides, type Snapper } from "../edit/snapper";
+import { hasSnapVisuals, landedGuides, type Snapper } from "../edit/snapper";
 import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { Tool, ToolContext, ToolPointer } from "./types";
@@ -203,7 +203,12 @@ export function shapeTool(kind: ShapeKind): Tool {
       ctx.store.setPreview(commands(target, node));
       // Shift and Alt may move the end elsewhere: only the guides the shape lands on.
       const guides = landedGuides(end.guides, nodeSpan(node));
-      ctx.setOverlay(guides.length > 0 ? { guides } : null);
+      const snapVisuals = guides.length === end.guides.length && hasSnapVisuals(end.visuals) ? end.visuals : undefined;
+      ctx.setOverlay(
+        guides.length > 0 || snapVisuals
+          ? { ...(guides.length > 0 ? { guides } : {}), ...(snapVisuals ? { snapVisuals } : {}) }
+          : null,
+      );
     },
 
     onPointerUp(e, ctx) {

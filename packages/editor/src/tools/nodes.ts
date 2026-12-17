@@ -27,10 +27,11 @@ import {
   type NodeRef,
   type Point,
   type SceneNode,
+  type SnapVisuals,
   type VectorDocument,
 } from "@vector/core";
 import { execEdit } from "../edit/run-edit";
-import type { Snapper } from "../edit/snapper";
+import { hasSnapVisuals, type Snapper } from "../edit/snapper";
 import { handleCursor, ROTATE_CURSOR } from "../view/cursors";
 import { frameGeometry, handleAt, sizeLabel } from "../view/handles";
 import { nodeKey, nodesOverlay } from "./nodes-overlay";
@@ -250,7 +251,7 @@ export function nodesTool(options: NodesOptions = {}): Tool {
     g: Grab,
     snap: Snapper | null,
     ctx: ToolContext,
-  ): { commands: Command[]; guides: Guide[]; label?: string } => {
+  ): { commands: Command[]; guides: Guide[]; snapVisuals?: SnapVisuals; label?: string } => {
     if (g.kind === "object" || g.kind === "segment") {
       const move = g.kind === "object" ? g.ids : g.move;
       return move.length === 0 ? { commands: [], guides: [] } : moveDrag(doc, move, from, e, ctx, snap);
@@ -261,16 +262,18 @@ export function nodesTool(options: NodesOptions = {}): Tool {
     if (g.kind === "nodes") {
       const want = { x: g.pivot.x + delta.x, y: g.pivot.y + delta.y };
       const s = snap ? snap.point(want, e) : { p: want, guides: [] };
+      const snapVisuals = hasSnapVisuals(s.visuals) ? s.visuals : undefined;
       const dx = s.p.x - g.pivot.x;
       const dy = s.p.y - g.pivot.y;
-      if (dx === 0 && dy === 0) return { commands: [], guides: s.guides };
+      if (dx === 0 && dy === 0) return { commands: [], guides: s.guides, ...(snapVisuals ? { snapVisuals } : {}) };
       const commands = [...byObject()].flatMap(([id, refs]) => moveNodesCommands(doc, id, refs, dx, dy));
-      return { commands, guides: s.guides };
+      return { commands, guides: s.guides, ...(snapVisuals ? { snapVisuals } : {}) };
     }
     if (g.kind === "handle") {
       const want = { x: g.origin.x + delta.x, y: g.origin.y + delta.y };
       const s = snap ? snap.point(want, e) : { p: want, guides: [] };
-      return { commands: moveHandleCommands(doc, g.id, g.ref, s.p, { breakSymmetry: e.alt }), guides: s.guides };
+      const snapVisuals = hasSnapVisuals(s.visuals) ? s.visuals : undefined;
+      return { commands: moveHandleCommands(doc, g.id, g.ref, s.p, { breakSymmetry: e.alt }), guides: s.guides, ...(snapVisuals ? { snapVisuals } : {}) };
     }
     if (g.kind === "corner") {
       return { commands: cornerRadiusCommands(doc, g.id, g.corners, dragRadius(doc, g.id, g.grabbed, g.start, delta)), guides: [] };
@@ -514,16 +517,24 @@ export function nodesTool(options: NodesOptions = {}): Tool {
       }
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
-      const { commands, guides, label } = edit(doc, start.page, e, grab, snapper, ctx);
+      const { commands, guides, snapVisuals, label } = edit(doc, start.page, e, grab, snapper, ctx);
       ctx.store.setPreview(commands);
       if (grab.kind === "resize" || grab.kind === "rotate" || (grab.kind === "object" && grab.frame)) {
         const shown = ctx.store.displayDocument;
         const frame = shown && selectionBox(shown, grab.ids, ctx.measureText);
         const text = label ?? (frame ? sizeLabel(frame) : null);
-        ctx.setOverlay({ ...(text === null ? {} : { label: text }), ...(guides.length > 0 ? { guides } : {}) });
+        ctx.setOverlay({
+          ...(text === null ? {} : { label: text }),
+          ...(guides.length > 0 ? { guides } : {}),
+          ...(snapVisuals ? { snapVisuals } : {}),
+        });
         return;
       }
-      ctx.setOverlay(guides.length > 0 ? { guides } : null);
+      ctx.setOverlay(
+        guides.length > 0 || snapVisuals
+          ? { ...(guides.length > 0 ? { guides } : {}), ...(snapVisuals ? { snapVisuals } : {}) }
+          : null,
+      );
     },
 
     onPointerUp(e, ctx) {

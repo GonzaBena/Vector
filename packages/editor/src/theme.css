@@ -399,16 +399,39 @@ label:has(> input:disabled) {
   gap: 6px;
 }
 .contextbar .snap-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font: inherit;
-  color: inherit;
-  background: none;
-  border: 0;
-  padding: 2px 4px;
-  border-radius: 4px;
+  color: var(--text);
+  background: rgba(76, 141, 255, 0.14);
+  border: 1px solid rgba(76, 141, 255, 0.36);
+  padding: 2px 8px;
+  height: 24px;
+  border-radius: 5px;
   cursor: pointer;
 }
+.contextbar .snap-toggle .snap-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.contextbar .snap-toggle:hover {
+  background: rgba(76, 141, 255, 0.22);
+  border-color: rgba(76, 141, 255, 0.55);
+}
 .contextbar .snap-toggle.off {
-  opacity: 0.45;
+  color: inherit;
+  background: transparent;
+  border-color: transparent;
+  opacity: 0.55;
+}
+.contextbar .snap-toggle.off .snap-icon {
+  color: currentColor;
+}
+.contextbar .snap-toggle.off:hover {
+  opacity: 0.85;
+  background: var(--hover);
+  border-color: var(--border);
 }
 .contextbar .what,
 .contextbar .doc-label {

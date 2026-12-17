@@ -263,8 +263,28 @@ export function ContextBar({ selection, measure, flows }: Props) {
         </div>
       )}
       <span style={{ flex: 1 }} />
-      <button type="button" className={snap ? "snap-toggle" : "snap-toggle off"} aria-pressed={snap} onClick={() => view.toggleSnap()}>
-        Ajustar a: objetos · página
+      <button
+        type="button"
+        className={snap ? "snap-toggle" : "snap-toggle off"}
+        aria-pressed={snap}
+        title={
+          snap
+            ? "Ajuste magnético activo (objetos, bordes, vértices, centros y página · Ctrl+Shift+') — Mantené Ctrl/Cmd al arrastrar para desactivarlo temporalmente"
+            : "Activar ajuste magnético con objetos y página (Ctrl+Shift+')"
+        }
+        onClick={() => view.toggleSnap()}
+      >
+        <svg className="snap-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path
+            d="M4 2.5v5.5a4 4 0 0 0 8 0V2.5M4 5.5h2.5M9.5 5.5H12"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path d="M4 2.5h2.5v3H4zM9.5 2.5H12v3H9.5z" fill="currentColor" opacity="0.25" />
+        </svg>
+        <span>Ajustar a: objetos · página</span>
       </button>
     </div>
   );

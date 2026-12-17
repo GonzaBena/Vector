@@ -1,5 +1,6 @@
-import { applyToPoint, findNode, IDENTITY, renderToContext, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type Subpath, type VectorDocument } from "@vector/core";
+import { applyToPoint, findNode, IDENTITY, renderToContext, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type SnapCenterMark, type SnapMarker, type SnapSegmentGuide, type SnapSpacingGuide, type SnapVisuals, type Subpath, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
+import { mmShort } from "./format";
 import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
 import type { Viewport } from "./viewport";
 
@@ -433,7 +434,11 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
     ctx.restore();
   }
   if (overlay.scope) drawScope(ctx, frameGeometry(overlay.scope, viewport), overlay.scopeColor ?? ACCENT);
-  if (overlay.guides && overlay.guides.length > 0) drawGuides(ctx, overlay.guides, viewport);
+  if (overlay.snapVisuals) {
+    drawSnapLinesAndSpacings(ctx, overlay.snapVisuals, viewport);
+  } else if (overlay.guides && overlay.guides.length > 0) {
+    drawGuides(ctx, overlay.guides, viewport);
+  }
   if (overlay.overflow) drawOverflow(ctx, overlay.overflow, viewport);
   if (overlay.text) drawTextEditing(ctx, overlay.text, viewport);
   if (overlay.outline) drawOutline(ctx, overlay.outline, viewport);
@@ -441,6 +446,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
   if (overlay.closeTarget) drawCloseTarget(ctx, overlay.closeTarget, viewport);
   if (overlay.corners) drawCorners(ctx, overlay.corners, viewport);
   if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label, overlay.selectionColor ?? ACCENT);
+  if (overlay.snapVisuals) drawSnapMarksAndCenters(ctx, overlay.snapVisuals, viewport);
   if (overlay.artboard) drawArtboard(ctx, overlay.artboard, viewport);
   if (overlay.hint) drawHint(ctx, overlay.hint, viewport);
 }
@@ -659,6 +665,262 @@ function drawGuides(ctx: CanvasRenderingContext2D, guides: Guide[], viewport: Vi
   }
   ctx.stroke();
   ctx.restore();
+}
+
+const SNAP_TAG_FONT = "500 10px Inter, sans-serif";
+const SNAP_TAG_H = 15;
+const SNAP_TAG_PAD = 4;
+const GUIDE_OVERHANG_PX = 8;
+const SPACING_TINT = "rgba(255, 79, 163, 0.09)";
+
+function drawSnapPill(ctx: CanvasRenderingContext2D, x: number, y: number, text: string, color = GUIDE_COLOR): void {
+  ctx.save();
+  ctx.font = SNAP_TAG_FONT;
+  const w = ctx.measureText(text).width + 2 * SNAP_TAG_PAD;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.roundRect(x - w / 2, y - SNAP_TAG_H / 2, w, SNAP_TAG_H, 3);
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y + 0.5);
+  ctx.restore();
+}
+
+function drawSegmentGuide(ctx: CanvasRenderingContext2D, seg: SnapSegmentGuide, viewport: Viewport): void {
+  const a = viewport.toScreen(seg.a);
+  const b = viewport.toScreen(seg.b);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+
+  ctx.save();
+  ctx.strokeStyle = GUIDE_COLOR;
+  if (seg.kind === "edge") {
+    // Highlight the exact snapped edge/contour segment.
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  ctx.lineWidth = 1;
+  if (seg.kind === "center") ctx.setLineDash([4, 3]);
+  const ux = len > 1e-3 ? dx / len : 0;
+  const uy = len > 1e-3 ? dy / len : 0;
+  const x1 = a.x - ux * GUIDE_OVERHANG_PX;
+  const y1 = a.y - uy * GUIDE_OVERHANG_PX;
+  const x2 = b.x + ux * GUIDE_OVERHANG_PX;
+  const y2 = b.y + uy * GUIDE_OVERHANG_PX;
+
+  ctx.beginPath();
+  if (Math.abs(dx) < 0.5) {
+    const x = Math.round(a.x) + 0.5;
+    ctx.moveTo(x, y1);
+    ctx.lineTo(x, y2);
+  } else if (Math.abs(dy) < 0.5) {
+    const y = Math.round(a.y) + 0.5;
+    ctx.moveTo(x1, y);
+    ctx.lineTo(x2, y);
+  } else {
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSpacingGuide(ctx: CanvasRenderingContext2D, sp: SnapSpacingGuide, viewport: Viewport): void {
+  const p1 = viewport.toScreen(sp.axis === "x" ? { x: sp.from, y: sp.at } : { x: sp.at, y: sp.from });
+  const p2 = viewport.toScreen(sp.axis === "x" ? { x: sp.to, y: sp.at } : { x: sp.at, y: sp.to });
+  const cap = 4;
+  const band = 7;
+
+  ctx.save();
+  // Subtle tint bar across the gap.
+  ctx.fillStyle = SPACING_TINT;
+  if (sp.axis === "x") {
+    ctx.fillRect(Math.min(p1.x, p2.x), p1.y - band, Math.abs(p2.x - p1.x), band * 2);
+  } else {
+    ctx.fillRect(p1.x - band, Math.min(p1.y, p2.y), band * 2, Math.abs(p2.y - p1.y));
+  }
+
+  // Measurement line + perpendicular end-caps.
+  ctx.strokeStyle = GUIDE_COLOR;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  if (sp.axis === "x") {
+    const y = Math.round(p1.y) + 0.5;
+    const x1 = Math.round(p1.x) + 0.5;
+    const x2 = Math.round(p2.x) + 0.5;
+    ctx.moveTo(x1, y);
+    ctx.lineTo(x2, y);
+    ctx.moveTo(x1, y - cap);
+    ctx.lineTo(x1, y + cap);
+    ctx.moveTo(x2, y - cap);
+    ctx.lineTo(x2, y + cap);
+  } else {
+    const x = Math.round(p1.x) + 0.5;
+    const y1 = Math.round(p1.y) + 0.5;
+    const y2 = Math.round(p2.y) + 0.5;
+    ctx.moveTo(x, y1);
+    ctx.lineTo(x, y2);
+    ctx.moveTo(x - cap, y1);
+    ctx.lineTo(x + cap, y1);
+    ctx.moveTo(x - cap, y2);
+    ctx.lineTo(x + cap, y2);
+  }
+  ctx.stroke();
+
+  const spanPx = sp.axis === "x" ? Math.abs(p2.x - p1.x) : Math.abs(p2.y - p1.y);
+  if (spanPx >= 18) {
+    const mx = (p1.x + p2.x) / 2;
+    const my = (p1.y + p2.y) / 2;
+    drawSnapPill(ctx, mx, my, `${mmShort(sp.gap)} mm`);
+  }
+  ctx.restore();
+}
+
+/** Smart guides, edge highlights and equal-spacing bands (drawn under the selection frame). */
+function drawSnapLinesAndSpacings(ctx: CanvasRenderingContext2D, visuals: SnapVisuals, viewport: Viewport): void {
+  if (visuals.fullGuides.length > 0) drawGuides(ctx, visuals.fullGuides, viewport);
+  for (const sp of visuals.spacings) drawSpacingGuide(ctx, sp, viewport);
+  for (const seg of visuals.segments) drawSegmentGuide(ctx, seg, viewport);
+}
+
+function drawCenterCrosshair(ctx: CanvasRenderingContext2D, mark: SnapCenterMark, isPrimaryMoving: boolean, viewport: Viewport): void {
+  const p = viewport.toScreen(mark);
+  const x = Math.round(p.x) + 0.5;
+  const y = Math.round(p.y) + 0.5;
+  const arm = mark.active ? 6 : 4.5;
+  const ring = mark.active ? 2.5 : 2;
+  const color = mark.active ? GUIDE_COLOR : isPrimaryMoving ? ACCENT : "rgba(255, 79, 163, 0.65)";
+
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = mark.active ? 1.25 : 1;
+  ctx.beginPath();
+  ctx.moveTo(x - arm, y);
+  ctx.lineTo(x + arm, y);
+  ctx.moveTo(x, y - arm);
+  ctx.lineTo(x, y + arm);
+  ctx.stroke();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(x, y, ring, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSnapMarker(ctx: CanvasRenderingContext2D, m: SnapMarker, viewport: Viewport): Point {
+  const p = viewport.toScreen(m);
+  const x = Math.round(p.x) + 0.5;
+  const y = Math.round(p.y) + 0.5;
+
+  ctx.save();
+  ctx.strokeStyle = GUIDE_COLOR;
+  ctx.fillStyle = "#ffffff";
+  ctx.lineWidth = 1.5;
+
+  if (m.kind === "vertex") {
+    // Crisp diamond for corners / anchor vertices.
+    const r = 4;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    ctx.lineTo(x + r, y);
+    ctx.lineTo(x, y + r);
+    ctx.lineTo(x - r, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (m.kind === "midpoint") {
+    // Crisp triangle for edge midpoints.
+    const r = 4;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    ctx.lineTo(x + r, y + r * 0.8);
+    ctx.lineTo(x - r, y + r * 0.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (m.kind === "center") {
+    // Reticle ring + crosshair for center alignment.
+    const r = 3.5;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x - 6, y);
+    ctx.lineTo(x + 6, y);
+    ctx.moveTo(x, y - 6);
+    ctx.lineTo(x, y + 6);
+    ctx.stroke();
+  } else if (m.kind === "edge") {
+    // Circle with center dot right on the snapped border/tangent point.
+    ctx.beginPath();
+    ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = GUIDE_COLOR;
+    ctx.beginPath();
+    ctx.arc(x, y, 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Cross (×) for guide intersections.
+    const r = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(x - r, y - r);
+    ctx.lineTo(x + r, y + r);
+    ctx.moveTo(x + r, y - r);
+    ctx.lineTo(x - r, y + r);
+    ctx.stroke();
+  }
+  ctx.restore();
+  return p;
+}
+
+/** Center crosshairs, snap contact markers and concise snap tag (drawn above the selection frame). */
+function drawSnapMarksAndCenters(ctx: CanvasRenderingContext2D, visuals: SnapVisuals, viewport: Viewport): void {
+  // Draw center crosshairs (index 0 is the moving object's own center when present).
+  visuals.centers.forEach((c, idx) => drawCenterCrosshair(ctx, c, idx === 0, viewport));
+
+  // Draw snap contact markers and at most one non-cluttering micro-label on the primary snapped point.
+  let tagged = false;
+  for (const m of visuals.markers) {
+    const sp = drawSnapMarker(ctx, m, viewport);
+    if (!tagged && m.label) {
+      tagged = true;
+      ctx.save();
+      ctx.font = SNAP_TAG_FONT;
+      const halfW = ctx.measureText(m.label).width / 2 + SNAP_TAG_PAD;
+      const tx = Math.max(halfW + 4, Math.min(viewport.width - halfW - 4, sp.x + halfW + 8));
+      const ty = Math.max(SNAP_TAG_H / 2 + 4, sp.y - 14);
+      ctx.restore();
+      drawSnapPill(ctx, tx, ty, m.label);
+    }
+  }
+
+  // If no marker had a label (e.g. snapped solely to page center), show the active center label.
+  if (!tagged) {
+    const labeledCenter = visuals.centers.find((c) => c.active && c.label);
+    if (labeledCenter && labeledCenter.label) {
+      const sp = viewport.toScreen(labeledCenter);
+      ctx.save();
+      ctx.font = SNAP_TAG_FONT;
+      const halfW = ctx.measureText(labeledCenter.label).width / 2 + SNAP_TAG_PAD;
+      const tx = Math.max(halfW + 4, Math.min(viewport.width - halfW - 4, sp.x + halfW + 8));
+      const ty = Math.max(SNAP_TAG_H / 2 + 4, sp.y - 14);
+      ctx.restore();
+      drawSnapPill(ctx, tx, ty, labeledCenter.label);
+    }
+  }
 }
 
 function drawSelection(ctx: CanvasRenderingContext2D, g: FrameGeometry, label: string | undefined, color = ACCENT): void {

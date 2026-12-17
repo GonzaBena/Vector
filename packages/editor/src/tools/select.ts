@@ -10,6 +10,7 @@ import {
   resizeCommands,
   rotateCommands,
   selectionBox,
+  snapSource,
   type Box,
   type Command,
   type Guide,
@@ -17,9 +18,11 @@ import {
   type Matrix,
   type Point,
   type SceneNode,
+  type SnapSource,
+  type SnapVisuals,
   type VectorDocument,
 } from "@vector/core";
-import { landedGuides, type Snapper } from "../edit/snapper";
+import { hasSnapVisuals, landedGuides, type Snapper } from "../edit/snapper";
 import { execEdit } from "../edit/run-edit";
 import { handleCursor, ROTATE_CURSOR } from "../view/cursors";
 import { degrees } from "../view/format";
@@ -35,7 +38,7 @@ const ROTATE_STEP = 15;
 
 /** What the pointer took hold of. */
 type Grab =
-  | { kind: "move"; ids: string[] }
+  | { kind: "move"; ids: string[]; source: SnapSource | null }
   | { kind: "resize"; ids: string[]; handle: Handle; /** The handle's page point at the press. */ anchor: Point }
   | { kind: "rotate"; ids: string[]; center: Point; rotation: number }
   | { kind: "marquee"; base: readonly string[] };
@@ -47,7 +50,8 @@ const LABELS = { move: "Mover", resize: "Escalar", rotate: "Rotar" } as const;
 
 /**
  * The commands of moving `ids` by a drag from `from` to `e` (Shift keeps the main axis) and the snap
- * guides to show; the selection's frame snaps when `snapper` is given. Also used by the Nodes tool.
+ * guides & smart visuals to show; the selection snaps geometrically when `snapper` is given.
+ * Also used by the Nodes tool.
  */
 export function moveDrag(
   doc: VectorDocument,
@@ -56,7 +60,8 @@ export function moveDrag(
   e: ToolPointer,
   ctx: Pick<ToolContext, "measureText">,
   snapper: Snapper | null,
-): { commands: Command[]; guides: Guide[] } {
+  precomputedSource?: SnapSource | null,
+): { commands: Command[]; guides: Guide[]; snapVisuals?: SnapVisuals } {
   let dx = e.page.x - from.x;
   let dy = e.page.y - from.y;
   let lockX = false;
@@ -66,16 +71,18 @@ export function moveDrag(
     else (dx = 0), (lockX = true);
   }
   let guides: Guide[] = [];
-  const sel = snapper && selectionBox(doc, ids, ctx.measureText);
-  if (snapper && sel) {
-    const s = snapper.box(movedBounds(sel, dx, dy), e);
+  let snapVisuals: SnapVisuals | undefined;
+  const source = snapper ? (precomputedSource ?? snapSource(doc, ids, ctx.measureText)) : null;
+  if (snapper && source) {
+    const s = snapper.move(source, dx, dy, e, { lockX, lockY });
     // Shift keeps its axis: the other one is not pulled.
     if (!lockX) dx += s.dx;
     if (!lockY) dy += s.dy;
     guides = s.guides.filter((gd) => (gd.axis === "x" ? !lockX : !lockY));
+    if (hasSnapVisuals(s.visuals)) snapVisuals = s.visuals;
   }
   const commands = dx === 0 && dy === 0 ? [] : moveCommands(doc, ids, dx, dy);
-  return { commands, guides };
+  return snapVisuals ? { commands, guides, snapVisuals } : { commands, guides };
 }
 
 /**
@@ -92,25 +99,32 @@ export function resizeDrag(
   e: ToolPointer,
   ctx: Pick<ToolContext, "measureText">,
   snapper: Snapper | null,
-): { commands: Command[]; guides: Guide[] } {
+): { commands: Command[]; guides: Guide[]; snapVisuals?: SnapVisuals } {
   const opts = { keepRatio: e.shift, fromCenter: e.alt, measureText: ctx.measureText, scaleBoxText: e.ctrl };
   // The dragged handle's own point snaps; the resize follows from the snapped point.
   let to = e.page;
   let guides: Guide[] = [];
+  let snapVisuals: SnapVisuals | undefined;
   if (snapper) {
     const h = { x: anchor.x + e.page.x - from.x, y: anchor.y + e.page.y - from.y };
     const s = snapper.point(h, e);
     to = { x: e.page.x + s.p.x - h.x, y: e.page.y + s.p.y - h.y };
     guides = s.guides;
+    if (hasSnapVisuals(s.visuals)) snapVisuals = s.visuals;
   }
   const commands = resizeCommands(doc, ids, handle, from, to, opts);
   if (guides.length > 0) {
     // Only the guides the resized selection really lands on (ratio, center and rotation may move it elsewhere).
     const after = applyCommand(doc, { type: "batch", commands }).doc;
     const sel = selectionBox(after, ids, ctx.measureText);
-    guides = sel ? landedGuides(guides, movedBounds(sel, 0, 0)) : [];
+    const landed = sel ? landedGuides(guides, movedBounds(sel, 0, 0)) : [];
+    if (landed.length !== guides.length) {
+      // Some axis guides were overridden by handle/ratio constraints: clear axis visuals that didn't land.
+      snapVisuals = undefined;
+    }
+    guides = landed;
   }
-  return { commands, guides };
+  return snapVisuals ? { commands, guides, snapVisuals } : { commands, guides };
 }
 
 /**
@@ -261,10 +275,10 @@ export function selectTool(options: SelectOptions = {}): Tool {
     g: Exclude<Grab, { kind: "marquee" }>,
     ctx: ToolContext,
     snapper: Snapper | null,
-  ): { commands: Command[]; label: string | null; guides: Guide[] } => {
+  ): { commands: Command[]; label: string | null; guides: Guide[]; snapVisuals?: SnapVisuals } => {
     switch (g.kind) {
       case "move":
-        return { ...moveDrag(doc, g.ids, from, e, ctx, snapper), label: null };
+        return { ...moveDrag(doc, g.ids, from, e, ctx, snapper, g.source), label: null };
       case "resize":
         return { ...resizeDrag(doc, g.ids, g.handle, g.anchor, from, e, ctx, snapper), label: null };
       case "rotate":
@@ -349,11 +363,13 @@ export function selectTool(options: SelectOptions = {}): Tool {
       }
       if (e.shift) {
         click = { kind: "toggle", id: hit };
-        grab = { kind: "move", ids: selected.includes(hit) ? [...selected] : [...selected, hit] };
+        const moveIds = selected.includes(hit) ? [...selected] : [...selected, hit];
+        grab = { kind: "move", ids: moveIds, source: snapSource(doc, moveIds, measureText) };
       } else {
         if (!selected.includes(hit)) ctx.selection.set([hit]);
         else if (selected.length > 1) click = { kind: "only", id: hit };
-        grab = { kind: "move", ids: [...ctx.selection.ids] };
+        const moveIds = [...ctx.selection.ids];
+        grab = { kind: "move", ids: moveIds, source: snapSource(doc, moveIds, measureText) };
       }
       held = "move";
       snapper = ctx.snapper(grab.ids);
@@ -374,12 +390,16 @@ export function selectTool(options: SelectOptions = {}): Tool {
       }
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
-      const { commands, label, guides } = edit(doc, start.page, e, grab, ctx, snapper);
+      const { commands, label, guides, snapVisuals } = edit(doc, start.page, e, grab, ctx, snapper);
       ctx.store.setPreview(commands);
       const shown = ctx.store.displayDocument;
       const frame = shown && selectionBox(shown, grab.ids, ctx.measureText);
       const text = label ?? (frame ? sizeLabel(frame) : null);
-      ctx.setOverlay({ ...(text === null ? {} : { label: text }), ...(guides.length > 0 ? { guides } : {}) });
+      ctx.setOverlay({
+        ...(text === null ? {} : { label: text }),
+        ...(guides.length > 0 ? { guides } : {}),
+        ...(snapVisuals ? { snapVisuals } : {}),
+      });
     },
 
     onPointerUp(e, ctx) {

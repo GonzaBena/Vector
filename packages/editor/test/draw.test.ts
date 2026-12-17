@@ -312,6 +312,32 @@ describe("snap guides and grid", () => {
     expect(Math.abs((lines[2]!.args[1] as number) - y)).toBeLessThan(1);
   });
 
+  it("drawOverlay draws snapVisuals: finite segments, equal-spacing distance pills, center crosshairs, and contact tags", () => {
+    const ctx = recordingContext();
+    const v = viewport(1, 0, 0, 1000, 800);
+    drawOverlay(
+      ctx,
+      {
+        snapVisuals: {
+          fullGuides: [],
+          segments: [
+            { a: { x: 20, y: 10 }, b: { x: 20, y: 60 }, kind: "align" },
+            { a: { x: 30, y: 30 }, b: { x: 60, y: 50 }, kind: "edge" },
+          ],
+          markers: [{ x: 20, y: 35, kind: "edge", label: "borde" }],
+          spacings: [{ axis: "x", from: 20, to: 40, at: 35, gap: 20 }],
+          centers: [{ x: 10, y: 35, active: true, label: "centro" }],
+        },
+      },
+      v,
+    );
+    const texts = ctx.calls.filter((c) => c.name === "fillText").map((c) => c.args[0]);
+    expect(texts).toContain("20 mm");
+    expect(texts).toContain("borde");
+    expect(ctx.calls.some((c) => c.name === "strokeStyle=" && c.args[0] === "#ff4fa3")).toBe(true);
+    expect(ctx.calls.some((c) => c.name === "arc")).toBe(true);
+  });
+
   it("drawOverlay draws the outline, 6 px node squares (filled when selected) and 5 px handle circles", () => {
     const ctx = recordingContext();
     const v = viewport(1, 0, 0, 1000, 800);
