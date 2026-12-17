@@ -1,6 +1,7 @@
-import { deleteCommands } from "@vector/core";
-import { Clipboard, imageMime, MissingAssetError, NothingToCopyError, placeImageFiles, TooLargeError, type ImageSize } from "../edit/clipboard";
+import { deleteCommands, findNode, isEditable, type Container, type Found, type VectorDocument } from "@vector/core";
+import { Clipboard, imageMime, MissingAssetError, NothingToCopyError, placeImageFiles, TooLargeError, type ImageSize, type PasteTarget } from "../edit/clipboard";
 import { execEdit, queueEdit } from "../edit/run-edit";
+import type { Selection } from "../edit/selection";
 import { modalOpen } from "../ui/dialogs/Dialog";
 import { importLayer, viewCenter } from "./import-export";
 import { inTextField, pendingGuards, type Action, type ActionContext, type ActionRegistry, type EditorState } from "./registry";
@@ -37,14 +38,57 @@ export async function cutSelection(ctx: ActionContext, clipboard: Clipboard): Pr
   await execEdit(ctx.store, (doc) => deleteCommands(doc, ids), "Cortar");
 }
 
-/** Pastes the internal clipboard into the layer new objects go to (`importLayer`) and selects what came in. */
-export function pasteInternal(ctx: ActionContext, clipboard: Clipboard, inPlace: boolean): Promise<void> {
+/**
+ * Where pasted objects go: immediately above the topmost selected editable node (keeping its
+ * group or layer), or at the top of the entered group scope when editing inside a group with
+ * nothing selected, else the active/free layer (`importLayer`).
+ */
+export function pasteTarget(doc: VectorDocument, selection: Selection): PasteTarget {
+  const selected = new Set(selection.ids.filter((id) => isEditable(doc, id)));
+  if (selected.size > 0) {
+    let top: Found | null = null;
+    const walk = (parent: Container) => {
+      for (let i = 0; i < parent.children.length; i++) {
+        const node = parent.children[i]!;
+        if (selected.has(node.id)) top = { node, parent, index: i };
+        else if (node.type === "group") walk(node);
+      }
+    };
+    for (const layer of doc.layers) walk(layer);
+    if (top !== null) {
+      const f: Found = top;
+      return { parentId: f.parent.id, index: f.index + 1 };
+    }
+  }
+  if (selection.scope !== null) {
+    const g = findNode(doc, selection.scope)?.node;
+    if (g?.type === "group" && isEditable(doc, g.id)) return { parentId: g.id };
+  }
+  const parentId = importLayer(doc, selection);
+  return parentId === undefined ? {} : { parentId };
+}
+
+/**
+ * Pastes the internal clipboard and selects what came in. With `aboveSelection` it lands
+ * immediately above the selected element (preserving its group); otherwise at the top of
+ * `importLayer`. With `inPlace` it keeps the copied page coordinates instead of shifting +5 mm.
+ */
+export function pasteInternal(
+  ctx: ActionContext,
+  clipboard: Clipboard,
+  opts: { inPlace: boolean; aboveSelection: boolean },
+): Promise<void> {
   return queueEdit(ctx.store, async () => {
     const doc = ctx.store.getSnapshot().document;
     if (doc === null || clipboard.empty) return;
-    const parentId = importLayer(doc, ctx.selection);
+    const target: PasteTarget = opts.aboveSelection
+      ? pasteTarget(doc, ctx.selection)
+      : (() => {
+          const parentId = importLayer(doc, ctx.selection);
+          return parentId === undefined ? {} : { parentId };
+        })();
     try {
-      const ids = await clipboard.paste(ctx.store, parentId === undefined ? {} : { parentId }, { inPlace });
+      const ids = await clipboard.paste(ctx.store, target, { inPlace: opts.inPlace });
       if (ids.length > 0) ctx.selection.set(ids);
     } catch (e) {
       fail(ctx, e, "pegar");
@@ -63,11 +107,18 @@ export function placeImages(
   return queueEdit(ctx.store, async () => {
     const doc = ctx.store.getSnapshot().document;
     if (doc === null) return;
-    const parentId = importLayer(doc, ctx.selection);
+    const target: PasteTarget =
+      label === "Pegar"
+        ? pasteTarget(doc, ctx.selection)
+        : (() => {
+            const parentId = importLayer(doc, ctx.selection);
+            return parentId === undefined ? {} : { parentId };
+          })();
     try {
       const ids = await placeImageFiles(ctx.store, files, {
         center: at ?? viewCenter(ctx.view.viewport),
-        ...(parentId === undefined ? {} : { parentId }),
+        ...(target.parentId === undefined ? {} : { parentId: target.parentId }),
+        ...(target.index === undefined ? {} : { index: target.index }),
         pageWidth: doc.page.width,
         label,
         ...(imageSize === undefined ? {} : { imageSize }),
@@ -100,8 +151,9 @@ async function readSystemClipboardImages(): Promise<File[]> {
 }
 
 /**
- * Editar → Cortar, Copiar, Pegar, Pegar en el mismo lugar. From the keyboard they run from the
- * `copy`/`cut`/`paste` events (`installClipboardEvents`), not from keydown (`viaEvent`); the menu runs them here.
+ * Editar → Cortar, Copiar, Pegar, Pegar delante, Pegar en el mismo lugar. Cut/copy/paste run from
+ * the `copy`/`cut`/`paste` events (`installClipboardEvents`), not from keydown (`viaEvent`);
+ * `Pegar delante` (`Ctrl+F`) runs directly from keydown.
  */
 export function registerClipboardActions(r: ActionRegistry, clipboard: Clipboard, imageSize?: ImageSize): void {
   const actions: Action[] = [
@@ -120,8 +172,16 @@ export function registerClipboardActions(r: ActionRegistry, clipboard: Clipboard
           await placeImages(ctx, images, "Pegar", undefined, imageSize);
           return;
         }
-        await pasteInternal(ctx, clipboard, false);
+        await pasteInternal(ctx, clipboard, { inPlace: false, aboveSelection: true });
       },
+    },
+    {
+      id: "edit.pasteInFront",
+      label: "Pegar delante",
+      menu: "editar",
+      shortcut: "Ctrl+F",
+      enabled: (s) => s.doc.document !== null && !clipboard.empty,
+      run: (ctx) => pasteInternal(ctx, clipboard, { inPlace: true, aboveSelection: true }),
     },
     {
       id: "edit.pasteInPlace",
@@ -130,7 +190,7 @@ export function registerClipboardActions(r: ActionRegistry, clipboard: Clipboard
       shortcut: "Ctrl+Shift+V",
       viaEvent: true,
       enabled: (s) => s.doc.document !== null && !clipboard.empty,
-      run: (ctx) => pasteInternal(ctx, clipboard, true),
+      run: (ctx) => pasteInternal(ctx, clipboard, { inPlace: true, aboveSelection: false }),
     },
   ];
   for (const a of actions) r.register(a);
@@ -179,7 +239,11 @@ export function installClipboardEvents(opts: ClipboardEvents): () => void {
     const systemWins = images.length > 0 && (clipboard.empty || clipboard.copiedAt < blurredAt);
     if (!systemWins && clipboard.empty) return;
     e.preventDefault();
-    guarded(() => (systemWins ? placeImages(ctx, images, "Pegar", undefined, opts.imageSize) : pasteInternal(ctx, clipboard, inPlace)));
+    guarded(() =>
+      systemWins
+        ? placeImages(ctx, images, "Pegar", undefined, opts.imageSize)
+        : pasteInternal(ctx, clipboard, { inPlace, aboveSelection: !inPlace }),
+    );
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") shiftPaste = e.shiftKey;

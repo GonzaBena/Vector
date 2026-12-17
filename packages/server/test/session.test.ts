@@ -625,6 +625,26 @@ describe("pasteNodes", () => {
     expect(flat(b.summary.layers).filter((n) => n.type === "rect")).toHaveLength(2);
   });
 
+  it("pastes into a group at an explicit index preserving node order", async () => {
+    const s = session();
+    const group = { ...createGroup([rect("a"), rect("b")]), id: "g1" };
+    await run(s, [group]);
+    const res = (await s.apply(
+      parseOperation({
+        op: "pasteNodes",
+        path: P,
+        parentId: "g1",
+        index: 1,
+        nodes: [rect("p1"), rect("p2")],
+        assets: [],
+        label: "Pegar",
+      }) as never,
+    )) as { ids: string[] };
+    const g = nodeIn(s, "g1");
+    if (g?.type !== "group") throw new Error("expected group");
+    expect(g.children.map((c) => c.id)).toEqual(["a", ...res.ids, "b"]);
+  });
+
   it("adds the asset from another document once; repeating reuses it", async () => {
     const s = session();
     const bytes = await png();

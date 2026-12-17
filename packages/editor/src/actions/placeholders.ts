@@ -24,6 +24,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["edit.cut", "Cortar", "Ctrl+X"],
     ["edit.copy", "Copiar", "Ctrl+C"],
     ["edit.paste", "Pegar", "Ctrl+V"],
+    ["edit.pasteInFront", "Pegar delante", "Ctrl+F"],
     ["edit.pasteInPlace", "Pegar en el mismo lugar", "Ctrl+Shift+V"],
     ["edit.duplicate", "Duplicar", "Ctrl+D"],
     ["edit.delete", "Eliminar", "Supr, Retroceso"],

@@ -137,8 +137,8 @@ function onSlider(target: EventTarget | null): boolean {
 /** The keys a focused slider steps with: without Ctrl or Alt they go to it, not to the editor. */
 const SLIDER_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
-/** Shortcuts the text field keeps for itself (select all, text undo/redo, clipboard). */
-const TEXT_EDITING = new Set(["Ctrl+A", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y", "Ctrl+C", "Ctrl+X", "Ctrl+V"]);
+/** Shortcuts the text field keeps for itself (select all, text undo/redo, clipboard, find). */
+const TEXT_EDITING = new Set(["Ctrl+A", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y", "Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+F"]);
 
 function comboText(c: Combo): string {
   return [c.ctrl && "Ctrl", c.shift && "Shift", c.alt && "Alt", c.key].filter(Boolean).join("+");

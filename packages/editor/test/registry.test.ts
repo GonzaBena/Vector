@@ -91,6 +91,7 @@ describe("ActionRegistry", () => {
       ["Ctrl+C", "c", false],
       ["Ctrl+X", "x", false],
       ["Ctrl+V", "v", false],
+      ["Ctrl+F", "f", false],
     ] as const;
     for (const [shortcut] of keys) r.register(action(shortcut, shortcut));
     const input = document.body.appendChild(document.createElement("input"));

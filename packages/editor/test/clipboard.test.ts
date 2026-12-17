@@ -330,6 +330,146 @@ describe("where new objects go", () => {
   });
 });
 
+describe("paste in front (Ctrl+F) and group-preserving paste (Ctrl+V)", () => {
+  it("Ctrl+F registers edit.pasteInFront as a direct keydown shortcut (not viaEvent)", () => {
+    const { registry } = setup();
+    const action = registry.byShortcut(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true }));
+    expect(action?.id).toBe("edit.pasteInFront");
+    expect(action?.viaEvent).toBeUndefined();
+    expect(registry.byShortcut(new KeyboardEvent("keydown", { key: "f", code: "KeyF", metaKey: true }))?.id).toBe("edit.pasteInFront");
+  });
+
+  it("Ctrl+F pastes in the exact original position right above the selected element inside its group", async () => {
+    const a = createRect({ name: "a", transform: { x: 12, y: 24, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const b = createRect({ name: "b", transform: { x: 40, y: 50, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const group = createGroup([a, b]);
+    const { fake, selection, run } = setup(() => [group]);
+    selection.set([a.id]);
+    await run("edit.copy");
+    await run("edit.pasteInFront");
+    const op = fake.ops[0]!;
+    expect(op).toMatchObject({ op: "pasteNodes", parentId: group.id, index: 1, label: "Pegar" });
+    expect(nodeOf(op).transform).toMatchObject({ x: 12, y: 24 });
+  });
+
+  it("Ctrl+F pastes a copied element into a different group above the currently selected sibling at the original page position", async () => {
+    const srcNode = createRect({ name: "src", transform: { x: 5, y: 7, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const srcGroup = createGroup([srcNode], { transform: { x: 30, y: 10, rotation: 90, scaleX: 1, scaleY: 1 } });
+    const dstA = createRect({ name: "dstA" });
+    const dstB = createRect({ name: "dstB" });
+    const dstGroup = createGroup([dstA, dstB], { transform: { x: 100, y: 50, rotation: -90, scaleX: 2, scaleY: 2 } });
+    const { fake, selection, run } = setup(() => [srcGroup, dstGroup]);
+
+    selection.set([srcNode.id]);
+    const beforeWorld = nodeWorldMatrix(fake.doc, srcNode.id);
+    await run("edit.copy");
+
+    // Select dstA inside dstGroup, then paste in front (Ctrl+F).
+    selection.set([dstA.id]);
+    await run("edit.pasteInFront");
+
+    const op = fake.ops[0]!;
+    expect(op).toMatchObject({ op: "pasteNodes", parentId: dstGroup.id, index: 1 });
+    const sent = { ...nodeOf(op), id: "pasted" };
+    // Place `sent` inside a clone of dstGroup to verify its resulting world matrix matches srcNode's original page position.
+    const probe = createDocument();
+    probe.layers[0]!.children = [{ ...dstGroup, children: [dstA, sent, dstB] }];
+    const afterWorld = nodeWorldMatrix(probe, sent.id);
+    for (let i = 0; i < 6; i++) expect(afterWorld[i]).toBeCloseTo(beforeWorld[i]!);
+  });
+
+  it("Ctrl+V pastes above the selected element inside its group with +5 mm page offset (even in a rotated group)", async () => {
+    const inner = createRect({ name: "in", transform: { x: 5, y: 7, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const top = createRect({ name: "top" });
+    const group = createGroup([inner, top], { transform: { x: 30, y: 10, rotation: 90, scaleX: 1, scaleY: 1 } });
+    const { fake, selection, run } = setup(() => [group]);
+
+    selection.set([inner.id]);
+    const beforeWorld = nodeWorldMatrix(fake.doc, inner.id);
+    await run("edit.copy");
+    await run("edit.paste");
+
+    const op = fake.ops[0]!;
+    expect(op).toMatchObject({ op: "pasteNodes", parentId: group.id, index: 1, label: "Pegar" });
+    const sent = { ...nodeOf(op), id: "pasted" };
+    const probe = createDocument();
+    probe.layers[0]!.children = [{ ...group, children: [inner, sent, top] }];
+    const afterWorld = nodeWorldMatrix(probe, sent.id);
+    // Rotation/scale identical, page translation shifted by (+5, +5).
+    for (let i = 0; i < 4; i++) expect(afterWorld[i]).toBeCloseTo(beforeWorld[i]!);
+    expect(afterWorld[4]).toBeCloseTo(beforeWorld[4] + 5);
+    expect(afterWorld[5]).toBeCloseTo(beforeWorld[5] + 5);
+  });
+
+  it("pasting when multiple nodes are selected inserts above the topmost one in drawing order", async () => {
+    const a = createRect({ name: "a" });
+    const b = createRect({ name: "b" });
+    const c = createRect({ name: "c" });
+    const d = createRect({ name: "d" });
+    const group = createGroup([a, b, c, d]);
+    const { fake, selection, run } = setup(() => [group]);
+
+    selection.set([a.id]);
+    await run("edit.copy");
+    // Select c and a (in reverse selection order); c is higher in drawing order (index 2).
+    selection.set([c.id, a.id]);
+    await run("edit.pasteInFront");
+    expect(fake.ops[0]).toMatchObject({ op: "pasteNodes", parentId: group.id, index: 3 });
+  });
+
+  it("pasting when a group itself is selected inserts above the group in its parent (not inside it)", async () => {
+    const child = createRect({ name: "child" });
+    const group = createGroup([child]);
+    const above = createRect({ name: "above" });
+    const { rect, fake, selection, run } = setup(() => [group, above]);
+    // Layer children: [rect (0), group (1), above (2)].
+    selection.set([rect.id]);
+    await run("edit.copy");
+    selection.set([group.id]);
+    await run("edit.pasteInFront");
+    expect(fake.ops[0]).toMatchObject({ op: "pasteNodes", parentId: fake.doc.layers[0]!.id, index: 2 });
+  });
+
+  it("pasting with nothing selected inside an entered group scope lands inside that group", async () => {
+    const child = createRect({ name: "child" });
+    const group = createGroup([child]);
+    const { rect, fake, selection, run } = setup(() => [group]);
+    selection.set([rect.id]);
+    await run("edit.copy");
+    selection.enter(group.id);
+    await run("edit.pasteInFront");
+    const op = fake.ops[0]!;
+    expect(op).toMatchObject({ op: "pasteNodes", parentId: group.id });
+    expect(op).not.toHaveProperty("index");
+  });
+
+  it("falls back above a non-uniformly scaled group when a rotated rect cannot be expressed inside it", async () => {
+    const rotated = createRect({ name: "rot", transform: { x: 10, y: 20, rotation: 45, scaleX: 1, scaleY: 1 } });
+    const inside = createRect({ name: "inside" });
+    const stretched = createGroup([inside], { transform: { x: 0, y: 0, rotation: 0, scaleX: 2, scaleY: 1 } });
+    const { fake, selection, run } = setup(() => [rotated, stretched]);
+    // Layer children: [rect (0), rotated (1), stretched (2)].
+    selection.set([rotated.id]);
+    await run("edit.copy");
+    selection.set([inside.id]);
+    await run("edit.pasteInFront");
+    const op = fake.ops[0]!;
+    expect(op).toMatchObject({ op: "pasteNodes", parentId: fake.doc.layers[0]!.id, index: 3 });
+    expect(nodeOf(op).transform).toMatchObject({ x: 10, y: 20, rotation: 45 });
+  });
+
+  it("pasting a system image with Pegar while an element inside a group is selected lands above it inside the group", async () => {
+    const a = createRect({ name: "a" });
+    const b = createRect({ name: "b" });
+    const group = createGroup([a, b]);
+    const { ctx, fake, selection } = setup(() => [group]);
+    selection.set([a.id]);
+    const pngFile = new File([new Uint8Array([1, 2, 3])], "clip.png", { type: "image/png" });
+    await placeImages(ctx, [pngFile], "Pegar", { x: 50, y: 50 }, async () => ({ width: 10, height: 10 }));
+    expect(fake.ops[0]).toMatchObject({ op: "pasteNodes", parentId: group.id, index: 1, label: "Pegar" });
+  });
+});
+
 describe("edit.paste from menu with navigator.clipboard.read", () => {
   it("inserts an image/png blob from navigator.clipboard.read via placeImages", async () => {
     vi.stubGlobal("createImageBitmap", async () => ({ width: 20, height: 10, close() {} }));
