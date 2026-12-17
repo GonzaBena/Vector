@@ -19,6 +19,17 @@ export function zoomStep(z: number, dir: 1 | -1): number {
   return PRESETS.findLast((p) => p < z * (1 - eps)) ?? MIN_ZOOM;
 }
 
+/**
+ * Zoom multiplier for a Ctrl/Cmd+wheel or trackpad-pinch `deltaY` (in CSS px).
+ * Trackpad pinches deliver small per-frame deltas (~1–15 px), so a 0.008 rate keeps pinching
+ * responsive, while clamping each event to ±35 px keeps discrete mouse-wheel notches smooth
+ * (~1.32× per notch) and strictly monotonic.
+ */
+export function wheelZoomFactor(dy: number): number {
+  const clamped = Math.max(-35, Math.min(35, dy));
+  return Math.exp(-clamped * 0.008);
+}
+
 type Size = { width: number; height: number };
 
 /**

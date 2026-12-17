@@ -50,6 +50,7 @@ import {
   type ToolPointer,
 } from "../tools/types";
 import { zoomTool } from "../tools/zoom";
+import { wheelZoomFactor } from "../view/viewport";
 import {
   ContextMenu,
   emptyCanvasContextItems,
@@ -757,7 +758,7 @@ function mountSurface(m: Mount): () => void {
     let [dx, dy] = wheelPx(e, vp.height);
     if (e.ctrlKey || e.metaKey) {
       const r = scene.getBoundingClientRect();
-      vp.zoomAt({ x: e.clientX - r.left, y: e.clientY - r.top }, Math.exp(-dy * 0.002));
+      vp.zoomAt({ x: e.clientX - r.left, y: e.clientY - r.top }, wheelZoomFactor(dy));
       return;
     }
     if (e.shiftKey && dx === 0) [dx, dy] = [dy, 0];

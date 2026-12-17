@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MAX_ZOOM, MIN_ZOOM, Viewport, zoomStep } from "../src/view/viewport";
+import { MAX_ZOOM, MIN_ZOOM, Viewport, wheelZoomFactor, zoomStep } from "../src/view/viewport";
 
 const PX_PER_MM = 96 / 25.4;
 
@@ -156,5 +156,20 @@ describe("zoomStep", () => {
     expect(zoomStep(64, 1)).toBe(64);
     expect(zoomStep(0.02, -1)).toBe(0.02);
     expect(zoomStep(0.025, -1)).toBe(0.02);
+  });
+});
+
+describe("wheelZoomFactor", () => {
+  it("is responsive on small trackpad pinch deltas and smooth on large mouse notches", () => {
+    expect(wheelZoomFactor(0)).toBe(1);
+    // Small trackpad pinch (-10 px) zooms ~8.3% (4x faster than the old 0.002 rate)
+    expect(wheelZoomFactor(-10)).toBeCloseTo(Math.exp(0.08), 6);
+    expect(wheelZoomFactor(10)).toBeCloseTo(Math.exp(-0.08), 6);
+    // Discrete mouse wheel notch (-100 px) is clamped to a smooth ~1.32x step
+    expect(wheelZoomFactor(-100)).toBeCloseTo(Math.exp(35 * 0.008), 6);
+    expect(wheelZoomFactor(100)).toBeCloseTo(Math.exp(-35 * 0.008), 6);
+    // Strictly monotonic as pinch speed increases
+    expect(wheelZoomFactor(-20)).toBeGreaterThan(wheelZoomFactor(-10));
+    expect(wheelZoomFactor(-100)).toBeGreaterThanOrEqual(wheelZoomFactor(-35));
   });
 });
