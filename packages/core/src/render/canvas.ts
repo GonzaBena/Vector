@@ -1,5 +1,6 @@
 import { cmykToRgb, toCssColor, type Color } from "../color";
-import { fromTransform, type Matrix } from "../geometry/matrix";
+import { subpathsBounds, type Box } from "../geometry/bounds";
+import { applyToPoint, fromTransform, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
 import type { GroupNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import type { FontLibrary } from "../text/fonts";
@@ -7,6 +8,18 @@ import type { TextLayout } from "../text/layout";
 import { resolveDocument } from "../variables/resolve";
 import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT } from "../export/svg";
 import type { Render2DContext } from "./context";
+import {
+  buildCssFilterString,
+  computeSquaredDistanceField,
+  hasActiveEffects,
+  isBlurActive,
+  isDropShadowActive,
+  isOuterGlowActive,
+  isOutlineActive,
+  nodeEffectMarginMm,
+  paintContourBuffer,
+  paintExpandedSilhouette,
+} from "./effects";
 import { needsIsolation } from "./isolation";
 
 /** An offscreen surface with the target's pixel size, for drawing a node as one piece. */
@@ -43,6 +56,14 @@ export type RenderOptions = {
    * are reused for every node at that depth.
    */
   layer?: () => RenderLayer;
+  /**
+   * Makes a sized offscreen layer (pixel width × height) for rendering live node effects (outline,
+   * blur, drop shadow, outer glow, color adjustments). Without it, pixel effects are skipped and
+   * simple CSS filters fall back directly on the target context when available.
+   */
+  scratchLayer?: (width: number, height: number) => RenderLayer;
+  /** Max pixel side for a node's effect scratch buffer (default 1024 for interactive speed; set 4096 for export). */
+  maxEffectPx?: number;
 };
 
 /** Placeholder stroke for reference nodes (same look as the SVG/PDF exporters). */
@@ -154,11 +175,332 @@ function drawHandle(
   restore(ctx);
 }
 
+/** LRU cache of squared Euclidean distance fields for live contour/glow dragging at 60 FPS. */
+const EDT_CACHE_LIMIT = 24;
+const edtCache = new Map<string, Float32Array>();
+
+function alphaFingerprint(rgba: Uint8ClampedArray, width: number, height: number): string {
+  // Fast FNV-1a hash sampling up to 512 points across the alpha channel + dimensions.
+  let h = 2166136261;
+  const total = width * height;
+  const step = Math.max(1, Math.floor(total / 512));
+  for (let i = 0; i < total; i += step) {
+    h ^= rgba[i * 4 + 3]!;
+    h = Math.imul(h, 16777619);
+  }
+  return `${width}x${height}:${(h >>> 0).toString(16)}`;
+}
+
+function cachedDistField(
+  cachePrefix: string,
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+): Float32Array {
+  const key = `${cachePrefix}:${alphaFingerprint(rgba, width, height)}`;
+  const hit = edtCache.get(key);
+  if (hit) {
+    edtCache.delete(key);
+    edtCache.set(key, hit);
+    return hit;
+  }
+  const dist = computeSquaredDistanceField(rgba, width, height, { stride: 4, offset: 3, threshold: 128 });
+  if (edtCache.size >= EDT_CACHE_LIMIT) {
+    const oldest = edtCache.keys().next().value;
+    if (oldest !== undefined) edtCache.delete(oldest);
+  }
+  edtCache.set(key, dist);
+  return dist;
+}
+
+function unionBox(a: Box | null, b: Box | null): Box | null {
+  if (!a) return b;
+  if (!b) return a;
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
+}
+
+function transformBox(box: Box, m: Matrix): Box {
+  const pts = [
+    { x: box.x, y: box.y },
+    { x: box.x + box.width, y: box.y },
+    { x: box.x + box.width, y: box.y + box.height },
+    { x: box.x, y: box.y + box.height },
+  ].map((p) => applyToPoint(m, p));
+  const xs = pts.map((p) => p.x);
+  const ys = pts.map((p) => p.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
+function expandBox(box: Box, pad: number): Box {
+  return { x: box.x - pad, y: box.y - pad, width: box.width + pad * 2, height: box.height + pad * 2 };
+}
+
+/** Axis-aligned bounds of `node` in its parent's coordinate space (including stroke and descendant effects). */
+function nodeBoundsInParent(node: SceneNode, ctx: Ctx, includeOwnEffects: boolean): Box | null {
+  const m = fromTransform(node.transform);
+  let box: Box | null = null;
+  if (node.type === "group") {
+    if (node.clip && node.children.length > 0) {
+      const maskBox = nodeBoundsInParent(node.children[0]!, ctx, false);
+      box = maskBox ? transformBox(maskBox, m) : null;
+    } else {
+      let inner: Box | null = null;
+      for (const c of node.children) {
+        if (!c.visible) continue;
+        inner = unionBox(inner, nodeBoundsInParent(c, ctx, true));
+      }
+      box = inner ? transformBox(inner, m) : null;
+    }
+  } else if (node.type === "text") {
+    if (node.mode === "box") {
+      box = transformBox({ x: 0, y: 0, width: node.width, height: node.height }, m);
+    } else {
+      const outline = ctx.layouts.get(node.id)?.outline;
+      if (outline && hasSegments(outline)) {
+        box = subpathsBounds(transformSubpaths(outline, m));
+      }
+    }
+  } else {
+    const outline = nodeToSubpaths(node);
+    box = subpathsBounds(transformSubpaths(outline, m));
+  }
+  if (!box) return null;
+  const stroke = drawnStroke(node.style);
+  if (stroke) {
+    const maxScale = Math.max(Math.abs(node.transform.scaleX), Math.abs(node.transform.scaleY), 1);
+    box = expandBox(box, (stroke.width / 2) * maxScale);
+  }
+  if (includeOwnEffects) {
+    const fxPad = nodeEffectMarginMm(node);
+    if (fxPad > 0) box = expandBox(box, fxPad);
+  }
+  return box;
+}
+
+/** Tints `srcRgba` by replacing RGB with `color` and scaling alpha by `color.a`. */
+function tintAlphaBuffer(srcRgba: Uint8ClampedArray, color: Color, target: Uint8ClampedArray): void {
+  const rgb = color.space === "cmyk" ? cmykToRgb(color) : color;
+  const r = rgb.r;
+  const g = rgb.g;
+  const b = rgb.b;
+  const a = rgb.a;
+  for (let i = 0; i < srcRgba.length; i += 4) {
+    const sa = srcRgba[i + 3]!;
+    if (sa === 0) {
+      target[i] = 0;
+      target[i + 1] = 0;
+      target[i + 2] = 0;
+      target[i + 3] = 0;
+    } else {
+      target[i] = r;
+      target[i + 1] = g;
+      target[i + 2] = b;
+      target[i + 3] = Math.round(sa * a);
+    }
+  }
+}
+
+function putRgba(layer: RenderLayer, rgba: Uint8ClampedArray): boolean {
+  const g = layer.ctx;
+  if (!g.createImageData || !g.putImageData) return false;
+  const img = g.createImageData(layer.width, layer.height);
+  img.data.set(rgba);
+  g.putImageData(img, 0, 0);
+  return true;
+}
+
+/**
+ * Renders a node that has active live `effects` into tight offscreen scratch buffers, applying:
+ * 1. Base node artwork (with colorAdjust CSS filter)
+ * 2. Contour border (outline: interior fill + outer border ring behind base artwork)
+ * 3. Gaussian blur (blur)
+ * 4. Outer glow (outerGlow) & Drop shadow (dropShadow) behind the content
+ * 5. Composite onto `ctx.g` at `own` opacity, respecting active clips and transforms.
+ */
+function renderWithEffects(node: SceneNode, ctx: Ctx, own: number): void {
+  if (own <= 0) return;
+  const fx = node.effects;
+  const makeScratch = ctx.opts.scratchLayer;
+  if (!fx || !makeScratch) {
+    // Graceful fallback when no scratchLayer factory is supplied: apply CSS filter if possible.
+    const g = ctx.g;
+    const t = g.getTransform();
+    const scale = Math.max(Math.hypot(t.a, t.b), Math.hypot(t.c, t.d), 0.001);
+    const blurPx = isBlurActive(fx?.blur) ? fx.blur.radius * scale : 0;
+    const filterStr = buildCssFilterString(fx?.colorAdjust, blurPx);
+    if (filterStr !== "none" && "filter" in g) {
+      save(ctx);
+      g.filter = filterStr;
+      drawNode(node, ctx, own);
+      restore(ctx);
+      return;
+    }
+    drawNode(node, ctx, own);
+    return;
+  }
+
+  const rawBox = nodeBoundsInParent(node, ctx, false);
+  if (!rawBox || rawBox.width <= 0 || rawBox.height <= 0) return;
+
+  // Quantize the effect padding up to a 4 mm step so dragging outline/glow sliders keeps
+  // the exact same scratch buffer geometry and hits the EDT cache on every frame.
+  const exactMargin = nodeEffectMarginMm(node);
+  const padMm = exactMargin > 0 ? Math.max(exactMargin, Math.ceil(exactMargin / 4) * 4) : 1;
+  const bbox = expandBox(rawBox, padMm);
+
+  const t = ctx.g.getTransform();
+  const targetScale = Math.max(Math.hypot(t.a, t.b), Math.hypot(t.c, t.d), 0.01);
+  const maxPx = ctx.opts.maxEffectPx ?? 1024;
+  const desiredW = Math.max(1, Math.ceil(bbox.width * targetScale));
+  const desiredH = Math.max(1, Math.ceil(bbox.height * targetScale));
+  const clampRatio = Math.max(desiredW, desiredH) > maxPx ? maxPx / Math.max(desiredW, desiredH) : 1;
+  const bufScale = targetScale * clampRatio;
+  const bufW = Math.max(1, Math.ceil(bbox.width * bufScale));
+  const bufH = Math.max(1, Math.ceil(bbox.height * bufScale));
+
+  const baseLayer = makeScratch(bufW, bufH);
+  baseLayer.clear();
+  const inner: Ctx = { ...ctx, g: baseLayer.ctx, depth: 0, level: ctx.level + 1 };
+  const colorFilter = buildCssFilterString(fx.colorAdjust, 0);
+  try {
+    save(inner);
+    baseLayer.ctx.setTransform(bufScale, 0, 0, bufScale, -bbox.x * bufScale, -bbox.y * bufScale);
+    if (colorFilter !== "none") baseLayer.ctx.filter = colorFilter;
+    drawNode(node, inner, 1);
+  } finally {
+    baseLayer.ctx.filter = "none";
+    while (inner.depth > 0) restore(inner);
+  }
+
+  let contentLayer: RenderLayer = baseLayer;
+  let cachedBaseData: Uint8ClampedArray | null = null;
+  let cachedBaseDist: Float32Array | null = null;
+
+  const getBaseData = (): Uint8ClampedArray | null => {
+    if (cachedBaseData) return cachedBaseData;
+    const img = baseLayer.ctx.getImageData?.(0, 0, bufW, bufH);
+    cachedBaseData = img ? img.data : null;
+    return cachedBaseData;
+  };
+
+  // 1. Contour border (outline)
+  if (isOutlineActive(fx.outline)) {
+    const rgba = getBaseData();
+    if (rgba) {
+      const cacheKeyPrefix = `${node.id}:${node.type === "image" ? node.asset : node.type}`;
+      cachedBaseDist = cachedDistField(cacheKeyPrefix, rgba, bufW, bufH);
+      const contourLayer = makeScratch(bufW, bufH);
+      contourLayer.clear();
+      const buf = paintContourBuffer(cachedBaseDist, bufW, bufH, {
+        distancePx: fx.outline.distance * bufScale,
+        widthPx: fx.outline.width * bufScale,
+        color: fx.outline.color,
+        fill: fx.outline.fill,
+      });
+      if (putRgba(contourLayer, buf)) {
+        contourLayer.ctx.save();
+        contourLayer.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        contourLayer.ctx.globalAlpha = 1;
+        contourLayer.ctx.drawImage(baseLayer.image, 0, 0, bufW, bufH);
+        contourLayer.ctx.restore();
+        contentLayer = contourLayer;
+      }
+    }
+  }
+
+  // 2. Gaussian blur
+  if (isBlurActive(fx.blur)) {
+    const blurPx = fx.blur.radius * bufScale;
+    const blurLayer = makeScratch(bufW, bufH);
+    blurLayer.clear();
+    blurLayer.ctx.save();
+    blurLayer.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    blurLayer.ctx.globalAlpha = 1;
+    blurLayer.ctx.filter = `blur(${blurPx.toFixed(2)}px)`;
+    blurLayer.ctx.drawImage(contentLayer.image, 0, 0, bufW, bufH);
+    blurLayer.ctx.filter = "none";
+    blurLayer.ctx.restore();
+    contentLayer = blurLayer;
+  }
+
+  // 3. Drop shadow & Outer glow (drawn behind contentLayer)
+  const hasShadow = isDropShadowActive(fx.dropShadow);
+  const hasGlow = isOuterGlowActive(fx.outerGlow);
+  if (hasShadow || hasGlow) {
+    const contentImg = contentLayer === baseLayer ? getBaseData() : (contentLayer.ctx.getImageData?.(0, 0, bufW, bufH)?.data ?? null);
+    if (contentImg) {
+      const finalLayer = makeScratch(bufW, bufH);
+      finalLayer.clear();
+      finalLayer.ctx.save();
+      finalLayer.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      finalLayer.ctx.globalAlpha = 1;
+
+      if (hasShadow) {
+        const s = fx.dropShadow!;
+        const shadowMask = makeScratch(bufW, bufH);
+        shadowMask.clear();
+        const tinted = new Uint8ClampedArray(bufW * bufH * 4);
+        tintAlphaBuffer(contentImg, s.color, tinted);
+        if (putRgba(shadowMask, tinted)) {
+          const sBlurPx = s.blur * bufScale;
+          finalLayer.ctx.filter = sBlurPx > 0 ? `blur(${sBlurPx.toFixed(2)}px)` : "none";
+          finalLayer.ctx.drawImage(shadowMask.image, s.offsetX * bufScale, s.offsetY * bufScale, bufW, bufH);
+          finalLayer.ctx.filter = "none";
+        }
+      }
+
+      if (hasGlow) {
+        const gl = fx.outerGlow!;
+        const glowMask = makeScratch(bufW, bufH);
+        glowMask.clear();
+        let ok = false;
+        if (gl.spread > 0) {
+          const dist =
+            contentLayer === baseLayer && cachedBaseDist
+              ? cachedBaseDist
+              : cachedDistField(`${node.id}:glow`, contentImg, bufW, bufH);
+          const expanded = paintExpandedSilhouette(dist, bufW, bufH, gl.spread * bufScale, gl.color);
+          ok = putRgba(glowMask, expanded);
+        } else {
+          const tinted = new Uint8ClampedArray(bufW * bufH * 4);
+          tintAlphaBuffer(contentImg, gl.color, tinted);
+          ok = putRgba(glowMask, tinted);
+        }
+        if (ok) {
+          const gBlurPx = gl.blur * bufScale;
+          finalLayer.ctx.filter = gBlurPx > 0 ? `blur(${gBlurPx.toFixed(2)}px)` : "none";
+          finalLayer.ctx.drawImage(glowMask.image, 0, 0, bufW, bufH);
+          finalLayer.ctx.filter = "none";
+        }
+      }
+
+      finalLayer.ctx.drawImage(contentLayer.image, 0, 0, bufW, bufH);
+      finalLayer.ctx.restore();
+      contentLayer = finalLayer;
+    }
+  }
+
+  // Composite onto target canvas in parent-local mm space (respecting clips & transforms).
+  const g = ctx.g;
+  save(ctx);
+  g.globalAlpha = own;
+  g.drawImage(contentLayer.image, bbox.x, bbox.y, bbox.width, bbox.height);
+  restore(ctx);
+}
+
 /** `opacity` is the product of the ancestor opacities not already applied by an isolated ancestor. */
 function renderNode(node: SceneNode, ctx: Ctx, opacity: number): void {
   if (!node.visible) return;
   if (node.type === "reference" && !ctx.opts.includeReferences) return;
   const own = opacity * node.opacity;
+  if (hasActiveEffects(node)) {
+    renderWithEffects(node, ctx, own);
+    return;
+  }
   if (ctx.opts.layer && needsIsolation(node, ctx.opts.includeReferences ?? false)) isolate(node, ctx, own);
   else drawNode(node, ctx, own);
 }

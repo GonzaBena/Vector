@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import {
   BindingPropertySchema,
+  OutlineEffectSchema,
   PAGE_ANCHORS,
   PointSchema,
   ColorModeSchema,
@@ -236,6 +237,26 @@ export const EditOperationSchema = [
     options: TraceOptionsSchema.optional(),
     label: z.string().min(1).max(80).optional(),
   }),
+  op("replaceImageAsset", {
+    nodeId: id,
+    imageData: z.string().min(1),
+    fileName: z.string().min(1).optional(),
+    sourceAction: z.enum(["replace", "duplicateAbove", "hideOriginal"]).default("replace"),
+    crop: z
+      .object({
+        x: z.number().min(0).max(1),
+        y: z.number().min(0).max(1),
+        width: z.number().positive().max(1),
+        height: z.number().positive().max(1),
+      })
+      .optional(),
+    label: z.string().min(1).max(80).optional(),
+  }),
+  op("expandOutline", {
+    nodeId: id,
+    outline: OutlineEffectSchema.optional(),
+    label: z.string().min(1).max(80).optional(),
+  }),
 ] as const;
 
 export const RenderOperationSchema = [
@@ -335,6 +356,7 @@ export type RenderPreviewResult = { png: string; width: number; height: number; 
 export type ExportResult = { outPath: string; bytes: number; dpi?: number } & Warned;
 export type PasteResult = EditResult & { assetMap: Record<string, string> };
 export type TraceImageResult = EditResult & { groupId: string; stats: TraceStats };
+export type ExpandOutlineResult = EditResult & { pathId: string };
 export type CommandsResult = EditResult & { version: number };
 export type StateResult = {
   path: string;
@@ -372,6 +394,8 @@ export type OperationResultMap = {
   importImage: EditResult;
   importPdf: EditResult;
   traceImage: TraceImageResult;
+  replaceImageAsset: EditResult;
+  expandOutline: ExpandOutlineResult;
   pasteNodes: PasteResult;
   renderPreview: RenderPreviewResult;
   export: ExportResult;

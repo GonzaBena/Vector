@@ -1,0 +1,193 @@
+import {
+  cleanEffects,
+  isOutlineActive,
+  type EffectKind,
+  type NodeEffects,
+  type SceneNode,
+} from "@vector/core";
+import { useState } from "react";
+import type { FileFlows } from "../actions/file";
+import { useDocStore } from "../doc/store-context";
+import type { Selection } from "../edit/selection";
+
+type Props = {
+  nodes: SceneNode[];
+  selection?: Selection;
+  flows?: FileFlows;
+  apply(label: string, patchFor: (node: SceneNode) => Record<string, unknown> | null): Promise<void>;
+};
+
+const EFFECT_META: { kind: EffectKind; label: string; summary: (fx: NodeEffects) => string }[] = [
+  {
+    kind: "outline",
+    label: "Borde / Contorno",
+    summary: (fx) => {
+      const o = fx.outline;
+      if (!o) return "";
+      const dist = o.distance > 0 ? ` · dist. ${o.distance.toFixed(1)}` : "";
+      return `${o.width.toFixed(1)} mm${dist}`;
+    },
+  },
+  {
+    kind: "blur",
+    label: "Desenfoque",
+    summary: (fx) => (fx.blur ? `${fx.blur.radius.toFixed(1)} mm` : ""),
+  },
+  {
+    kind: "dropShadow",
+    label: "Sombra paralela",
+    summary: (fx) => (fx.dropShadow ? `${fx.dropShadow.offsetX.toFixed(1)}, ${fx.dropShadow.offsetY.toFixed(1)} mm` : ""),
+  },
+  {
+    kind: "outerGlow",
+    label: "Resplandor exterior",
+    summary: (fx) => (fx.outerGlow ? `${fx.outerGlow.blur.toFixed(1)} mm` : ""),
+  },
+  {
+    kind: "colorAdjust",
+    label: "Ajustes de color",
+    summary: (fx) => {
+      const c = fx.colorAdjust;
+      if (!c) return "";
+      if (c.grayscale > 0) return `grises ${Math.round(c.grayscale)}%`;
+      return `B ${Math.round(c.brightness)} · C ${Math.round(c.contrast)}`;
+    },
+  },
+];
+
+/**
+ * Properties panel section showing active live effects on the selection, with 1-click toggle,
+ * edit (opens EffectsDialog on that tab), remove, and quick "+ Efecto" picker.
+ */
+export function EffectsSection({ nodes, selection, flows, apply }: Props) {
+  const store = useDocStore();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [expanding, setExpanding] = useState(false);
+  const targets = nodes.filter((n) => n.type !== "reference");
+  if (targets.length === 0) return null;
+
+  const first = targets[0]!;
+  const present = EFFECT_META.filter((m) => targets.some((n) => n.effects?.[m.kind] !== undefined));
+  const canExpand = targets.length === 1 && isOutlineActive(first.effects?.outline);
+
+  const expandOutline = async () => {
+    if (!canExpand || expanding) return;
+    setExpanding(true);
+    try {
+      const res = await store.op<{ pathId: string }>({ op: "expandOutline", nodeId: first.id });
+      if (res.pathId) selection?.set([res.pathId]);
+    } catch (e: unknown) {
+      store.reportError(e);
+    } finally {
+      setExpanding(false);
+    }
+  };
+
+  const toggle = (kind: EffectKind, enabled: boolean) => {
+    void apply("Alternar efecto", (node) => {
+      const cur = node.effects?.[kind];
+      if (!cur) return null;
+      const next: NodeEffects = { ...node.effects, [kind]: { ...cur, enabled } };
+      return { effects: next };
+    });
+  };
+
+  const remove = (kind: EffectKind) => {
+    void apply("Quitar efecto", (node) => {
+      if (!node.effects || node.effects[kind] === undefined) return null;
+      const next: NodeEffects = { ...node.effects };
+      delete next[kind];
+      return { effects: cleanEffects(next) };
+    });
+  };
+
+  return (
+    <div className="prop-group" role="group" aria-label="Efectos">
+      <div className="fx-sec-head">
+        <div className="prop-title">Efectos</div>
+        {flows && (
+          <div className="fx-add-wrap">
+            <button
+              type="button"
+              className="btn fx-add-btn"
+              aria-label="Agregar efecto"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((o) => !o)}
+            >
+              + Efecto
+            </button>
+            {menuOpen && (
+              <div className="menu fx-add-menu" role="menu" aria-label="Agregar efecto">
+                {EFFECT_META.map((m) => (
+                  <button
+                    key={m.kind}
+                    type="button"
+                    role="menuitem"
+                    className="mi"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      flows.show({ kind: "effects", tab: m.kind });
+                    }}
+                  >
+                    <span />
+                    <span>{m.label}…</span>
+                    <kbd />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {present.length === 0 ? (
+        <div className="fx-empty-note">Sin efectos aplicados</div>
+      ) : (
+        <div className="fx-list">
+          {present.map((m) => {
+            const enabled = targets.some((n) => n.effects?.[m.kind]?.enabled === true);
+            const summary = first.effects?.[m.kind] ? m.summary(first.effects) : "";
+            return (
+              <div key={m.kind} className={`fx-row${enabled ? "" : " is-off"}`}>
+                <input
+                  type="checkbox"
+                  aria-label={`Activar ${m.label}`}
+                  checked={enabled}
+                  onChange={(e) => toggle(m.kind, e.currentTarget.checked)}
+                />
+                <button
+                  type="button"
+                  className="fx-row-main"
+                  title={`Editar ${m.label}`}
+                  onClick={() => flows?.show({ kind: "effects", tab: m.kind })}
+                >
+                  <span className="fx-row-name">{m.label}</span>
+                  {summary && <span className="fx-row-val">{summary}</span>}
+                </button>
+                <button
+                  type="button"
+                  className="fx-row-del"
+                  aria-label={`Quitar ${m.label}`}
+                  title={`Quitar ${m.label}`}
+                  onClick={() => remove(m.kind)}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
+          {canExpand && (
+            <button
+              type="button"
+              className="btn prop-full-btn fx-expand-btn"
+              disabled={expanding}
+              onClick={() => void expandOutline()}
+            >
+              {expanding ? "Expandiendo…" : "Expandir contorno a trazado"}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

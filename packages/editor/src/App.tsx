@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { installClipboardEvents, registerClipboardActions } from "./actions/clipboard";
 import { registerEditActions } from "./actions/edit";
+import { registerEffectActions } from "./actions/effects";
 import { baseName, FileFlows, registerFileActions } from "./actions/file";
 import { registerImageActions } from "./actions/image";
 import { registerImportExportActions } from "./actions/import-export";
@@ -50,6 +51,7 @@ export function defaultRegistry(flows: FileFlows, clipboard: Clipboard = new Cli
   registerClipboardActions(r, clipboard);
   registerObjectActions(r);
   registerImageActions(r, flows);
+  registerEffectActions(r, flows);
   registerSettingsActions(r, flows);
   registerHelpActions(r, flows);
   return r;

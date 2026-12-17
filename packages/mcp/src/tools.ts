@@ -193,7 +193,7 @@ export function registerTools(
   tool(
     "update_node",
     "updateNode",
-    `Modifica propiedades de un nodo con un patch parcial. ${mmNote} Devuelve el resumen.`,
+    `Modifica propiedades de un nodo con un patch parcial (incluye \`effects\`: outline, blur, dropShadow, outerGlow, colorAdjust; \`effects: null\` los quita). ${mmNote} Devuelve el resumen.`,
     { path, id, patch: z.record(z.string(), z.unknown()).describe("Propiedades a cambiar.") },
   );
   tool("delete_node", "deleteNode", "Elimina un nodo. Devuelve el resumen.", { path, id });
@@ -337,6 +337,19 @@ export function registerTools(
         .describe(
           "Opciones de calco: preset, mode (color|grayscale|bw|silhouette), clustering (color-cluster|watershed), hierarchical (stacked|cutout), curveMode (spline|polygon|pixel), maxColors, palette ([#rrggbb]), colorPrecision, layerDifference, watershedDetail, binaryThreshold, adaptive, filterSpeckle, cornerThreshold, lengthThreshold, spliceThreshold, simplify, ignoreWhite, ignoreWhiteThreshold, groupByColor, maxDimension, sourceAction (hide|keep|delete).",
         ),
+    },
+  );
+  tool(
+    "expand_outline",
+    "expandOutline",
+    "Expande el efecto de borde/contorno (outline) de un nodo a un trazado Bézier vectorial editable (PathNode) ubicado detrás del objeto (ideal para líneas de corte / troquel).",
+    {
+      path,
+      nodeId: z.string().describe("Id del nodo cuyo borde se expande a trazado vectorial."),
+      outline: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe("Opcional: borde { enabled, width, color, distance, fill } si aún no está aplicado al nodo."),
     },
   );
 

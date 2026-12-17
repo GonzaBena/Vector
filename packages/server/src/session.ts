@@ -1,6 +1,8 @@
 import { basename, dirname } from "node:path";
 import {
   applyCommand,
+  applyToPoint,
+  cleanEffects,
   CommandError,
   createEllipse,
   createGroup,
@@ -15,6 +17,7 @@ import {
   exportSvg,
   ExportError,
   findNode,
+  fromTransform,
   groupCommands,
   validateCommand,
   History,
@@ -34,6 +37,8 @@ import { ensureFontAssets, fontLibraryFor } from "./fonts/embed";
 import { nodeFsFacade, uniqueTmp, writeAtomic, type FsFacade } from "./fs";
 import type { SystemFonts } from "./fonts/system";
 import { planPaste } from "./paste";
+import { buildEffectRasters } from "./render/effects-raster";
+import { buildExpandedOutlinePath } from "./render/expand-outline";
 import { imageSize, sniffImage } from "./render/images";
 import { renderPng } from "./render/png";
 import { pdfInfo } from "./pdf/pdf";
@@ -42,6 +47,7 @@ import {
   toVectorError,
   VectorError,
   type EditResult,
+  type ExpandOutlineResult,
   type GetNodeResult,
   type ResultOf,
   type SessionOperation,
@@ -77,6 +83,8 @@ const SESSION_OPS = new Set<string>([
   "importImage",
   "importPdf",
   "traceImage",
+  "replaceImageAsset",
+  "expandOutline",
   "pasteNodes",
   "renderPreview",
   "export",
@@ -227,6 +235,10 @@ export class DocumentSession {
         return this.importPdf(op);
       case "traceImage":
         return this.traceImage(op);
+      case "replaceImageAsset":
+        return this.replaceImageAsset(op);
+      case "expandOutline":
+        return this.expandOutline(op);
       case "pasteNodes":
         return this.pasteNodes(op);
       case "renderPreview":
@@ -609,14 +621,28 @@ export class DocumentSession {
     const includeReferences = op.includeReferences ?? false;
     let out: Uint8Array;
     switch (op.format) {
-      case "pdf":
-        out = await exportPdf(file.document, { assets: file.assets, fonts: fontLibraryFor(file), includeReferences });
+      case "pdf": {
+        const effectRasters = await buildEffectRasters(file, { dpi: 300, includeReferences, mode: "all" });
+        out = await exportPdf(file.document, {
+          assets: file.assets,
+          fonts: fontLibraryFor(file),
+          includeReferences,
+          ...(effectRasters ? { effectRasters } : {}),
+        });
         break;
-      case "svg":
+      }
+      case "svg": {
+        const effectRasters = await buildEffectRasters(file, { dpi: 300, includeReferences, mode: "outline-only" });
         out = new TextEncoder().encode(
-          exportSvg(file.document, { assets: file.assets, fonts: fontLibraryFor(file), includeReferences }),
+          exportSvg(file.document, {
+            assets: file.assets,
+            fonts: fontLibraryFor(file),
+            includeReferences,
+            ...(effectRasters ? { effectRasters } : {}),
+          }),
         );
         break;
+      }
       case "png": {
         const requested = op.dpi ?? 300;
         const { width, height } = file.document.page;
@@ -668,5 +694,104 @@ export class DocumentSession {
 
     const res = await this.edit(op.label ?? "Calco de imagen", cmds, { ids: [built.group.id] });
     return { ...res, groupId: built.group.id, stats: built.stats };
+  }
+
+  private async replaceImageAsset(op: Of<"replaceImageAsset">): Promise<EditResult> {
+    const found = findNode(this.doc, op.nodeId);
+    if (!found) throw new VectorError("NODE_NOT_FOUND", op.nodeId);
+    if (found.node.type !== "image") {
+      throw new VectorError("INVALID_OPERATION", `el nodo "${op.nodeId}" no es una imagen (es ${found.node.type})`);
+    }
+    const image = found.node;
+    const bytes = new Uint8Array(Buffer.from(op.imageData, "base64"));
+    if (bytes.byteLength === 0 || bytes.byteLength > 45 * 1024 * 1024) {
+      throw new VectorError("INVALID_IMAGE", "imagen vacía o excede el límite de 45 MB");
+    }
+    const { mime, ext } = sniffImage(bytes);
+    let px: { width: number; height: number };
+    try {
+      px = await imageSize(bytes);
+    } catch (e) {
+      throw new VectorError("INVALID_IMAGE", e instanceof VectorError ? e.detail : "cannot decode image");
+    }
+
+    const oldAsset = this.doc.assets[image.asset];
+    const base = (op.fileName ?? oldAsset?.name ?? image.name ?? "imagen").replace(/\.(png|jpe?g)$/i, "");
+    const assetId = newId();
+    const asset: Asset = {
+      id: assetId,
+      kind: "image",
+      mime,
+      path: `assets/${assetId}.${ext}`,
+      name: `${base}.${ext}`,
+      width: px.width,
+      height: px.height,
+    };
+
+    let width = image.width;
+    let height = image.height;
+    let transform = { ...image.transform };
+    if (op.crop) {
+      const m = fromTransform(image.transform);
+      const origin = applyToPoint(m, { x: op.crop.x * image.width, y: op.crop.y * image.height });
+      width = op.crop.width * image.width;
+      height = op.crop.height * image.height;
+      transform = { ...transform, x: origin.x, y: origin.y };
+    }
+
+    const cmds: Command[] = [{ type: "addAsset", asset }];
+    let ids: string[];
+    if (op.sourceAction === "replace") {
+      cmds.push({ type: "updateNode", id: image.id, patch: { asset: assetId, width, height, transform } });
+      ids = [image.id];
+    } else {
+      const nextNode = createImage(
+        assetId,
+        {
+          name: `${image.name ?? base} (sin fondo)`,
+          width,
+          height,
+          transform,
+          opacity: image.opacity,
+          fit: image.fit,
+          ...(image.effects ? { effects: image.effects } : {}),
+        },
+        this.doc.colorMode,
+      );
+      cmds.push({ type: "createNode", parentId: found.parent.id, index: found.index + 1, node: nextNode });
+      if (op.sourceAction === "hideOriginal") {
+        cmds.push({ type: "updateNode", id: image.id, patch: { visible: false } });
+      }
+      ids = [nextNode.id];
+    }
+
+    const r = await this.edit(op.label ?? "Quitar fondo", cmds, {
+      bytes: new Map([[assetId, bytes]]),
+      ids,
+    });
+    return { ...r, assetId };
+  }
+
+  private async expandOutline(op: Of<"expandOutline">): Promise<ExpandOutlineResult> {
+    const found = findNode(this.doc, op.nodeId);
+    if (!found) throw new VectorError("NODE_NOT_FOUND", op.nodeId);
+    const node = found.node;
+    const outline = op.outline ?? node.effects?.outline;
+    if (!outline) {
+      throw new VectorError("INVALID_OPERATION", `el nodo "${op.nodeId}" no tiene efecto de borde para expandir`);
+    }
+
+    const pathNode = await buildExpandedOutlinePath(this.file, op.nodeId, outline);
+    const cmds: Command[] = [
+      { type: "createNode", parentId: found.parent.id, index: found.index, node: pathNode },
+    ];
+    if (node.effects?.outline !== undefined) {
+      const rest = { ...node.effects };
+      delete rest.outline;
+      cmds.push({ type: "updateNode", id: node.id, patch: { effects: cleanEffects(rest) } });
+    }
+
+    const res = await this.edit(op.label ?? "Expandir contorno a trazado", cmds, { ids: [pathNode.id] });
+    return { ...res, pathId: pathNode.id };
   }
 }

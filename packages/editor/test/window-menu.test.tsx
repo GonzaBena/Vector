@@ -27,7 +27,7 @@ describe("Ventana menu", () => {
   it("sits between Imagen and Configuración", async () => {
     await renderApp();
     const names = within(nav()).getAllByRole("button").map((b) => b.textContent);
-    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Imagen", "Ventana", "Configuración", "Ayuda"]);
+    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Imagen", "Efectos", "Ventana", "Configuración", "Ayuda"]);
   });
 
   it("lists the sections, checked while shown, and a reset", async () => {

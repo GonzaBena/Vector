@@ -14,7 +14,7 @@ const TOOLS = [
   "get_document_summary", "get_node",
   "create_node", "update_node", "delete_node", "group_nodes", "reorder_node", "resize_page",
   "list_variables", "add_variable", "set_variable", "bind_variable",
-  "undo", "redo", "render_preview", "export", "import_image", "import_pdf", "trace_image",
+  "undo", "redo", "render_preview", "export", "import_image", "import_pdf", "trace_image", "expand_outline",
   "list_global_templates", "list_cloud_projects", "open_cloud_project", "new_from_global_template", "save_global_template",
 ];
 
@@ -35,7 +35,7 @@ describe("tools (local backend)", () => {
     const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts() })));
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS].sort());
-    expect(tools).toHaveLength(29);
+    expect(tools).toHaveLength(30);
     const create = tools.find((t) => t.name === "create_node")!;
     expect(create.description).toMatch(/mm/);
     expect(create.description).toMatch(/absolut/);

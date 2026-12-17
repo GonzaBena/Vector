@@ -2,6 +2,7 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 import {
   findNode,
   FontLibrary,
+  maxEffectMarginMm,
   renderToContext,
   resolveDocument,
   summarizeDocument,
@@ -169,7 +170,7 @@ export async function renderPng(
     const node = findSummary(summarizeDocument(doc, fonts).layers, opts.nodeId);
     if (!node || !node.bounds) throw new VectorError("NODE_NOT_FOUND", opts.nodeId);
     const found = findNode(resolved, opts.nodeId)?.node;
-    const margin = NODE_MARGIN_MM + (found ? maxHalfStroke(found) : 0);
+    const margin = NODE_MARGIN_MM + (found ? maxHalfStroke(found) + maxEffectMarginMm(found) : 0);
     const b = node.bounds;
     region = {
       x: b.x - margin,
@@ -228,23 +229,26 @@ export async function renderPng(
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext("2d");
   ctx.transform(scale, 0, 0, scale, -region.x * scale, -region.y * scale);
+  const makeLayer = (w: number, h: number) => {
+    const surface = createCanvas(w, h);
+    const g = surface.getContext("2d");
+    const clear = () => {
+      g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, w, h);
+      g.restore();
+    };
+    return { ctx: g, image: surface, width: w, height: h, clear };
+  };
   renderToContext(ctx, doc, {
     fonts,
     images,
     references,
     ...(opts.includeReferences !== undefined ? { includeReferences: opts.includeReferences } : {}),
     background: opts.background === undefined ? WHITE : opts.background,
-    layer: () => {
-      const surface = createCanvas(width, height);
-      const g = surface.getContext("2d");
-      const clear = () => {
-        g.save();
-        g.setTransform(1, 0, 0, 1, 0, 0);
-        g.clearRect(0, 0, width, height);
-        g.restore();
-      };
-      return { ctx: g, image: surface, width, height, clear };
-    },
+    maxEffectPx: maxPx,
+    layer: () => makeLayer(width, height),
+    scratchLayer: (w, h) => makeLayer(w, h),
   });
 
   return { png: new Uint8Array(await canvas.encode("png")), width, height, dpi };

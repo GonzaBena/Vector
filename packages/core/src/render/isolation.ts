@@ -1,4 +1,5 @@
 import type { SceneNode, Style } from "../model/types";
+import { hasActiveEffects } from "./effects";
 
 /** A fill and a stroke that both show: they overlap along the inner half of the stroke. */
 const paintsTwice = (style: Style): boolean =>
@@ -14,6 +15,7 @@ const drawn = (node: SceneNode, includeReferences: boolean): boolean =>
  * is not), or when its only drawn child is.
  */
 function overlapsItself(node: SceneNode, includeReferences: boolean): boolean {
+  if (hasActiveEffects(node)) return true;
   if (node.type === "group") {
     const kids = (node.clip ? node.children.slice(1) : node.children).filter((k) => drawn(k, includeReferences));
     return kids.length > 1 || (kids.length === 1 && overlapsItself(kids[0]!, includeReferences));

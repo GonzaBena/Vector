@@ -55,6 +55,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["object.show", "Mostrar"],
   ],
   imagen: [],
+  efectos: [],
   ventana: [],
   configuracion: [
     ["settings.preferences", "Preferencias…", "Ctrl+,"],
@@ -79,6 +80,8 @@ export const MENU_SEPARATORS: ReadonlySet<string> = new Set([
   "edit.selectAll",
   "view.rulers",
   "view.panel",
+  "image.removeBackground",
+  "effects.expandOutline",
   "window.reset",
   "settings.server",
 ]);

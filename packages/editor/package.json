@@ -11,6 +11,7 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@imgly/background-removal": "^1.7.0",
     "@vector/core": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

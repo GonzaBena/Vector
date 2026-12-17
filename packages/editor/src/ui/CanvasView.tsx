@@ -33,7 +33,7 @@ import { BLINK_MS, registerTextEditing, TextEditing, withRawText } from "../edit
 import { listFonts, uploadFont } from "../net/api";
 import { artboardTool } from "../tools/artboard";
 import { handTool } from "../tools/hand";
-import { nodesTool } from "../tools/nodes";
+import { deepestHit, nodesTool } from "../tools/nodes";
 import { penTool } from "../tools/pen";
 import { HIT_PX, onDoubleClickNode, selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
@@ -690,13 +690,16 @@ function mountSurface(m: Mount): () => void {
       });
       return;
     }
-    const hit = hitTest(
-      doc,
-      p.page,
-      HIT_PX / vp.pxPerMm(),
-      measureText,
-      m.selection.scope !== null ? { scope: m.selection.scope } : {},
-    );
+    const hit =
+      activeTool()?.id === "nodes"
+        ? deepestHit(doc, p.page, HIT_PX / vp.pxPerMm(), measureText)
+        : hitTest(
+            doc,
+            p.page,
+            HIT_PX / vp.pxPerMm(),
+            measureText,
+            m.selection.scope !== null ? { scope: m.selection.scope } : {},
+          );
     if (hit !== null) {
       if (!m.selection.ids.includes(hit) && isSelectable(doc, hit)) m.selection.set([hit]);
       const state = { doc: store.getSnapshot(), view: view.getSnapshot(), selection: m.selection.ids };

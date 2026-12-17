@@ -78,6 +78,69 @@ export function moveDrag(
   return { commands, guides };
 }
 
+/**
+ * The commands of resizing `ids` by dragging `handle` (starting at page point `anchor`) from `from`
+ * to `e` (Shift: keep ratio, Alt: from center, Ctrl: scale box text) and the landed snap guides.
+ * Also used by the Nodes tool for selected images.
+ */
+export function resizeDrag(
+  doc: VectorDocument,
+  ids: string[],
+  handle: Handle,
+  anchor: Point,
+  from: Point,
+  e: ToolPointer,
+  ctx: Pick<ToolContext, "measureText">,
+  snapper: Snapper | null,
+): { commands: Command[]; guides: Guide[] } {
+  const opts = { keepRatio: e.shift, fromCenter: e.alt, measureText: ctx.measureText, scaleBoxText: e.ctrl };
+  // The dragged handle's own point snaps; the resize follows from the snapped point.
+  let to = e.page;
+  let guides: Guide[] = [];
+  if (snapper) {
+    const h = { x: anchor.x + e.page.x - from.x, y: anchor.y + e.page.y - from.y };
+    const s = snapper.point(h, e);
+    to = { x: e.page.x + s.p.x - h.x, y: e.page.y + s.p.y - h.y };
+    guides = s.guides;
+  }
+  const commands = resizeCommands(doc, ids, handle, from, to, opts);
+  if (guides.length > 0) {
+    // Only the guides the resized selection really lands on (ratio, center and rotation may move it elsewhere).
+    const after = applyCommand(doc, { type: "batch", commands }).doc;
+    const sel = selectionBox(after, ids, ctx.measureText);
+    guides = sel ? landedGuides(guides, movedBounds(sel, 0, 0)) : [];
+  }
+  return { commands, guides };
+}
+
+/**
+ * The commands of rotating `ids` around `center` from `from` to `e` (Shift: 15° steps) and the
+ * angle label to show. Also used by the Nodes tool for selected images.
+ */
+export function rotateDrag(
+  doc: VectorDocument,
+  ids: string[],
+  center: Point,
+  rotation: number,
+  from: Point,
+  e: ToolPointer,
+): { commands: Command[]; label: string } {
+  const angle = (p: Point) => (Math.atan2(p.y - center.y, p.x - center.x) * 180) / Math.PI;
+  let deg = normalize(angle(e.page) - angle(from));
+  if (e.shift) deg = Math.round((rotation + deg) / ROTATE_STEP) * ROTATE_STEP - rotation;
+  const commands = deg === 0 ? [] : rotateCommands(doc, ids, center, deg);
+  return { commands, label: degrees(normalize(rotation + deg)) };
+}
+
+/** The hover cursor for a selection frame: resize arrow on handles, rotate on the circle, move inside. */
+export function frameCursor(sel: { box: Box; matrix: Matrix }, screen: Point, viewport: ToolContext["viewport"]): string {
+  const g = frameGeometry(sel, viewport);
+  const handle = handleAt(g, screen);
+  if (handle === "rotate") return ROTATE_CURSOR;
+  if (handle !== null) return handleCursor(handle, sel.matrix);
+  return insideFrame(g, screen, HIT_PX) ? "move" : "default";
+}
+
 /** The page-aligned bounds of a selection frame moved by (dx, dy). */
 function movedBounds(sel: { box: Box; matrix: Matrix }, dx: number, dy: number): Box {
   const { box, matrix } = sel;
@@ -202,33 +265,10 @@ export function selectTool(options: SelectOptions = {}): Tool {
     switch (g.kind) {
       case "move":
         return { ...moveDrag(doc, g.ids, from, e, ctx, snapper), label: null };
-      case "resize": {
-        const opts = { keepRatio: e.shift, fromCenter: e.alt, measureText: ctx.measureText, scaleBoxText: e.ctrl };
-        // The dragged handle's own point snaps; the resize follows from the snapped point.
-        let to = e.page;
-        let guides: Guide[] = [];
-        if (snapper) {
-          const h = { x: g.anchor.x + e.page.x - from.x, y: g.anchor.y + e.page.y - from.y };
-          const s = snapper.point(h, e);
-          to = { x: e.page.x + s.p.x - h.x, y: e.page.y + s.p.y - h.y };
-          guides = s.guides;
-        }
-        const commands = resizeCommands(doc, g.ids, g.handle, from, to, opts);
-        if (guides.length > 0) {
-          // Only the guides the resized selection really lands on (ratio, center and rotation may move it elsewhere).
-          const after = applyCommand(doc, { type: "batch", commands }).doc;
-          const sel = selectionBox(after, g.ids, ctx.measureText);
-          guides = sel ? landedGuides(guides, movedBounds(sel, 0, 0)) : [];
-        }
-        return { commands, label: null, guides };
-      }
-      case "rotate": {
-        const angle = (p: Point) => (Math.atan2(p.y - g.center.y, p.x - g.center.x) * 180) / Math.PI;
-        let deg = normalize(angle(e.page) - angle(from));
-        if (e.shift) deg = Math.round((g.rotation + deg) / ROTATE_STEP) * ROTATE_STEP - g.rotation;
-        const commands = deg === 0 ? [] : rotateCommands(doc, g.ids, g.center, deg);
-        return { commands, label: degrees(normalize(g.rotation + deg)), guides: [] };
-      }
+      case "resize":
+        return { ...resizeDrag(doc, g.ids, g.handle, g.anchor, from, e, ctx, snapper), label: null };
+      case "rotate":
+        return { ...rotateDrag(doc, g.ids, g.center, g.rotation, from, e), guides: [] };
     }
   };
 
@@ -244,12 +284,7 @@ export function selectTool(options: SelectOptions = {}): Tool {
       const ids = ctx.selection.ids;
       if (h.screen === null || doc === null || ids.length === 0) return "default";
       const sel = selectionBox(doc, [...ids], ctx.measureText);
-      if (sel === null) return "default";
-      const g = frameGeometry(sel, ctx.viewport);
-      const handle = handleAt(g, h.screen);
-      if (handle === "rotate") return ROTATE_CURSOR;
-      if (handle !== null) return handleCursor(handle, sel.matrix);
-      return insideFrame(g, h.screen, HIT_PX) ? "move" : "default";
+      return sel === null ? "default" : frameCursor(sel, h.screen, ctx.viewport);
     },
 
     onPointerDown(e, ctx) {

@@ -198,10 +198,11 @@ export function ungroupCommands(doc: VectorDocument, groupId: string): Command {
   return { type: "batch", label: "ungroup", commands };
 }
 
-/** Converts every node fill/stroke and color variable to `mode`, and sets the document's color mode. */
+/** Converts every node fill/stroke, effect color and color variable to `mode`, and sets the document's color mode. */
 export function colorModeCommands(doc: VectorDocument, mode: ColorMode): Command {
   const commands: Command[] = [];
   walkNodes(doc, (node) => {
+    const patch: Record<string, unknown> = {};
     const { fill, stroke } = node.style;
     const style: Record<string, unknown> = {};
     if (fill) {
@@ -212,7 +213,35 @@ export function colorModeCommands(doc: VectorDocument, mode: ColorMode): Command
       const next = convertColor(stroke.color, mode);
       if (next !== stroke.color) style.stroke = { ...stroke, color: next };
     }
-    if (Object.keys(style).length > 0) commands.push({ type: "updateNode", id: node.id, patch: { style } });
+    if (Object.keys(style).length > 0) patch.style = style;
+    if (node.effects) {
+      let changed = false;
+      const fx = { ...node.effects };
+      if (fx.outline) {
+        const nextColor = convertColor(fx.outline.color, mode);
+        const nextFill = fx.outline.fill ? convertColor(fx.outline.fill, mode) : null;
+        if (nextColor !== fx.outline.color || nextFill !== fx.outline.fill) {
+          fx.outline = { ...fx.outline, color: nextColor, fill: nextFill };
+          changed = true;
+        }
+      }
+      if (fx.dropShadow) {
+        const nextColor = convertColor(fx.dropShadow.color, mode);
+        if (nextColor !== fx.dropShadow.color) {
+          fx.dropShadow = { ...fx.dropShadow, color: nextColor };
+          changed = true;
+        }
+      }
+      if (fx.outerGlow) {
+        const nextColor = convertColor(fx.outerGlow.color, mode);
+        if (nextColor !== fx.outerGlow.color) {
+          fx.outerGlow = { ...fx.outerGlow, color: nextColor };
+          changed = true;
+        }
+      }
+      if (changed) patch.effects = fx;
+    }
+    if (Object.keys(patch).length > 0) commands.push({ type: "updateNode", id: node.id, patch });
   });
   for (const v of doc.variables) {
     if (v.type !== "color") continue;

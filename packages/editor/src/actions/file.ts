@@ -1,4 +1,4 @@
-import type { ColorMode, Point } from "@vector/core";
+import type { ColorMode, EffectKind, Point } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
 import {
   ApiError,
@@ -42,7 +42,9 @@ export type DialogState =
   | { kind: "preferences" }
   | { kind: "canvasSize" }
   | { kind: "imageSize" }
+  | { kind: "removeBackground" }
   | { kind: "imageTrace" }
+  | { kind: "effects"; tab: EffectKind }
   | { kind: "server" }
   | { kind: "cloud" }
   | { kind: "cloudConflict"; item: CloudIndexEntry }

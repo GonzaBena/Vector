@@ -29,6 +29,14 @@ export function registerImageActions(r: ActionRegistry, flows: FileFlows): void 
     run: () => flows.show({ kind: "imageSize" }),
   });
   r.register({
+    id: "image.removeBackground",
+    label: "Quitar fondo…",
+    menu: "imagen",
+    enabled: (s) => selectedImageId(s) !== null,
+    title: (s) => (selectedImageId(s) === null ? "Seleccioná una imagen para quitarle el fondo" : undefined),
+    run: () => flows.show({ kind: "removeBackground" }),
+  });
+  r.register({
     id: "image.trace",
     label: "Calco de imagen…",
     menu: "imagen",

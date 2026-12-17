@@ -46,6 +46,64 @@ export const StyleSchema = z.object({
   stroke: StrokeSchema.nullable(),
 });
 
+export const OutlineEffectSchema = z.object({
+  enabled: z.boolean(),
+  /** Border thickness in mm. */
+  width: nonNeg,
+  /** Border color (RGB or CMYK, with alpha). */
+  color: ColorSchema,
+  /** Distance (gap) from the object/silhouette edge to the border inner edge, in mm. */
+  distance: nonNeg,
+  /** Optional fill color for the space between the object/silhouette and the border (null = transparent). */
+  fill: ColorSchema.nullable(),
+});
+
+export const BlurEffectSchema = z.object({
+  enabled: z.boolean(),
+  /** Gaussian blur radius in mm. */
+  radius: nonNeg,
+});
+
+export const DropShadowEffectSchema = z.object({
+  enabled: z.boolean(),
+  offsetX: z.number(),
+  offsetY: z.number(),
+  /** Blur radius in mm. */
+  blur: nonNeg,
+  /** Shadow color (alpha controls shadow opacity). */
+  color: ColorSchema,
+});
+
+export const OuterGlowEffectSchema = z.object({
+  enabled: z.boolean(),
+  /** Glow blur radius in mm. */
+  blur: nonNeg,
+  /** Solid expansion before blur in mm. */
+  spread: nonNeg,
+  /** Glow color (alpha controls glow intensity). */
+  color: ColorSchema,
+});
+
+export const ColorAdjustEffectSchema = z.object({
+  enabled: z.boolean(),
+  /** Brightness adjustment (-100 to 100, 0 = unchanged). */
+  brightness: z.number().min(-100).max(100),
+  /** Contrast adjustment (-100 to 100, 0 = unchanged). */
+  contrast: z.number().min(-100).max(100),
+  /** Saturation adjustment (-100 to 100, 0 = unchanged). */
+  saturation: z.number().min(-100).max(100),
+  /** Grayscale amount (0 to 100, 0 = unchanged). */
+  grayscale: pct,
+});
+
+export const NodeEffectsSchema = z.object({
+  outline: OutlineEffectSchema.optional(),
+  blur: BlurEffectSchema.optional(),
+  dropShadow: DropShadowEffectSchema.optional(),
+  outerGlow: OuterGlowEffectSchema.optional(),
+  colorAdjust: ColorAdjustEffectSchema.optional(),
+});
+
 export const BindingPropertySchema = z.enum([
   "style.fill",
   "style.stroke.color",
@@ -75,6 +133,7 @@ const nodeBase = {
   visible: z.boolean(),
   locked: z.boolean(),
   style: StyleSchema,
+  effects: NodeEffectsSchema.optional(),
   bindings: z.array(BindingSchema),
 };
 

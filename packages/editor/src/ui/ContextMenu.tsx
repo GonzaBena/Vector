@@ -249,6 +249,23 @@ export function orderSubmenu(registry: ActionRegistry, state: EditorState, ctx: 
   };
 }
 
+/** "Efectos" submenu for selected object(s). */
+export function effectsSubmenu(registry: ActionRegistry, state: EditorState, ctx: ActionContext): ContextMenuItem {
+  const main = ["effects.outline", "effects.blur", "effects.dropShadow", "effects.outerGlow", "effects.colorAdjust"]
+    .map((id) => actionEntry(registry, id, state, ctx))
+    .filter((x): x is ContextMenuItem => x !== null);
+  const tail = ["effects.expandOutline", "effects.clearAll"]
+    .map((id) => actionEntry(registry, id, state, ctx))
+    .filter((x): x is ContextMenuItem => x !== null);
+  const submenu: ContextMenuEntry[] = tail.length > 0 ? [...main, { kind: "separator" }, ...tail] : main;
+  return {
+    id: "ctx.effects",
+    label: "Efectos",
+    disabled: main.every((e) => e.disabled),
+    submenu,
+  };
+}
+
 /** Standard context menu items for selected object(s) on the canvas. */
 export function objectContextItems(
   registry: ActionRegistry,
@@ -257,12 +274,15 @@ export function objectContextItems(
 ): ContextMenuEntry[] {
   const pick = (ids: string[]) =>
     ids.map((id) => actionEntry(registry, id, state, ctx)).filter((x): x is ContextMenuItem => x !== null);
+  const removeBgItem = actionEntry(registry, "image.removeBackground", state, ctx);
   const traceItem = actionEntry(registry, "image.trace", state, ctx);
   return [
     ...pick(["edit.cut", "edit.copy", "edit.paste", "edit.pasteInPlace", "edit.duplicate", "edit.delete"]),
     { kind: "separator" },
     ...pick(["object.group", "object.ungroup", "object.clip", "object.releaseClip", "object.toPath"]),
+    ...(removeBgItem && !removeBgItem.disabled ? [removeBgItem] : []),
     ...(traceItem && !traceItem.disabled ? [traceItem] : []),
+    effectsSubmenu(registry, state, ctx),
     orderSubmenu(registry, state, ctx),
     { kind: "separator" },
     ...pick(["object.lock", "object.hide"]),

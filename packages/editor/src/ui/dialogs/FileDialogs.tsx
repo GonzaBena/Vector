@@ -7,8 +7,10 @@ import type { ViewState } from "../../view/view-state";
 import { CanvasSizeDialog } from "./CanvasSizeDialog";
 import { ColorModeDialog } from "./ColorModeDialog";
 import { DocumentDialog } from "./DocumentDialog";
+import { EffectsDialog } from "./EffectsDialog";
 import { ImageSizeDialog } from "./ImageSizeDialog";
 import { ImageTraceDialog } from "./ImageTraceDialog";
+import { RemoveBackgroundDialog } from "./RemoveBackgroundDialog";
 import { DropPdfDialog } from "./DropPdfDialog";
 import { FileChangedDialog } from "./FileChangedDialog";
 import { ExportDialog } from "./ExportDialog";
@@ -88,8 +90,12 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
       return <CanvasSizeDialog flows={flows} view={view} />;
     case "imageSize":
       return <ImageSizeDialog flows={flows} selection={selection} />;
+    case "removeBackground":
+      return <RemoveBackgroundDialog flows={flows} selection={selection} />;
     case "imageTrace":
       return <ImageTraceDialog flows={flows} selection={selection} />;
+    case "effects":
+      return <EffectsDialog key={d.tab} flows={flows} selection={selection} initialTab={d.tab} />;
     case "preferences":
       return <PreferencesDialog flows={flows} view={view} />;
     case "server":

@@ -1,12 +1,27 @@
-import { toCssColor } from "../color";
+import { cmykToRgb, toCssColor, type Color } from "../color";
+import type { Box } from "../geometry/bounds";
 import { fromTransform, IDENTITY, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, type Subpath } from "../geometry/shapes";
 import { toSvgPathData } from "../geometry/svgpath";
-import type { GroupNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
+import type { GroupNode, NodeEffects, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
+import {
+  hasActiveEffects,
+  isBlurActive,
+  isColorAdjustActive,
+  isDropShadowActive,
+  isOuterGlowActive,
+  isOutlineActive,
+} from "../render/effects";
 import type { FontLibrary } from "../text/fonts";
 import type { TextLayout } from "../text/layout";
 import { encodeBase64 } from "../util/base64";
 import { resolveDocument } from "../variables/resolve";
+
+/** Pre-rasterized PNG for a node with live effects, with `bounds` in the node's parent coordinate space (mm). */
+export type EffectRaster = {
+  png: Uint8Array;
+  bounds: Box;
+};
 
 export type ExportOptions = {
   /** Asset bytes keyed by asset id. */
@@ -14,6 +29,8 @@ export type ExportOptions = {
   fonts?: FontLibrary;
   /** Draw reference nodes as dashed placeholders. Default false. */
   includeReferences?: boolean;
+  /** Optional pre-rasterized effect layers keyed by `node.id` (provided by server exporters for exact parity). */
+  effectRasters?: Map<string, EffectRaster>;
 };
 
 export type ExportErrorCode = "MISSING_ASSET" | "UNSUPPORTED_ASSET" | "MISSING_FONT";
@@ -89,8 +106,127 @@ function outlineOf(node: SceneNode, ctx: Ctx): Subpath[] | null {
   return nodeToSubpaths(node);
 }
 
-function renderNode(node: SceneNode, ctx: Ctx): string {
-  if (!node.visible) return "";
+function hexAndAlpha(c: Color): { hex: string; alpha: number } {
+  const r = c.space === "cmyk" ? cmykToRgb(c) : c;
+  const h = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+  return { hex: `#${h(r.r)}${h(r.g)}${h(r.b)}`, alpha: r.a };
+}
+
+/** Builds a native SVG `<filter>` representing `fx` in mm user units, and returns its id. */
+function pushSvgEffectFilter(nodeId: string, fx: NodeEffects, ctx: Ctx): string {
+  const id = `fx-${esc(nodeId)}`;
+  const prims: string[] = [];
+  let cur = "SourceGraphic";
+
+  // 1. Color adjustments
+  if (isColorAdjustActive(fx.colorAdjust)) {
+    const ca = fx.colorAdjust;
+    if (ca.saturation !== 0) {
+      const sat = Math.max(0, 1 + ca.saturation / 100);
+      prims.push(`<feColorMatrix in="${cur}" type="saturate" values="${num(sat)}" result="fx_sat"/>`);
+      cur = "fx_sat";
+    }
+    if (ca.grayscale > 0) {
+      const sat = Math.max(0, 1 - ca.grayscale / 100);
+      prims.push(`<feColorMatrix in="${cur}" type="saturate" values="${num(sat)}" result="fx_gray"/>`);
+      cur = "fx_gray";
+    }
+    if (ca.brightness !== 0 || ca.contrast !== 0) {
+      const b = Math.max(0, 1 + ca.brightness / 100);
+      const c = Math.max(0, 1 + ca.contrast / 100);
+      const slope = b * c;
+      const intercept = 0.5 * (1 - c);
+      prims.push(
+        `<feComponentTransfer in="${cur}" result="fx_bc">` +
+          `<feFuncR type="linear" slope="${num(slope)}" intercept="${num(intercept)}"/>` +
+          `<feFuncG type="linear" slope="${num(slope)}" intercept="${num(intercept)}"/>` +
+          `<feFuncB type="linear" slope="${num(slope)}" intercept="${num(intercept)}"/>` +
+          `</feComponentTransfer>`,
+      );
+      cur = "fx_bc";
+    }
+  }
+
+  // 2. Contour outline (approximate rounded dilation using morphology + blur + alpha threshold)
+  if (isOutlineActive(fx.outline)) {
+    const ol = fx.outline;
+    const baseRef = cur;
+    const layers: string[] = [];
+    const outerR = ol.distance + ol.width;
+    if (ol.width > 0 && ol.color.a > 0) {
+      const { hex, alpha } = hexAndAlpha(ol.color);
+      prims.push(`<feMorphology in="${baseRef}" operator="dilate" radius="${num(outerR)}" result="fx_ol_out"/>`);
+      if (ol.distance > 0) {
+        prims.push(`<feMorphology in="${baseRef}" operator="dilate" radius="${num(ol.distance)}" result="fx_ol_in"/>`);
+        prims.push(`<feComposite in="fx_ol_out" in2="fx_ol_in" operator="out" result="fx_ol_ring"/>`);
+      } else {
+        prims.push(`<feComposite in="fx_ol_out" in2="${baseRef}" operator="over" result="fx_ol_ring"/>`);
+      }
+      prims.push(`<feFlood flood-color="${hex}" flood-opacity="${num(alpha)}" result="fx_ol_col"/>`);
+      prims.push(`<feComposite in="fx_ol_col" in2="fx_ol_ring" operator="in" result="fx_ol_stroke"/>`);
+      layers.push("fx_ol_stroke");
+    }
+    if (ol.fill && ol.fill.a > 0) {
+      const { hex, alpha } = hexAndAlpha(ol.fill);
+      if (ol.distance > 0) {
+        prims.push(`<feMorphology in="${baseRef}" operator="dilate" radius="${num(ol.distance)}" result="fx_ol_fillmask"/>`);
+      } else {
+        prims.push(`<feComposite in="${baseRef}" in2="${baseRef}" operator="over" result="fx_ol_fillmask"/>`);
+      }
+      prims.push(`<feFlood flood-color="${hex}" flood-opacity="${num(alpha)}" result="fx_ol_fcol"/>`);
+      prims.push(`<feComposite in="fx_ol_fcol" in2="fx_ol_fillmask" operator="in" result="fx_ol_fill"/>`);
+      layers.push("fx_ol_fill");
+    }
+    layers.push(baseRef);
+    prims.push(`<feMerge result="fx_outlined">${layers.map((l) => `<feMergeNode in="${l}"/>`).join("")}</feMerge>`);
+    cur = "fx_outlined";
+  }
+
+  // 3. Gaussian blur
+  if (isBlurActive(fx.blur)) {
+    prims.push(`<feGaussianBlur in="${cur}" stdDeviation="${num(fx.blur.radius)}" result="fx_blur"/>`);
+    cur = "fx_blur";
+  }
+
+  // 4. Outer glow & Drop shadow
+  const hasGlow = isOuterGlowActive(fx.outerGlow);
+  const hasShadow = isDropShadowActive(fx.dropShadow);
+  if (hasGlow || hasShadow) {
+    const contentRef = cur;
+    const mergeNodes: string[] = [];
+    if (hasShadow) {
+      const s = fx.dropShadow!;
+      const { hex, alpha } = hexAndAlpha(s.color);
+      prims.push(`<feOffset in="${contentRef}" dx="${num(s.offsetX)}" dy="${num(s.offsetY)}" result="fx_sh_off"/>`);
+      prims.push(`<feGaussianBlur in="fx_sh_off" stdDeviation="${num(s.blur)}" result="fx_sh_blur"/>`);
+      prims.push(`<feFlood flood-color="${hex}" flood-opacity="${num(alpha)}" result="fx_sh_col"/>`);
+      prims.push(`<feComposite in="fx_sh_col" in2="fx_sh_blur" operator="in" result="fx_shadow"/>`);
+      mergeNodes.push("fx_shadow");
+    }
+    if (hasGlow) {
+      const gl = fx.outerGlow!;
+      const { hex, alpha } = hexAndAlpha(gl.color);
+      let glowSrc = contentRef;
+      if (gl.spread > 0) {
+        prims.push(`<feMorphology in="${glowSrc}" operator="dilate" radius="${num(gl.spread)}" result="fx_gl_sp"/>`);
+        glowSrc = "fx_gl_sp";
+      }
+      prims.push(`<feGaussianBlur in="${glowSrc}" stdDeviation="${num(gl.blur)}" result="fx_gl_blur"/>`);
+      prims.push(`<feFlood flood-color="${hex}" flood-opacity="${num(alpha)}" result="fx_gl_col"/>`);
+      prims.push(`<feComposite in="fx_gl_col" in2="fx_gl_blur" operator="in" result="fx_glow"/>`);
+      mergeNodes.push("fx_glow");
+    }
+    mergeNodes.push(contentRef);
+    prims.push(`<feMerge result="fx_final">${mergeNodes.map((n) => `<feMergeNode in="${n}"/>`).join("")}</feMerge>`);
+  }
+
+  ctx.defs.push(
+    `<filter id="${id}" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">${prims.join("")}</filter>`,
+  );
+  return id;
+}
+
+function renderNodeBody(node: SceneNode, ctx: Ctx): string {
   switch (node.type) {
     case "group":
       return renderGroup(node, ctx);
@@ -122,6 +258,26 @@ function renderNode(node: SceneNode, ctx: Ctx): string {
       return `<path d="${toSvgPathData(outline)}"${styleAttrs(node.style)}${xformAttrs(node)}/>`;
     }
   }
+}
+
+function renderNode(node: SceneNode, ctx: Ctx): string {
+  if (!node.visible) return "";
+  if (hasActiveEffects(node)) {
+    const raster = ctx.opts.effectRasters?.get(node.id);
+    if (raster) {
+      const op = node.opacity !== 1 ? ` opacity="${num(node.opacity)}"` : "";
+      const b = raster.bounds;
+      return (
+        `<image href="data:image/png;base64,${encodeBase64(raster.png)}" x="${num(b.x)}" y="${num(b.y)}" ` +
+        `width="${num(b.width)}" height="${num(b.height)}" preserveAspectRatio="none"${op}/>`
+      );
+    }
+    const body = renderNodeBody(node, ctx);
+    if (!body) return "";
+    const filterId = pushSvgEffectFilter(node.id, node.effects!, ctx);
+    return `<g filter="url(#${filterId})">${body}</g>`;
+  }
+  return renderNodeBody(node, ctx);
 }
 
 function renderGroup(g: GroupNode, ctx: Ctx): string {

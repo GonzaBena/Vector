@@ -1,4 +1,5 @@
 import {
+  applyToPoint,
   cornerRadiusCommands,
   cornerWidgets,
   deleteNodesCommands,
@@ -15,11 +16,13 @@ import {
   hitTest,
   pathHit,
   rectCornerOf,
+  selectionBox,
   setNodeKindCommands,
   type Box,
   type Command,
   type Corner,
   type Guide,
+  type Handle,
   type HandleRef,
   type NodeRef,
   type Point,
@@ -28,9 +31,11 @@ import {
 } from "@vector/core";
 import { execEdit } from "../edit/run-edit";
 import type { Snapper } from "../edit/snapper";
+import { handleCursor, ROTATE_CURSOR } from "../view/cursors";
+import { frameGeometry, handleAt, sizeLabel } from "../view/handles";
 import { nodeKey, nodesOverlay } from "./nodes-overlay";
-import { HIT_PX, moveDrag } from "./select";
-import type { Tool, ToolContext, ToolPointer } from "./types";
+import { frameCursor, HIT_PX, moveDrag, resizeDrag, rotateDrag } from "./select";
+import type { MeasureText, Tool, ToolContext, ToolPointer } from "./types";
 
 /** A drag shorter than this (screen px, both axes) is a click. */
 const CLICK_PX = 3;
@@ -46,9 +51,17 @@ type Grab =
   | { kind: "corner"; id: string; grabbed: Corner; corners: Corner[]; start: number; selected: boolean }
   | { kind: "marquee"; base: Sel[] }
   /** A press on an object's body (or a segment, `move` there): a drag moves `ids` whole. */
-  | { kind: "object"; ids: string[] };
+  | { kind: "object"; ids: string[]; frame?: boolean }
+  /** Image selection frame handles: resize and rotate behave just like the Select tool. */
+  | { kind: "resize"; ids: string[]; handle: Handle; anchor: Point }
+  | { kind: "rotate"; ids: string[]; center: Point; rotation: number };
 /** What a press without a drag does. */
-type Click = { kind: "toggle" | "only"; node: Sel } | { kind: "type"; node: Sel } | { kind: "clear" } | null;
+type Click =
+  | { kind: "toggle" | "only"; node: Sel }
+  | { kind: "type"; node: Sel }
+  | { kind: "toggleObject" | "onlyObject"; id: string }
+  | { kind: "clear" }
+  | null;
 
 const boxOf = (a: Point, b: Point): Box => ({
   x: Math.min(a.x, b.x),
@@ -61,6 +74,7 @@ const sameNode = (a: Sel, b: Sel) => a.id === b.id && a.ref.subpath === b.ref.su
 
 /** Whether `id` can be edited node by node: a path, a line, or a rect without size or radius bindings. */
 const editsNodes = (doc: VectorDocument, id: string) => editsAsPath(doc, id) && isEditable(doc, id);
+const isImage = (doc: VectorDocument, id: string) => findNode(doc, id)?.node.type === "image";
 
 /**
  * The objects the tool works on for the selection `ids`: each id, and for a group everything inside
@@ -88,12 +102,12 @@ function movers(ctx: ToolContext, id: string): string[] {
 }
 
 /** The deepest object under `p`, going into groups without entering them (locked ones are never picked). */
-function deepest(doc: VectorDocument, p: Point, tol: number, ctx: ToolContext): string | null {
-  let hit = hitTest(doc, p, tol, ctx.measureText);
+export function deepestHit(doc: VectorDocument, p: Point, tol: number, measureText: MeasureText): string | null {
+  let hit = hitTest(doc, p, tol, measureText);
   for (;;) {
     const node = hit === null ? null : findNode(doc, hit)?.node;
     if (!node || node.type !== "group") return hit;
-    hit = hitTest(doc, p, tol, ctx.measureText, { scope: node.id });
+    hit = hitTest(doc, p, tol, measureText, { scope: node.id });
   }
 }
 
@@ -112,6 +126,7 @@ export function nodesTool(): Tool {
   let click: Click = null;
   let dragging = false;
   let unwatch: (() => void) | null = null;
+  let held: string | null = null;
   let snapper: Snapper | null = null;
   /** The objects the gesture edits. */
   let ids: string[] = [];
@@ -125,6 +140,7 @@ export function nodesTool(): Tool {
     grab = null;
     click = null;
     dragging = false;
+    held = null;
     snapper = null;
     ids = [];
   };
@@ -138,6 +154,13 @@ export function nodesTool(): Tool {
 
   /** The selected path and line objects that can still be edited. */
   const targets = (doc: VectorDocument, ctx: ToolContext) => reach(doc, ctx.selection.ids).filter((id) => editsNodes(doc, id));
+
+  /** Selection frame when the selection is made solely of editable images (behaves like Select). */
+  const imageFrame = (doc: VectorDocument, ctx: ToolContext) => {
+    const selIds = ctx.selection.ids;
+    if (selIds.length === 0 || !selIds.every((id) => isImage(doc, id) && isEditable(doc, id))) return null;
+    return selectionBox(doc, [...selIds], ctx.measureText);
+  };
 
   /**
    * Drops the selected nodes that no longer exist (or whose object is no longer selected), and all
@@ -181,14 +204,14 @@ export function nodesTool(): Tool {
       .map((n) => ({ id, ref: n.ref }));
   };
 
-  const watch = (ctx: ToolContext) => {
+  const watch = (ctx: ToolContext, whole = false) => {
     let seen = ctx.store.getSnapshot().document;
     unwatch = ctx.store.subscribe(() => {
       const doc = ctx.store.getSnapshot().document;
       if (doc === seen) return;
       seen = doc;
       prune(doc, ctx);
-      const lost = ids.find((id) => doc === null || !editsNodes(doc, id));
+      const lost = ids.find((id) => doc === null || (whole ? !isEditable(doc, id) : !editsNodes(doc, id)));
       if (lost === undefined) return;
       const shown = dragging;
       cancel(ctx);
@@ -208,12 +231,21 @@ export function nodesTool(): Tool {
     return m;
   };
 
-  /** The commands of the drag from `from` to `e`, and the snap guides to show. */
-  const edit = (doc: VectorDocument, from: Point, e: ToolPointer, g: Grab, snap: Snapper | null, ctx: ToolContext): { commands: Command[]; guides: Guide[] } => {
+  /** The commands of the drag from `from` to `e`, the snap guides, and any angle label to show. */
+  const edit = (
+    doc: VectorDocument,
+    from: Point,
+    e: ToolPointer,
+    g: Grab,
+    snap: Snapper | null,
+    ctx: ToolContext,
+  ): { commands: Command[]; guides: Guide[]; label?: string } => {
     if (g.kind === "object" || g.kind === "segment") {
       const move = g.kind === "object" ? g.ids : g.move;
       return move.length === 0 ? { commands: [], guides: [] } : moveDrag(doc, move, from, e, ctx, snap);
     }
+    if (g.kind === "resize") return resizeDrag(doc, g.ids, g.handle, g.anchor, from, e, ctx, snap);
+    if (g.kind === "rotate") return { ...rotateDrag(doc, g.ids, g.center, g.rotation, from, e), guides: [] };
     const delta = { x: e.page.x - from.x, y: e.page.y - from.y };
     if (g.kind === "nodes") {
       const want = { x: g.pivot.x + delta.x, y: g.pivot.y + delta.y };
@@ -297,13 +329,25 @@ export function nodesTool(): Tool {
 
   return {
     id: "nodes",
-    cursor: "default",
+    get cursor() {
+      return held ?? "default";
+    },
     frameless: true,
+
+    cursorAt(h, ctx) {
+      if (held !== null) return held;
+      const doc = ctx.store.displayDocument;
+      if (h.screen === null || doc === null) return "default";
+      const sel = imageFrame(doc, ctx);
+      return sel === null ? "default" : frameCursor(sel, h.screen, ctx.viewport);
+    },
 
     overlay(ctx) {
       const doc = ctx.store.displayDocument;
       if (doc === null) return null;
       prune(ctx.store.getSnapshot().document, ctx);
+      const imgSel = imageFrame(doc, ctx);
+      if (imgSel !== null) return { selection: imgSel };
       const shown = targets(doc, ctx);
       const convert = reach(doc, ctx.selection.ids).some((id) => {
         const t = findNode(doc, id)?.node.type;
@@ -325,6 +369,26 @@ export function nodesTool(): Tool {
       prune(doc, ctx);
       start = e;
       const tol = HIT_PX / ctx.viewport.pxPerMm();
+      const imgSel = imageFrame(doc, ctx);
+      const handle = imgSel ? handleAt(frameGeometry(imgSel, ctx.viewport), e.screen) : null;
+      if (imgSel && handle !== null) {
+        const moveIds = [...ctx.selection.ids];
+        if (handle === "rotate") {
+          const { box, matrix } = imgSel;
+          const center = applyToPoint(matrix, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+          grab = { kind: "rotate", ids: moveIds, center, rotation: imgSel.rotation };
+          held = ROTATE_CURSOR;
+        } else {
+          const at = frameGeometry(imgSel, ctx.viewport).handles.find((h) => h.handle === handle)!.at;
+          grab = { kind: "resize", ids: moveIds, handle, anchor: ctx.viewport.toPage(at) };
+          snapper = ctx.snapper(moveIds);
+          held = handleCursor(handle, imgSel.matrix);
+        }
+        ids = moveIds;
+        watch(ctx, true);
+        return;
+      }
+
       const found = grabAt(doc, e.page, tol, ctx);
 
       if (found.widget) {
@@ -372,7 +436,25 @@ export function nodesTool(): Tool {
         snapper = ctx.snapper(move);
         return;
       }
-      const hit = deepest(doc, e.page, tol, ctx);
+      const hit = deepestHit(doc, e.page, tol, ctx.measureText);
+      if (hit !== null && isImage(doc, hit)) {
+        const selected = ctx.selection.ids;
+        if (e.shift) {
+          click = { kind: "toggleObject", id: hit };
+          grab = { kind: "object", ids: selected.includes(hit) ? [...selected] : [...selected, hit], frame: true };
+        } else {
+          if (!selected.includes(hit)) ctx.selection.set([hit]);
+          else if (selected.length > 1) click = { kind: "onlyObject", id: hit };
+          const now = reach(doc, ctx.selection.ids);
+          nodes = nodes.filter((n) => now.includes(n.id));
+          grab = { kind: "object", ids: [...ctx.selection.ids], frame: true };
+        }
+        ids = grab.ids;
+        held = "move";
+        snapper = ctx.snapper(grab.ids);
+        watch(ctx, true);
+        return;
+      }
       if (hit !== null && !reach(doc, ctx.selection.ids).includes(hit)) {
         if (e.shift) ctx.selection.toggle(hit);
         else ctx.selection.set([hit]);
@@ -399,6 +481,14 @@ export function nodesTool(): Tool {
       if (!dragging) {
         if (Math.abs(e.screen.x - start.screen.x) < CLICK_PX && Math.abs(e.screen.y - start.screen.y) < CLICK_PX) return;
         dragging = true;
+        if (grab.kind === "object" && grab.frame) {
+          ctx.selection.set(grab.ids);
+          const docNow = ctx.store.getSnapshot().document;
+          if (docNow !== null) {
+            const now = reach(docNow, ctx.selection.ids);
+            nodes = nodes.filter((n) => now.includes(n.id));
+          }
+        }
       }
       if (grab.kind === "marquee") {
         ctx.setOverlay({ marquee: boxOf(start.page, e.page) });
@@ -406,8 +496,15 @@ export function nodesTool(): Tool {
       }
       const doc = ctx.store.getSnapshot().document;
       if (doc === null) return;
-      const { commands, guides } = edit(doc, start.page, e, grab, snapper, ctx);
+      const { commands, guides, label } = edit(doc, start.page, e, grab, snapper, ctx);
       ctx.store.setPreview(commands);
+      if (grab.kind === "resize" || grab.kind === "rotate" || (grab.kind === "object" && grab.frame)) {
+        const shown = ctx.store.displayDocument;
+        const frame = shown && selectionBox(shown, grab.ids, ctx.measureText);
+        const text = label ?? (frame ? sizeLabel(frame) : null);
+        ctx.setOverlay({ ...(text === null ? {} : { label: text }), ...(guides.length > 0 ? { guides } : {}) });
+        return;
+      }
       ctx.setOverlay(guides.length > 0 ? { guides } : null);
     },
 
@@ -448,7 +545,19 @@ export function nodesTool(): Tool {
         }
         if (c?.kind === "toggle") nodes = nodes.filter((n) => !sameNode(n, c.node));
         else if (c?.kind === "only") nodes = [c.node];
-        else if (c?.kind === "clear") {
+        else if (c?.kind === "toggleObject") {
+          ctx.selection.toggle(c.id);
+          if (doc !== null) {
+            const now = reach(doc, ctx.selection.ids);
+            nodes = nodes.filter((n) => now.includes(n.id));
+          }
+        } else if (c?.kind === "onlyObject") {
+          ctx.selection.set([c.id]);
+          if (doc !== null) {
+            const now = reach(doc, ctx.selection.ids);
+            nodes = nodes.filter((n) => now.includes(n.id));
+          }
+        } else if (c?.kind === "clear") {
           nodes = [];
           ctx.selection.clear();
         } else if (c?.kind === "type") {
@@ -473,6 +582,20 @@ export function nodesTool(): Tool {
           nodePositions(doc, id).filter((n) => inside(box, n.p)).map((n) => ({ id, ref: n.ref })),
         );
         nodes = [...g.base, ...found.filter((n) => !g.base.some((b) => sameNode(b, n)))];
+        return;
+      }
+      if (g.kind === "resize" || g.kind === "rotate") {
+        void execEdit(
+          ctx.store,
+          (now) => {
+            const lost = g.ids.find((id) => !isEditable(now, id));
+            const { commands } = lost === undefined ? edit(now, from, e, g, snap, ctx) : { commands: [] };
+            if (commands.length === 0) ctx.store.setPreview(null);
+            if (lost !== undefined) report(ctx, now, lost);
+            return commands;
+          },
+          g.kind === "resize" ? "Escalar" : "Rotar",
+        );
         return;
       }
       if (g.kind === "object" || g.kind === "segment") {
@@ -514,6 +637,10 @@ export function nodesTool(): Tool {
     },
 
     onPointerCancel(ctx) {
+      if (start !== null) cancel(ctx);
+    },
+
+    onDeactivate(ctx) {
       if (start !== null) cancel(ctx);
     },
 

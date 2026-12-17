@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   createDocument,
+  createGroup,
+  createImage,
   createLine,
   createPath,
   createEllipse,
@@ -8,6 +10,7 @@ import {
   findNode,
   nodePositions,
   rectCornerOf,
+  type ImageNode,
   type PathNode,
   type PathPoint,
   type RectNode,
@@ -21,6 +24,8 @@ import { Snapper } from "../src/edit/snapper";
 import { CONVERT_HINT, nodesTool } from "../src/tools/nodes";
 import { selectTool } from "../src/tools/select";
 import type { Overlay, ToolContext, ToolId, ToolPointer } from "../src/tools/types";
+import { ROTATE_CURSOR } from "../src/view/cursors";
+import { frameGeometry } from "../src/view/handles";
 import { ViewState } from "../src/view/view-state";
 import { PX_PER_MM } from "../src/view/viewport";
 import { FakeDocStore } from "./fake-doc-store";
@@ -808,5 +813,219 @@ describe("nodes tool: moving whole objects", () => {
     await tick();
     expect(fake.execs).toHaveLength(0);
     expect(selection.ids).toEqual([rect.id]);
+  });
+});
+
+describe("nodes tool: images behave like Select while picking inside groups", () => {
+  function setupImages() {
+    const s = setup();
+    const img1 = createImage("a1", {
+      name: "img1",
+      width: 40,
+      height: 20,
+      transform: { x: 10, y: 20, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    const img2 = createImage("a2", {
+      name: "img2",
+      width: 30,
+      height: 20,
+      transform: { x: 80, y: 20, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    s.fake.doc.layers[0]!.children = [img1, img2];
+    s.fake.setDocument(s.fake.doc);
+    const img = (id: string) => findNode(s.fake.doc, id)!.node as ImageNode;
+    return { ...s, img1, img2, img };
+  }
+
+  it("selecting an image shows the normal selection frame and hover cursors (handles, rotate, move)", () => {
+    const { selection, tool, ctx, img1, click } = setupImages();
+    click({ x: 25, y: 30 });
+    expect(selection.ids).toEqual([img1.id]);
+    const o = tool.overlay!(ctx)!;
+    expect(o.selection).toBeDefined();
+    expect(o.selection!.box).toEqual({ x: 0, y: 0, width: 40, height: 20 });
+    expect(o.nodes).toBeUndefined();
+    expect(o.hint).toBeUndefined();
+
+    const fg = frameGeometry(o.selection!, ctx.viewport);
+    const se = fg.handles.find((h) => h.handle === "se")!.at;
+    expect(tool.cursorAt!({ screen: se, alt: false }, ctx)).toBe("nwse-resize");
+    expect(tool.cursorAt!({ screen: fg.rotate, alt: false }, ctx)).toBe(ROTATE_CURSOR);
+    expect(tool.cursorAt!({ screen: ctx.viewport.toScreen({ x: 25, y: 30 }), alt: false }, ctx)).toBe("move");
+    expect(tool.cursorAt!({ screen: ctx.viewport.toScreen({ x: 200, y: 200 }), alt: false }, ctx)).toBe("default");
+  });
+
+  it("picks an image inside nested groups and clipped groups without entering scope", () => {
+    const { fake, selection, tool, ctx, img1, click } = setupImages();
+    const mask = createRect({
+      name: "mask",
+      width: 20,
+      height: 10,
+      transform: { x: 20, y: 25, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    const clipped = createGroup([mask, img1], { clip: true });
+    const outer = createGroup([clipped]);
+    fake.doc.layers[0]!.children = [outer];
+    fake.setDocument(fake.doc);
+
+    click({ x: 30, y: 30 });
+    expect(selection.ids).toEqual([img1.id]);
+    expect(selection.scope).toBeNull();
+    expect(tool.overlay!(ctx)!.selection?.box).toEqual({ x: 0, y: 0, width: 40, height: 20 });
+  });
+
+  it("clicking an image inside an already-selected group selects the image itself with its frame", () => {
+    const { fake, selection, tool, ctx, img1, click } = setupImages();
+    const mask = createRect({
+      name: "mask",
+      width: 20,
+      height: 10,
+      transform: { x: 20, y: 25, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    const clipped = createGroup([mask, img1], { clip: true });
+    fake.doc.layers[0]!.children = [clipped];
+    fake.setDocument(fake.doc);
+
+    selection.set([clipped.id]);
+    expect(tool.overlay!(ctx)!.selection).toBeUndefined();
+    expect(tool.overlay!(ctx)!.nodes).toHaveLength(4);
+
+    click({ x: 30, y: 30 });
+    expect(selection.ids).toEqual([img1.id]);
+    expect(tool.overlay!(ctx)!.selection).toBeDefined();
+    expect(tool.overlay!(ctx)!.nodes).toBeUndefined();
+  });
+
+  it("dragging a resize handle of a clipped image (even outside its mask) resizes only the image with a size pill", async () => {
+    const { fake, selection, tool, ctx, overlays, img1, img, at } = setupImages();
+    const mask = createRect({
+      name: "mask",
+      width: 20,
+      height: 10,
+      transform: { x: 20, y: 25, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    const clipped = createGroup([mask, img1], { clip: true });
+    fake.doc.layers[0]!.children = [clipped];
+    fake.setDocument(fake.doc);
+
+    selection.set([img1.id]);
+    const fg = frameGeometry(tool.overlay!(ctx)!.selection!, ctx.viewport);
+    const sePage = ctx.viewport.toPage(fg.handles.find((h) => h.handle === "se")!.at);
+    // SE handle is at (50, 40), outside mask (20..40, 25..35)
+    tool.onPointerDown(at(sePage), ctx);
+    expect(tool.cursor).toBe("nwse-resize");
+    tool.onPointerMove(at({ x: sePage.x + 10, y: sePage.y + 5 }), ctx);
+    expect(fake.preview).not.toBeNull();
+    expect(overlays.at(-1)?.label).toBe("50 × 25 mm");
+    tool.onPointerUp(at({ x: sePage.x + 10, y: sePage.y + 5 }), ctx);
+    await tick();
+
+    expect(fake.execs.map((e) => e.label)).toEqual(["Escalar"]);
+    expect(img(img1.id).width).toBeCloseTo(50, 6);
+    expect(img(img1.id).height).toBeCloseTo(25, 6);
+    expect((findNode(fake.doc, mask.id)!.node as RectNode).width).toBe(20);
+  });
+
+  it("dragging the rotation handle of a selected image shows the angle pill and commits Rotar", async () => {
+    const { fake, selection, tool, ctx, overlays, img1, img, at } = setupImages();
+    selection.set([img1.id]);
+    const fg = frameGeometry(tool.overlay!(ctx)!.selection!, ctx.viewport);
+    const rotPage = ctx.viewport.toPage(fg.rotate);
+    // Center is (30, 30); rotate handle is straight above at (30, <20). Drag to the right of center -> +90°.
+    tool.onPointerDown(at(rotPage), ctx);
+    expect(tool.cursor).toBe(ROTATE_CURSOR);
+    tool.onPointerMove(at({ x: 50, y: 30 }, { shift: true }), ctx);
+    expect(overlays.at(-1)?.label).toBe("90°");
+    tool.onPointerUp(at({ x: 50, y: 30 }, { shift: true }), ctx);
+    await tick();
+
+    expect(fake.execs.map((e) => e.label)).toEqual(["Rotar"]);
+    expect(img(img1.id).transform.rotation).toBeCloseTo(90, 6);
+  });
+
+  it("dragging a selected image moves it with move cursor and size pill; Esc cancels", async () => {
+    const { fake, selection, tool, ctx, overlays, img1, img, at, key } = setupImages();
+    selection.set([img1.id]);
+    tool.onPointerDown(at({ x: 25, y: 30 }), ctx);
+    expect(tool.cursor).toBe("move");
+    tool.onPointerMove(at({ x: 35, y: 30 }), ctx);
+    expect(overlays.at(-1)?.label).toBe("40 × 20 mm");
+    expect(key("Escape")).toBe(true);
+    expect(fake.previews.at(-1)).toBeNull();
+    tool.onPointerUp(at({ x: 35, y: 30 }), ctx);
+    await tick();
+    expect(fake.execs).toHaveLength(0);
+    expect(img(img1.id).transform.x).toBe(10);
+
+    tool.onPointerDown(at({ x: 25, y: 30 }), ctx);
+    tool.onPointerMove(at({ x: 35, y: 35 }), ctx);
+    tool.onPointerUp(at({ x: 35, y: 35 }), ctx);
+    await tick();
+    expect(fake.execs.map((e) => e.label)).toEqual(["Mover"]);
+    expect(img(img1.id).transform).toMatchObject({ x: 20, y: 25 });
+  });
+
+  it("Shift+click toggles images across groups and clicking one of them narrows selection", async () => {
+    const { fake, selection, tool, ctx, img1, img2, click, drag, img } = setupImages();
+    const g1 = createGroup([img1]);
+    const g2 = createGroup([img2]);
+    fake.doc.layers[0]!.children = [g1, g2];
+    fake.setDocument(fake.doc);
+
+    click({ x: 25, y: 30 });
+    expect(selection.ids).toEqual([img1.id]);
+    click({ x: 90, y: 30 }, { shift: true });
+    expect(selection.ids).toEqual([img1.id, img2.id]);
+    expect(tool.overlay!(ctx)!.selection?.box).toEqual({ x: 10, y: 20, width: 100, height: 20 });
+
+    // Drag moves both selected images together
+    drag({ x: 25, y: 30 }, { x: 30, y: 30 });
+    await tick();
+    expect(img(img1.id).transform.x).toBeCloseTo(15, 6);
+    expect(img(img2.id).transform.x).toBeCloseTo(85, 6);
+
+    // Click on img1 without drag narrows selection to img1
+    click({ x: 30, y: 30 });
+    expect(selection.ids).toEqual([img1.id]);
+
+    // Shift+click on img1 deselects it
+    click({ x: 30, y: 30 }, { shift: true });
+    expect(selection.ids).toEqual([]);
+  });
+
+  it("deleting an image mid-resize cancels the drag and reports NODE_GONE", async () => {
+    const { fake, selection, tool, ctx, img1, at } = setupImages();
+    selection.set([img1.id]);
+    const fg = frameGeometry(tool.overlay!(ctx)!.selection!, ctx.viewport);
+    const sePage = ctx.viewport.toPage(fg.handles.find((h) => h.handle === "se")!.at);
+    tool.onPointerDown(at(sePage), ctx);
+    tool.onPointerMove(at({ x: sePage.x + 10, y: sePage.y + 5 }), ctx);
+
+    const without = createDocument();
+    without.layers[0]!.children = [];
+    fake.setDocument(without);
+
+    expect(fake.previews.at(-1)).toBeNull();
+    expect(fake.notices).toEqual([{ kind: "error", code: "NODE_GONE", message: "El objeto ya no existe" }]);
+    tool.onPointerUp(at({ x: sePage.x + 10, y: sePage.y + 5 }), ctx);
+    await tick();
+    expect(fake.execs).toHaveLength(0);
+  });
+
+  it("clicking a shape inside a group after selecting an image returns to node editing", () => {
+    const { fake, selection, tool, ctx, img1, click } = setupImages();
+    const r = createRect({ name: "r", width: 20, height: 20, transform: { x: 120, y: 20, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const g = createGroup([img1, r]);
+    fake.doc.layers[0]!.children = [g];
+    fake.setDocument(fake.doc);
+
+    click({ x: 25, y: 30 });
+    expect(selection.ids).toEqual([img1.id]);
+    expect(tool.overlay!(ctx)!.selection).toBeDefined();
+
+    click({ x: 130, y: 30 });
+    expect(selection.ids).toEqual([r.id]);
+    expect(tool.overlay!(ctx)!.selection).toBeUndefined();
+    expect(tool.overlay!(ctx)!.nodes).toHaveLength(4);
   });
 });

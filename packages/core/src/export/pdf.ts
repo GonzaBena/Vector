@@ -37,9 +37,10 @@ import { applyToPoint, fromTransform, IDENTITY, invert, multiply, type Matrix } 
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
 import type { GroupNode, ImageNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import type { TextLayout } from "../text/layout";
+import { hasActiveEffects } from "../render/effects";
 import { needsIsolation } from "../render/isolation";
 import { resolveDocument } from "../variables/resolve";
-import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT, type ExportOptions } from "./svg";
+import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT, type EffectRaster, type ExportOptions } from "./svg";
 
 const PT_PER_MM = 72 / 25.4;
 
@@ -187,12 +188,32 @@ async function imageName(node: ImageNode, ctx: Ctx): Promise<PDFName> {
   return name;
 }
 
+async function drawEffectRaster(raster: EffectRaster, own: number, ctx: Ctx): Promise<void> {
+  const { width, height, x, y } = raster.bounds;
+  if (width <= 0 || height <= 0 || own <= 0) return;
+  const img = await ctx.pdf.embedPng(raster.png);
+  const name = ctx.page.node.newXObject("Im", img.ref);
+  ctx.ops.push(pushGraphicsState());
+  pushOpacity(own, own, ctx);
+  // Flip Y back because page CTM points y down.
+  ctx.ops.push(concatTransformationMatrix(width, 0, 0, -height, x, y + height));
+  ctx.ops.push(drawObject(name), popGraphicsState());
+}
+
 /** `opacity` is the product of the ancestor opacities not already applied by an enclosing group. */
 async function renderNode(node: SceneNode, ctx: Ctx, opacity: number): Promise<void> {
   if (!node.visible) return;
   if (node.type === "reference" && !ctx.opts.includeReferences) return;
   const own = opacity * node.opacity;
   const ctm = ctx.ctm;
+  if (hasActiveEffects(node)) {
+    const raster = ctx.opts.effectRasters?.get(node.id);
+    if (raster) {
+      await drawEffectRaster(raster, own, ctx);
+      ctx.ctm = ctm;
+      return;
+    }
+  }
   if (needsIsolation(node, ctx.opts.includeReferences ?? false)) await isolate(node, ctx, own);
   else await drawNode(node, ctx, own);
   ctx.ctm = ctm;

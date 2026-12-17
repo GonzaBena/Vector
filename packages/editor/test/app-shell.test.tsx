@@ -40,7 +40,7 @@ describe("App shell", () => {
     renderApp();
     const nav = screen.getByRole("navigation", { name: "Menú principal" });
     const names = within(nav).getAllByRole("button").map((b) => b.textContent);
-    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Imagen", "Ventana", "Configuración", "Ayuda"]);
+    expect(names).toEqual(["Archivo", "Editar", "Ver", "Objeto", "Imagen", "Efectos", "Ventana", "Configuración", "Ayuda"]);
   });
 
   it("without a document hides toolbar, context bar, side panel, undo/redo and zoom, keeping menu bar and welcome hub", () => {

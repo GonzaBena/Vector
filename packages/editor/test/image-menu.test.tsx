@@ -32,10 +32,10 @@ const type = (el: HTMLElement, text: string) => {
 };
 
 describe("Imagen menu", () => {
-  it("sits between Objeto and Ventana", () => {
+  it("sits between Objeto and Efectos", () => {
     mount([]);
     const names = within(nav()).getAllByRole("button").map((b) => b.textContent);
-    expect(names.slice(3, 6)).toEqual(["Objeto", "Imagen", "Ventana"]);
+    expect(names.slice(3, 7)).toEqual(["Objeto", "Imagen", "Efectos", "Ventana"]);
   });
 
   it("Tamaño de imagen needs exactly one image selected; Tamaño del lienzo needs only a document", () => {

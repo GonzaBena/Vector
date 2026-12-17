@@ -25,10 +25,12 @@ export { variableUsage, renameVariableCommands, removeVariableCommands } from ".
 export { resolveDocument, type ResolveIssue, type ResolveOptions, type ResolvedDocument } from "./variables/resolve";
 export * from "./vct/migrations";
 export * from "./vct/vct";
-export { exportSvg, ExportError, type ExportErrorCode, type ExportOptions } from "./export/svg";
+export { exportSvg, ExportError, type EffectRaster, type ExportErrorCode, type ExportOptions } from "./export/svg";
 export { exportPdf } from "./export/pdf";
 export type { Render2DContext } from "./render/context";
 export { renderToContext, type RenderLayer, type RenderOptions } from "./render/canvas";
+export * from "./render/effects";
+export * from "./image/remove-bg";
 export * from "./edit/hit";
 export * from "./edit/transform";
 export * from "./edit/structure";

@@ -15,7 +15,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 | **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando, pluma continua, soltar PDF, fuentes de usuario, lock entre procesos y pulido | ✅ Terminado (2026-12-15) |
 | **Plan 4 — Pulido de UI 2** | Paneles colapsables y redimensionables, menú Ventana, Alinear, color y miniatura de capas, menú Imagen, guías, texto escalable al escribir, inputs con rueda y arrastre | ✅ Hecho (`docs/superpowers/plans/2026-12-16-editor-ui-polish-2.md`); queda Pathfinder (necesita booleanas de trazados) |
 | **Vector Cloud — Multi-PC + Plantillas globales** | Soporte nativo macOS (escaneo de fuentes con caché + `⌘`), plantillas `.vctt`, servidor nube en Linux (`--cloud-dir`, `--cloud-token`, aislamiento de red), caché offline, sincronización automática de plantillas/fuentes y UI Mi Nube + conflictos | ✅ Terminado (2026-12-16, `docs/superpowers/specs/2026-12-16-vector-cloud-design.md`) |
-| **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI | Sin plan |
+| **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; selección del editor sincronizada con MCP (`get_selection` / `set_selection` + medidas combinadas); app de escritorio (Tauri); importar SVG/AI | Sin plan |
 
 ## Plan 2 — qué entregó
 
@@ -127,10 +127,12 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 
 ## Para retomar
 
-- **Estado actual:** MVP completo + Plan 4 + Vector Cloud (Linux + MacBook, nube personal offline-first y plantillas globales `.vctt`).
+- **Estado actual:** MVP completo + Plan 4 + Vector Cloud (Linux + MacBook, nube personal offline-first y plantillas globales `.vctt`) + Calco de imagen + Quitar fondo híbrido (IA local ONNX/WASM + por color) + Efectos no destructivos (Borde/Contorno EDT, Desenfoque, Sombra paralela, Resplandor exterior, Ajustes de color y Expandir contorno a trazado vectorial).
 - **Próxima etapa sugerida (pulido avanzado de UI / después del MVP):**
+  - **Biblioteca de efectos guardados (estilos/presets reutilizables):** guardar configuraciones y combinaciones de efectos (ej. borde/contorno + sombra + resplandor) con nombre en una biblioteca persistente (local y opcionalmente sincronizada en Vector Cloud) para aplicar siempre el mismo estilo en un clic desde el menú `Efectos` y el panel de `Propiedades`, con soporte para renombrar, actualizar y eliminar estilos guardados.
   - Layout y utilidades del editor: paneles colapsables/redimensionables, separar o reordenar Capas y Propiedades, menú `Ventana` (secciones configurables, Alinear / Pathfinder), menú `Imagen` (tamaño de lienzo e imagen), inputs numéricos con rueda/scrubbing, líneas guía editables, miniaturas y color de etiqueta en capas/grupos, escalar caja de texto mientras se escribe.
   - Nodos: tiradores de esquina en trazados (opción B), en elipses, y convertir rectángulos con enlaces de tamaño.
+  - MCP y selección del editor: sincronizar la selección activa del editor con el hub y exponer `get_selection` / `set_selection` en `@vector/mcp` (IDs seleccionados + medidas combinadas `x`, `y`, `width`, `height`, `rotation` en mm) para poder preguntar sobre lo seleccionado en el lienzo.
   - Después del MVP: PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI.
 - **Forma de trabajo:** cada tarea arranca solo cuando el usuario lo dice. Paquetes siempre con **pnpm**.
 

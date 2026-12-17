@@ -28,6 +28,7 @@ import { mmShort } from "../view/format";
 import { useOptionalView, type ViewState } from "../view/view-state";
 import { BindButton, bindState, BoundChip } from "./BindButton";
 import { ColorField, common, type ColorUpdate } from "./ColorField";
+import { EffectsSection } from "./EffectsSection";
 import { Field } from "./Field";
 import { ImageSection } from "./ImageSection";
 import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
@@ -130,6 +131,7 @@ export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
       key={ids.join(" ")}
       doc={doc}
       nodes={nodes}
+      selection={selection}
       edit={edits(store, ids)}
       measure={measure?.current ?? measureFrame}
       fonts={fonts?.current}
@@ -143,13 +145,14 @@ const NOOP_SUBSCRIBE = () => () => {};
 type SelectionPropsProps = {
   doc: VectorDocument;
   nodes: SceneNode[];
+  selection: Selection;
   edit: Edits;
   measure: MeasureText;
   fonts: FontSupport | undefined;
   flows: FileFlows | undefined;
 };
 
-function SelectionProps({ doc, nodes, edit, measure, fonts, flows }: SelectionPropsProps) {
+function SelectionProps({ doc, nodes, selection, edit, measure, fonts, flows }: SelectionPropsProps) {
   const texts = nodes.filter((n): n is TextNode => n.type === "text");
   const rects = nodes.every((n) => n.type === "rect") ? (nodes as RectNode[]) : [];
   const filled = nodes.filter((n) => FILLED.has(n.type));
@@ -163,7 +166,12 @@ function SelectionProps({ doc, nodes, edit, measure, fonts, flows }: SelectionPr
           image={nodes[0] as ImageNode}
           apply={edit.apply}
           onFit={(fit) => void edit.apply("Ajuste de imagen", (n) => (n.type === "image" && n.fit !== fit ? { fit } : null))}
-          {...(flows ? { onTrace: () => flows.show({ kind: "imageTrace" }) } : {})}
+          {...(flows
+            ? {
+                onRemoveBg: () => flows.show({ kind: "removeBackground" }),
+                onTrace: () => flows.show({ kind: "imageTrace" }),
+              }
+            : {})}
         />
       )}
       {texts.length > 0 && texts.length === nodes.length && (
@@ -191,6 +199,7 @@ function SelectionProps({ doc, nodes, edit, measure, fonts, flows }: SelectionPr
         </div>
       )}
       {stroked.length > 0 && <StrokeGroup doc={doc} nodes={stroked} edit={edit} />}
+      <EffectsSection nodes={nodes} selection={selection} {...(flows ? { flows } : {})} apply={edit.apply} />
       <OpacityRow doc={doc} nodes={nodes} edit={edit} />
     </div>
   );

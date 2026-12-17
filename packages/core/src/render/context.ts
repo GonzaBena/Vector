@@ -32,6 +32,10 @@ export interface Render2DContext {
   miterLimit: number;
   setLineDash(segments: number[]): void;
   globalAlpha: number;
+  filter?: string;
 
   drawImage(image: unknown, dx: number, dy: number, dw: number, dh: number): void;
+  getImageData?(sx: number, sy: number, sw: number, sh: number): { data: Uint8ClampedArray; width: number; height: number };
+  putImageData?(imageData: unknown, dx: number, dy: number): void;
+  createImageData?(sw: number, sh: number): { data: Uint8ClampedArray; width: number; height: number };
 }

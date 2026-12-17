@@ -14,6 +14,8 @@ type Props = {
   image: ImageNode;
   /** Sends `fit` as one edit (Ajuste de imagen). */
   onFit(fit: Fit): void;
+  /** Opens the Remove Background dialog for this image. */
+  onRemoveBg?: () => void;
   /** Opens the Image Trace dialog for this image. */
   onTrace?: () => void;
   /** Sends a binding edit as one exec; resolves once it landed. */
@@ -27,7 +29,7 @@ function maskedByGroup(doc: VectorDocument, image: ImageNode): boolean {
 }
 
 /** The selected image: its file, its pixel size and, inside a clipping mask, how it fits the mask. */
-export function ImageSection({ doc, image, onFit, onTrace, apply }: Props) {
+export function ImageSection({ doc, image, onFit, onRemoveBg, onTrace, apply }: Props) {
   const bound = bindState([image], "asset");
   const asset = doc.assets[image.asset];
   const pixels = asset?.width !== undefined && asset.height !== undefined ? `${asset.width} × ${asset.height} px` : null;
@@ -48,11 +50,18 @@ export function ImageSection({ doc, image, onFit, onTrace, apply }: Props) {
             <span className="prop-value">{pixels}</span>
           </div>
         )}
-        {onTrace && (
-          <div className="prop-actions">
-            <button type="button" className="btn prop-full-btn" onClick={onTrace}>
-              Calco de imagen…
-            </button>
+        {(onRemoveBg || onTrace) && (
+          <div className="prop-actions prop-actions-stack">
+            {onRemoveBg && (
+              <button type="button" className="btn prop-full-btn" onClick={onRemoveBg}>
+                Quitar fondo…
+              </button>
+            )}
+            {onTrace && (
+              <button type="button" className="btn prop-full-btn" onClick={onTrace}>
+                Calco de imagen…
+              </button>
+            )}
           </div>
         )}
       </div>

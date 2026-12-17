@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { createDocument, createRect } from "@vector/core";
+import { createDocument, createGroup, createImage, createRect } from "@vector/core";
 import { App } from "../src/App";
 import { ContextMenu } from "../src/ui/ContextMenu";
 import { ViewState } from "../src/view/view-state";
@@ -61,6 +61,31 @@ describe("ContextMenu and keyboard panning (Plan 3c Task 6)", () => {
     const menu = screen.getByRole("menu", { name: "Menú contextual" });
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Duplicar/ }));
     await waitFor(() => expect(store.execs.some((e) => e.label === "Duplicar")).toBe(true));
+  });
+
+  it("right-click on an image inside a group in Nodes tool picks the image instead of the group", () => {
+    const doc = createDocument({ name: "Img", width: 200, height: 150, colorMode: "rgb" });
+    const img = createImage("a1", {
+      id: "img1",
+      name: "Foto",
+      width: 60,
+      height: 40,
+      transform: { x: 20, y: 20, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    doc.layers[0]!.children.push(createGroup([img], { id: "g1", name: "Grupo" }));
+    const store = new FakeDocStore(doc);
+    render(<App store={store as never} api={idleApi} />);
+    const canvas = screen.getByRole("img", { name: "Lienzo" }) as HTMLCanvasElement;
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON: () => {} });
+
+    // Switch to Nodos tool
+    fireEvent.click(screen.getByRole("button", { name: "Nodos (A)" }));
+    fireEvent.contextMenu(canvas, { clientX: 150, clientY: 150 });
+    const menu = screen.getByRole("menu", { name: "Menú contextual" });
+    const trace = within(menu).getByRole("menuitem", { name: /Calco de imagen/ }) as HTMLButtonElement;
+    const ungroup = within(menu).getByRole("menuitem", { name: /Desagrupar/ }) as HTMLButtonElement;
+    expect(trace.disabled).toBe(false);
+    expect(ungroup.disabled).toBe(true);
   });
 
   it("right-click on empty canvas opens view/paste menu and Escape closes it", () => {

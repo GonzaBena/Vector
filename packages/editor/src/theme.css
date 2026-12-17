@@ -4545,3 +4545,314 @@ dialog.dlg.trace-dlg .dlg-body {
     border-bottom: 1px solid var(--border);
   }
 }
+
+
+/* ---------- Image Actions Stack & Remove Background (Quitar fondo) ---------- */
+
+.prop-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rbg-stage-light {
+  background-color: #eceef2;
+  background-image: none;
+}
+.rbg-stage-dark {
+  background-color: #101115;
+  background-image: none;
+}
+.rbg-stage-checker {
+  /* inherits default .trace-stage checkerboard */
+}
+.trace-stage.is-eyedropper {
+  cursor: crosshair;
+}
+.rbg-color-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rbg-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  flex-shrink: 0;
+}
+.rbg-hex {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--text);
+  flex: 1;
+}
+.rbg-progress-overlay {
+  position: absolute;
+  inset: auto 16px 16px 16px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(20, 22, 27, 0.92);
+  border: 1px solid var(--btn-border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  z-index: 6;
+}
+.rbg-progress-label {
+  font-size: 12px;
+  color: var(--text);
+}
+.rbg-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.rbg-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 140ms ease;
+}
+
+/* ---------- Live Effects (Menú Efectos + EffectsDialog + EffectsSection) ---------- */
+
+dialog.dlg.fx-dlg {
+  width: 390px;
+  max-width: calc(100vw - 32px);
+  margin: auto 24px auto auto;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.58);
+}
+dialog.dlg.fx-dlg::backdrop,
+dialog.dlg.fx-dlg[open]::backdrop,
+dialog.dlg.color-dlg::backdrop,
+dialog.dlg.color-dlg[open]::backdrop {
+  background: transparent;
+  backdrop-filter: none;
+}
+.fx-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.fx-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+}
+.fx-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.fx-tab:hover {
+  color: var(--text);
+}
+.fx-tab.is-active {
+  background: var(--panel-bg);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.fx-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.fx-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fx-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.fx-toggle input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+.fx-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.dlg .btn.fx-preset-btn {
+  height: 26px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  justify-content: center;
+}
+.fx-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fx-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+.fx-slider-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fx-num-in {
+  width: 58px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--field-bg, var(--card-bg));
+  color: var(--text);
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.fx-unit {
+  font-size: 11px;
+  color: var(--text-2);
+  min-width: 18px;
+}
+.fx-slider input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.fx-color-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fx-field-label {
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+/* Properties Panel Effects Section */
+.fx-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.fx-sec-head .prop-title {
+  margin-bottom: 0;
+}
+.fx-add-wrap {
+  position: relative;
+}
+.btn.fx-add-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.fx-add-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 40;
+  min-width: 180px;
+}
+.fx-empty-note {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.fx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fx-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+}
+.fx-row.is-off {
+  opacity: 0.58;
+}
+.fx-row input[type="checkbox"] {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.fx-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.fx-row-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fx-row-val {
+  font-size: 11px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.fx-row-del {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 3px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.fx-row-del:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+.fx-expand-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.fx-expand-btn {
+  margin-top: 4px;
+}

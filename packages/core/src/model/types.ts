@@ -5,6 +5,13 @@ export type Point = z.infer<typeof S.PointSchema>;
 export type Transform = z.infer<typeof S.TransformSchema>;
 export type Stroke = z.infer<typeof S.StrokeSchema>;
 export type Style = z.infer<typeof S.StyleSchema>;
+export type OutlineEffect = z.infer<typeof S.OutlineEffectSchema>;
+export type BlurEffect = z.infer<typeof S.BlurEffectSchema>;
+export type DropShadowEffect = z.infer<typeof S.DropShadowEffectSchema>;
+export type OuterGlowEffect = z.infer<typeof S.OuterGlowEffectSchema>;
+export type ColorAdjustEffect = z.infer<typeof S.ColorAdjustEffectSchema>;
+export type NodeEffects = z.infer<typeof S.NodeEffectsSchema>;
+export type EffectKind = keyof NodeEffects;
 export type BindingProperty = z.infer<typeof S.BindingPropertySchema>;
 export type Binding = z.infer<typeof S.BindingSchema>;
 export type GroupNode = z.infer<typeof S.GroupNodeSchema>;
@@ -19,7 +26,7 @@ export type ReferenceNode = z.infer<typeof S.ReferenceNodeSchema>;
 export type SceneNode = z.infer<typeof S.SceneNodeSchema>;
 export type NodeBase = Pick<
   SceneNode,
-  "id" | "name" | "transform" | "opacity" | "visible" | "locked" | "style" | "bindings"
+  "id" | "name" | "transform" | "opacity" | "visible" | "locked" | "style" | "effects" | "bindings"
 >;
 export type Layer = z.infer<typeof S.LayerSchema>;
 export type GuideLine = z.infer<typeof S.GuideLineSchema>;
