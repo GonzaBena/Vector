@@ -281,7 +281,7 @@ describe("Vector Cloud UI", () => {
     expect(cloudTab.getAttribute("aria-selected")).toBe("true");
 
     // 1-click opens a cloud project directly
-    const projectCard = await screen.findByRole("button", { name: /tete\.vct/ });
+    const projectCard = await screen.findByRole("button", { name: /^\.vct tete\.vct/ });
     fireEvent.click(projectCard);
     await waitFor(() => expect(cloud.prepareOpen).toHaveBeenCalledWith("project", "tete.vct"));
     await waitFor(() => expect(open).toHaveBeenCalledWith("/cache/projects/tete.vct"));
@@ -362,7 +362,7 @@ describe("Vector Cloud UI", () => {
     // Mi Nube shows preview thumbnail just like Plantillas
     const tablist = screen.getByRole("tablist", { name: "Documentos" });
     fireEvent.click(within(tablist).getByRole("tab", { name: /Mi Nube/ }));
-    const cloudCard = await screen.findByRole("button", { name: /caja-nube\.vct/ });
+    const cloudCard = await screen.findByRole("button", { name: /^(\.vct )?caja-nube\.vct/ });
     const cloudImg = cloudCard.querySelector("img") as HTMLImageElement;
     expect(cloudImg).toBeTruthy();
     expect(cloudImg.getAttribute("src")).toBe("/api/cloud-sync/preview?kind=project&id=caja-nube.vct");
@@ -407,5 +407,76 @@ describe("Vector Cloud UI", () => {
     // Clicking the pill opens the document directly
     fireEvent.click(pill);
     await waitFor(() => expect(open).toHaveBeenCalledWith(`${HOME}/caja-ai.vct`));
+  });
+  it("deleteCloudItem borra, refresca, sube cloudRev y cierra; si falla relanza sin cerrar", async () => {
+    const { store, api, cloud } = await setupCloud();
+    const { FileFlows } = await import("../src/actions/file");
+    const flows = new FileFlows(store, api);
+    const item = makeItem({ id: "tete.vct", name: "tete.vct" });
+    flows.show({ kind: "cloudDelete", item });
+    await flows.deleteCloudItem(item);
+    expect(cloud.deleteItem).toHaveBeenCalledWith("project", "tete.vct");
+    expect(flows.getSnapshot().dialog).toBeNull();
+    expect(flows.getSnapshot().cloudRev).toBe(1);
+
+    (cloud.deleteItem as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("boom"));
+    flows.show({ kind: "cloudDelete", item });
+    await expect(flows.deleteCloudItem(item)).rejects.toThrow("boom");
+    expect(flows.getSnapshot().dialog?.kind).toBe("cloudDelete");
+    expect(flows.getSnapshot().cloudRev).toBe(1);
+  });
+
+  it("Welcome: la × de Mi Nube y Plantillas pide confirmación, borra, y muestra el error del servidor", async () => {
+    const { cloud } = await setupCloud();
+    const tablist = screen.getByRole("tablist", { name: "Documentos" });
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Mi Nube/ }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Eliminar tete.vct de la nube" }));
+    let dlg = await screen.findByRole("dialog", { name: "Eliminar de la nube" });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Cancelar" }));
+    expect(cloud.deleteItem).not.toHaveBeenCalled();
+
+    (cloud.deleteItem as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("boom"));
+    fireEvent.click(await screen.findByRole("button", { name: "Eliminar tete.vct de la nube" }));
+    dlg = await screen.findByRole("dialog", { name: "Eliminar de la nube" });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Eliminar" }));
+    expect((await within(dlg).findByRole("alert")).textContent).toContain("boom");
+
+    const listCalls = (cloud.listItems as ReturnType<typeof vi.fn>).mock.calls.length;
+    fireEvent.click(within(dlg).getByRole("button", { name: "Eliminar" }));
+    await waitFor(() => expect(cloud.deleteItem).toHaveBeenLastCalledWith("project", "tete.vct"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Eliminar de la nube" })).toBeNull());
+    await waitFor(() => expect((cloud.listItems as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(listCalls));
+
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Plantillas/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Eliminar funko-base.vctt de la nube" }));
+    dlg = await screen.findByRole("dialog", { name: "Eliminar de la nube" });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Eliminar" }));
+    await waitFor(() => expect(cloud.deleteItem).toHaveBeenLastCalledWith("template", "funko-base.vctt"));
+  });
+
+  it("Welcome offline: una tarjeta remoteOnly igual se puede eliminar", async () => {
+    const { cloud } = await setupCloud({
+      status: makeCloudStatus({ online: false }),
+      projects: [makeItem({ id: "lejos.vct", name: "lejos.vct", status: "remoteOnly" })],
+    });
+    fireEvent.click(within(screen.getByRole("tablist", { name: "Documentos" })).getByRole("tab", { name: /Mi Nube/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Eliminar lejos.vct de la nube" }));
+    const dlg = await screen.findByRole("dialog", { name: "Eliminar de la nube" });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Eliminar" }));
+    await waitFor(() => expect(cloud.deleteItem).toHaveBeenCalledWith("project", "lejos.vct"));
+  });
+
+  it("Abrir › Mi Nube › Eliminar confirma, y Cancelar vuelve a Abrir", async () => {
+    const { cloud } = await setupCloud();
+    fireEvent.click(screen.getByRole("button", { name: /^Abrir…/ }));
+    const open = await screen.findByRole("dialog", { name: "Abrir documento" });
+    fireEvent.click(within(open).getByRole("tab", { name: /Mi Nube/ }));
+    fireEvent.click(await within(open).findByRole("option", { name: /tete\.vct/ }));
+    fireEvent.click(within(open).getByRole("button", { name: "Eliminar" }));
+    const dlg = await screen.findByRole("dialog", { name: "Eliminar de la nube" });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Cancelar" }));
+    expect(cloud.deleteItem).not.toHaveBeenCalled();
+    expect(await screen.findByRole("dialog", { name: "Abrir documento" })).toBeTruthy();
   });
 });

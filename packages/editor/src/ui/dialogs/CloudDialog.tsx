@@ -520,3 +520,47 @@ export function CloudConflictDialog({ flows, item }: { flows: FileFlows; item: C
     </Dialog>
   );
 }
+
+/** Confirms deleting a cloud project/template; `reopen` returns to Abrir afterwards (or on cancel). */
+export function CloudDeleteDialog({ flows, item, reopen }: { flows: FileFlows; item: CloudIndexEntry; reopen: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const back = () => (reopen ? flows.show({ kind: "open" }) : flows.dismiss());
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await flows.deleteCloudItem(item);
+      if (reopen) flows.show({ kind: "open" });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title="Eliminar de la nube"
+      onCancel={back}
+      footer={
+        <>
+          <button type="button" className="btn" disabled={busy} onClick={back}>
+            Cancelar
+          </button>
+          <button type="button" className="btn dan" disabled={busy} onClick={() => void run()}>
+            Eliminar
+          </button>
+        </>
+      }
+    >
+      <p>
+        <b>{item.name}</b> se borra de la nube y de todos tus equipos. No se puede deshacer.
+      </p>
+      {error !== null && (
+        <div role="alert" className="browser-error">
+          {error}
+        </div>
+      )}
+    </Dialog>
+  );
+}

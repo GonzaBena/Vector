@@ -85,18 +85,6 @@ export function OpenDialog({ flows }: { flows: FileFlows }) {
     void flows.openCloudItem("template", cloudEntry.id);
   };
 
-  const deleteCloud = async () => {
-    if (cloudEntry === null || !flows.api.cloud || cloudKind === null) return;
-    try {
-      await flows.api.cloud.deleteItem(cloudEntry.kind, cloudEntry.id);
-      setSelectedCloud(null);
-      await loadCloud(cloudKind);
-      void flows.refreshCloud();
-    } catch (e) {
-      setCloudError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
   const syncCloud = async () => {
     if (cloudKind === null) return;
     setCloudLoading(true);
@@ -128,7 +116,7 @@ export function OpenDialog({ flows }: { flows: FileFlows }) {
             </button>
           )}
           {tab !== "local" && cloudEntry !== null && (
-            <button type="button" className="btn dan" onClick={() => void deleteCloud()}>
+            <button type="button" className="btn dan" onClick={() => flows.show({ kind: "cloudDelete", item: cloudEntry, reopen: "open" })}>
               Eliminar
             </button>
           )}
