@@ -676,7 +676,9 @@ function mountSurface(m: Mount): () => void {
     }
     const tool = e.button === 1 ? hand : activeTool();
     if (tool === null) return;
-    e.preventDefault();
+    // Not for the middle button: canceling pointerdown suppresses its mousedown, whose
+    // cancellation (onMouseDown) is what stops the primary-selection paste on Linux.
+    if (e.button !== 1) e.preventDefault();
     if (typeof scene.setPointerCapture === "function") scene.setPointerCapture(e.pointerId);
     gesture = tool;
     countPress(e);
@@ -705,10 +707,19 @@ function mountSurface(m: Mount): () => void {
   // A press on the canvas must not take the focus from the text field: its default action is
   // the focus move (canceling pointerdown alone does not stop it in every browser).
   const onMouseDown = (e: MouseEvent) => {
-    if (m.editing.session !== null) e.preventDefault();
+    if (m.editing.session !== null || e.button === 1) e.preventDefault();
   };
   scene.addEventListener("mousedown", onMouseDown);
   offs.push(() => scene.removeEventListener("mousedown", onMouseDown));
+  // The middle button only pans: on Linux its default action pastes the primary selection
+  // (fired on release), and on Windows it starts autoscroll.
+  const onMiddleDefault = (e: MouseEvent) => {
+    if (e.button === 1) e.preventDefault();
+  };
+  scene.addEventListener("mouseup", onMiddleDefault);
+  scene.addEventListener("auxclick", onMiddleDefault);
+  offs.push(() => scene.removeEventListener("mouseup", onMiddleDefault));
+  offs.push(() => scene.removeEventListener("auxclick", onMiddleDefault));
   // Actions (shortcuts, menus) run after the text being typed is committed.
   actionGuards.add(m.editing.commitPending);
   offs.push(() => actionGuards.delete(m.editing.commitPending));
