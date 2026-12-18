@@ -505,6 +505,15 @@ function drawTextEditing(ctx: CanvasRenderingContext2D, t: NonNullable<Overlay["
     ctx.closePath();
     ctx.clip();
   }
+  // Variables read as one block: a faint tint under their value.
+  ctx.fillStyle = "rgba(76, 141, 255, 0.14)";
+  for (const r of t.chips ?? []) {
+    const c = screenCorners(r, t.matrix, viewport);
+    ctx.beginPath();
+    c.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.fill();
+  }
   ctx.fillStyle = "rgba(76, 141, 255, 0.3)";
   for (const r of t.selection) {
     const c = screenCorners(r, t.matrix, viewport);

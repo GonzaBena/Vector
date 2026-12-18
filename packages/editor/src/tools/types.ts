@@ -34,7 +34,7 @@ export type Overlay = {
   /** A notice drawn over the canvas (not tied to the selection). */
   hint?: string;
   /** The text being edited: its caret (null while blinking off, or with a selection), selection, and optional box clip, in its local coordinates. */
-  text?: { matrix: Matrix; caret: { x: number; top: number; height: number } | null; selection: Box[]; clip?: Box };
+  text?: { matrix: Matrix; caret: { x: number; top: number; height: number } | null; selection: Box[]; chips?: Box[]; clip?: Box };
   /** Texts that do not fit their box (their local frame is marked). Drawn whatever the tool. */
   overflow?: { matrix: Matrix; box: Box }[];
   /** Selection frame drawn by a frameless tool itself (e.g., the text currently being edited). */

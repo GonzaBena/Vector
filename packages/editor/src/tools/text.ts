@@ -24,6 +24,7 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { execEdit } from "../edit/run-edit";
+import { displayOf, displayToRaw } from "../edit/placeholders";
 import { landedGuides } from "../edit/snapper";
 import { BLINK_MS, TextEditSession, type TextEditing, type TextGeometry, type TextGeometryPatch } from "../edit/text-edit";
 import { handleCursor, ROTATE_CURSOR } from "../view/cursors";
@@ -81,7 +82,7 @@ function indexAt(g: TextGeometry, content: string, p: Point, ctx: ToolContext): 
   const fonts = ctx.text?.fonts;
   if (!fonts || g.missingFont) return content.length;
   try {
-    return indexAtPoint(g.node, content, fonts, p);
+    return displayToRaw(g.display, indexAtPoint(g.node, g.display.text, fonts, p));
   } catch {
     return content.length;
   }
@@ -195,7 +196,7 @@ function frameBounds(sel: { box: Box; matrix: Matrix }): Box {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
-/** Measures `editedId` using its raw (uninterpolated) live content, falling back to `ctx.measureText` for others. */
+/** Measures `editedId` using its live content as shown (variables replaced by their values), falling back to `ctx.measureText` for others. */
 function rawMeasureFor(editedId: string, content: string, ctx: ToolContext): (n: TextNode) => Box {
   return (n) => {
     if (n.id !== editedId) return ctx.measureText(n);
@@ -269,7 +270,7 @@ function computeHandleDrag(
   ctx: ToolContext,
 ): { commands: Command[]; patch: TextGeometryPatch | null; label: string | null; guides: Guide[] } {
   const targetDoc = p.isNew ? virtualDocForNew(doc, p.baseNode) : doc;
-  const measure = rawMeasureFor(p.id, p.baseNode.content, ctx);
+  const measure = rawMeasureFor(p.id, displayOf(p.baseNode.content, doc.variables).text, ctx);
   if (p.kind === "resize") {
     const opts = { keepRatio: e.shift, fromCenter: e.alt, measureText: measure, scaleBoxText: e.ctrl };
     let to = e.page;
@@ -377,6 +378,7 @@ export function textTool(editing: TextEditing): Tool {
           matrix: g.matrix,
           caret: s.selStart === s.selEnd && on ? g.caret : null,
           selection: g.selection,
+          chips: g.chips,
           ...(g.node.mode === "box" ? { clip: { x: 0, y: 0, width: g.node.width, height: g.node.height } } : {}),
         },
         ...(g.frame !== null ? { selection: { box: g.frame, matrix: g.matrix, padPx: EDIT_FRAME_PAD_PX } } : {}),

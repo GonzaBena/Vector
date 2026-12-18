@@ -34,7 +34,7 @@ import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import type { Selection } from "../edit/selection";
 import { Snapper } from "../edit/snapper";
-import { BLINK_MS, registerTextEditing, TextEditing, withRawText } from "../edit/text-edit";
+import { BLINK_MS, registerTextEditing, TextEditing } from "../edit/text-edit";
 import { listFonts, uploadFont } from "../net/api";
 import { artboardTool } from "../tools/artboard";
 import { handTool } from "../tools/hand";
@@ -325,7 +325,7 @@ function mountSurface(m: Mount): () => void {
       const g = scene.getContext("2d");
       if (g) {
         const editedText = m.editing.session;
-        const err = drawScene(g, editedText ? withRawText(doc, editedText.content) : doc, vp, cache, dpr);
+        const err = drawScene(g, doc, vp, cache, dpr);
         const viewNow = view.getSnapshot();
         if (viewNow.grid) drawGrid(g, vp, doc.page, viewNow.prefs.gridMm, viewNow.prefs.gridMajorEvery);
         if (viewNow.guides) drawDocGuides(g, shownGuides(doc), vp);

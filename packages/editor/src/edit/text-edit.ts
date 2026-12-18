@@ -16,6 +16,7 @@ import {
 } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
 import type { ToolContext, ToolId } from "../tools/types";
+import { displayOf, healEdit, rawToDisplay, snapOut, type Chip, type Display } from "./placeholders";
 import { execEdit } from "./run-edit";
 
 /** What a session edits: an existing text, or a new one that the commit adds under layer `parentId`. */
@@ -119,9 +120,15 @@ export class TextEditSession {
   /** Replaces the content and the selection (what the text field says after an input). */
   input(content: string, selStart: number, selEnd: number): void {
     if (this.ended) return;
+    const healed = healEdit(this.content, content, this.chips());
+    if (healed) {
+      content = healed.content;
+      selStart = selEnd = healed.caret;
+    }
+    const [a, b] = this.snap(Math.min(selStart, content.length), Math.min(selEnd, content.length), content);
     this.content = content;
-    this.selStart = Math.min(selStart, content.length);
-    this.selEnd = Math.min(selEnd, content.length);
+    this.selStart = a;
+    this.selEnd = b;
     this.activity = Date.now();
     this.showPreview();
     this.changed();
@@ -130,13 +137,35 @@ export class TextEditSession {
   setSelection(a: number, b: number): void {
     if (this.ended) return;
     const max = this.content.length;
-    const start = Math.max(0, Math.min(a, max));
-    const end = Math.max(0, Math.min(b, max));
-    if (start === this.selStart && end === this.selEnd) return;
+    const [start, end] = this.snap(Math.max(0, Math.min(a, max)), Math.max(0, Math.min(b, max)), this.content);
+    const snapped = start !== Math.max(0, Math.min(a, max)) || end !== Math.max(0, Math.min(b, max));
+    if (start === this.selStart && end === this.selEnd) {
+      // The field moved the caret into a variable: tell it where the caret really is.
+      if (snapped) this.changed();
+      return;
+    }
     this.selStart = start;
     this.selEnd = end;
     this.activity = Date.now();
     this.changed();
+  }
+
+  /** The variables of the content that act as one block (their `{{name}}` is never cut). */
+  chips(content = this.content): Chip[] {
+    return displayOf(content, this.store.getSnapshot().document?.variables ?? []).chips;
+  }
+
+  /** A selection moved out of the variables it falls inside: a caret goes the way it moved, a range grows to cover them. */
+  private snap(a: number, b: number, content: string): [number, number] {
+    const chips = this.chips(content);
+    if (chips.length === 0) return [a, b];
+    if (a === b) {
+      const at = snapOut(chips, a, a >= this.selEnd ? 1 : -1);
+      return [at, at];
+    }
+    const lo = snapOut(chips, Math.min(a, b), -1);
+    const hi = snapOut(chips, Math.max(a, b), 1);
+    return a <= b ? [lo, hi] : [hi, lo];
   }
 
   /** The font of a new text (the one that was a guess until the server's list arrived). */
@@ -321,6 +350,10 @@ export type TextGeometry = {
   matrix: Matrix;
   caret: { x: number; top: number; height: number } | null;
   selection: Box[];
+  /** Where each variable's value sits (they are edited as one block). */
+  chips: Box[];
+  /** The text as shown (variables replaced by their values) and where each variable is: the layout and hit tests use it. */
+  display: Display;
   /** A click inside it moves the caret; outside it ends the editing. */
   box: Box;
   /** The resizable frame in local coordinates (null when an empty point text has zero size). */
@@ -333,14 +366,18 @@ const MM_PER_PT = 25.4 / 72;
 /** Reach around the text that still counts as inside it, mm. */
 const INSIDE_PAD_MM = 1;
 
-type Computed = { caret: TextGeometry["caret"]; selection: Box[]; box: Box; frame: Box | null; missingFont: boolean };
+type Computed = { caret: TextGeometry["caret"]; selection: Box[]; chips: Box[]; box: Box; frame: Box | null; missingFont: boolean };
 
-function compute(node: TextNode, content: string, a: number, b: number, fonts: FontLibrary | null): Computed {
+function compute(node: TextNode, display: Display, rawA: number, rawB: number, fonts: FontLibrary | null): Computed {
+  const content = display.text;
+  const a = rawToDisplay(display, rawA);
+  const b = rawToDisplay(display, rawB);
   const declared: Box = { x: 0, y: 0, width: node.width, height: node.height };
   try {
     if (fonts === null) throw new Error("no fonts");
     const caret = caretRect(node, content, fonts, b);
     const selection = a === b ? [] : selectionRects(node, content, fonts, a, b);
+    const chips = display.chips.flatMap((c) => (c.de > c.ds ? selectionRects(node, content, fonts, c.ds, c.de) : []));
     let box = declared;
     let frame: Box | null = declared;
     if (node.mode !== "box") {
@@ -355,7 +392,7 @@ function compute(node: TextNode, content: string, a: number, b: number, fonts: F
       };
       frame = bounds.width > 0 && bounds.height > 0 ? bounds : null;
     }
-    return { caret, selection, box, frame, missingFont: false };
+    return { caret, selection, chips, box, frame, missingFont: false };
   } catch {
     // Without the font the frame is the box and the caret an estimate at the end of the last line.
     const sizeMm = node.font.size * MM_PER_PT;
@@ -364,6 +401,7 @@ function compute(node: TextNode, content: string, a: number, b: number, fonts: F
     return {
       caret: { x: Math.min(node.width, last.length * sizeMm * 0.5), top: (lines.length - 1) * node.lineHeight * sizeMm, height: sizeMm },
       selection: [],
+      chips: [],
       box: declared,
       frame: declared.width > 0 && declared.height > 0 ? declared : null,
       missingFont: true,
@@ -481,8 +519,10 @@ export class TextEditing {
     const node = s.node;
     const found = doc === null ? null : findNode(doc, s.id);
     const matrix = doc !== null && found ? nodeWorldMatrix(doc, s.id) : fromTransform(node.transform);
+    const display = displayOf(s.content, doc?.variables ?? []);
     const key = JSON.stringify([
       s.content,
+      display.text,
       s.selStart,
       s.selEnd,
       node.mode,
@@ -504,9 +544,9 @@ export class TextEditing {
       this.rev,
     ]);
     if (this.cache === null || this.cache.key !== key) {
-      this.cache = { key, value: compute(node, s.content, s.selStart, s.selEnd, this.fonts) };
+      this.cache = { key, value: compute(node, display, s.selStart, s.selEnd, this.fonts) };
     }
-    return { node, matrix, ...this.cache.value };
+    return { node, matrix, display, ...this.cache.value };
   }
 
   private notify(): void {
@@ -526,16 +566,4 @@ export function registerTextEditing(editing: TextEditing): () => void {
 export function hasPendingTextEdit(): boolean {
   for (const ed of activeTextEditors) if (ed.hasPendingEdit()) return true;
   return false;
-}
-
-const PLACEHOLDER_RE = /\{\{([^{}]*)\}\}/g;
-
-/**
- * `doc` as it is drawn while a text is edited: the variables that the text's content names are
- * dropped, so the content shows as typed (`{{numero}}`, not its value).
- */
-export function withRawText(doc: VectorDocument, content: string): VectorDocument {
-  const names = new Set([...content.matchAll(PLACEHOLDER_RE)].map((m) => m[1]!.trim()));
-  if (names.size === 0) return doc;
-  return { ...doc, variables: doc.variables.filter((v) => !names.has(v.name)) };
 }
