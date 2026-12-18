@@ -185,6 +185,65 @@ function scopeGroup(doc: VectorDocument, scope: string): GroupNode | null {
 }
 
 /**
+ * Ids of every selectable object under p, topmost first: layer children, or with `opts.scope` (a
+ * group id) the direct children of that group (nothing outside the group is considered).
+ * `firstOnly` stops at the topmost.
+ */
+function hitsAt(
+  doc: VectorDocument,
+  p: Point,
+  tolerance: number,
+  measureText: Measure | undefined,
+  opts: ScopeOptions,
+  firstOnly: boolean,
+): string[] {
+  const out: string[] = [];
+  if (opts.scope !== undefined) {
+    const g = scopeGroup(doc, opts.scope);
+    if (!g) return out;
+    const [first] = g.children;
+    if (g.clip && first) {
+      if (!first.locked && maskOutlineHit(doc, first, p, tolerance)) {
+        out.push(first.id);
+        if (firstOnly) return out;
+      }
+      const inside = maskHit(doc, first, p, measureText);
+      for (let i = g.children.length - 1; i > 0 && inside; i--) {
+        const node = g.children[i]!;
+        if (!node.locked && nodeHit(doc, node, p, tolerance, measureText)) {
+          out.push(node.id);
+          if (firstOnly) return out;
+        }
+      }
+      if (inside && !first.locked && !out.includes(first.id)) out.push(first.id);
+      return out;
+    }
+    for (let i = g.children.length - 1; i >= 0; i--) {
+      const node = g.children[i]!;
+      if (node.locked) continue;
+      if (nodeHit(doc, node, p, tolerance, measureText)) {
+        out.push(node.id);
+        if (firstOnly) return out;
+      }
+    }
+    return out;
+  }
+  for (let l = doc.layers.length - 1; l >= 0; l--) {
+    const layer = doc.layers[l]!;
+    if (!layer.visible || layer.locked) continue;
+    for (let i = layer.children.length - 1; i >= 0; i--) {
+      const node = layer.children[i]!;
+      if (node.locked) continue;
+      if (nodeHit(doc, node, p, tolerance, measureText)) {
+        out.push(node.id);
+        if (firstOnly) return out;
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * Id of the topmost selectable object under p: the layer child, or with `opts.scope` (a group id)
  * the direct child of that group (nothing outside the group is considered).
  */
@@ -195,36 +254,18 @@ export function hitTest(
   measureText?: Measure,
   opts: ScopeOptions = {},
 ): string | null {
-  if (opts.scope !== undefined) {
-    const g = scopeGroup(doc, opts.scope);
-    if (!g) return null;
-    const [first] = g.children;
-    if (g.clip && first) {
-      if (!first.locked && maskOutlineHit(doc, first, p, tolerance)) return first.id;
-      const inside = maskHit(doc, first, p, measureText);
-      for (let i = g.children.length - 1; i > 0 && inside; i--) {
-        const node = g.children[i]!;
-        if (!node.locked && nodeHit(doc, node, p, tolerance, measureText)) return node.id;
-      }
-      return inside && !first.locked ? first.id : null;
-    }
-    for (let i = g.children.length - 1; i >= 0; i--) {
-      const node = g.children[i]!;
-      if (node.locked) continue;
-      if (nodeHit(doc, node, p, tolerance, measureText)) return node.id;
-    }
-    return null;
-  }
-  for (let l = doc.layers.length - 1; l >= 0; l--) {
-    const layer = doc.layers[l]!;
-    if (!layer.visible || layer.locked) continue;
-    for (let i = layer.children.length - 1; i >= 0; i--) {
-      const node = layer.children[i]!;
-      if (node.locked) continue;
-      if (nodeHit(doc, node, p, tolerance, measureText)) return node.id;
-    }
-  }
-  return null;
+  return hitsAt(doc, p, tolerance, measureText, opts, true)[0] ?? null;
+}
+
+/** Every selectable object under p (same rules as `hitTest`), topmost first. */
+export function hitTestAll(
+  doc: VectorDocument,
+  p: Point,
+  tolerance: number,
+  measureText?: Measure,
+  opts: ScopeOptions = {},
+): string[] {
+  return hitsAt(doc, p, tolerance, measureText, opts, false);
 }
 
 /** Selectable ids whose bounds lie entirely inside box, in document order (children of `opts.scope` when given). */

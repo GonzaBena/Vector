@@ -3,6 +3,7 @@ import {
   applyToPoint,
   findNode,
   hitTest,
+  hitTestAll,
   isEditable,
   moveCommands,
   nodeBounds,
@@ -366,7 +367,14 @@ export function selectTool(options: SelectOptions = {}): Tool {
         const moveIds = selected.includes(hit) ? [...selected] : [...selected, hit];
         grab = { kind: "move", ids: moveIds, source: snapSource(doc, moveIds, measureText) };
       } else {
-        if (!selected.includes(hit)) ctx.selection.set([hit]);
+        // A press on a selected object that another one covers still grabs the selection: a drag moves it,
+        // a click (no drag) picks the covering object.
+        const under = selected.length > 0 && !selected.includes(hit)
+          ? hitTestAll(doc, e.page, tol, measureText, ctx.selection.scope === null ? {} : { scope: ctx.selection.scope })
+          : [];
+        const grabbed = under.some((id) => selected.includes(id));
+        if (grabbed) click = { kind: "only", id: hit };
+        else if (!selected.includes(hit)) ctx.selection.set([hit]);
         else if (selected.length > 1) click = { kind: "only", id: hit };
         const moveIds = [...ctx.selection.ids];
         grab = { kind: "move", ids: moveIds, source: snapSource(doc, moveIds, measureText) };

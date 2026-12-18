@@ -148,6 +148,51 @@ describe("select tool: move", () => {
   });
 });
 
+describe("select tool: covered selection", () => {
+  /** Rect `back` (0,0 10×10) selected, rect `front` (5,0 10×10) on top of its right half. */
+  function covered() {
+    const t = setup();
+    const front = createRect({ name: "front", transform: { x: 5, y: 0, rotation: 0, scaleX: 1, scaleY: 1 } });
+    t.fake.doc.layers[0]!.children = [t.a, front];
+    t.selection.set([t.a.id]);
+    return { ...t, front };
+  }
+
+  it("dragging from where the selected rect is covered moves the selected rect, not the one on top", async () => {
+    const { fake, ctx, at, a, front, selection, rect } = covered();
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 7, y: 5 }), ctx);
+    expect(selection.ids).toEqual([a.id]);
+    tool.onPointerMove(at({ x: 12, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 12, y: 5 }), ctx);
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(rect(a.id).transform.x).toBeCloseTo(5, 9);
+    expect(rect(front.id).transform.x).toBe(5);
+    expect(selection.ids).toEqual([a.id]);
+  });
+
+  it("a click (no drag) there still selects the rect on top", () => {
+    const { ctx, at, front, selection } = covered();
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 7, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 7, y: 5 }), ctx);
+    expect(selection.ids).toEqual([front.id]);
+  });
+
+  it("dragging the rect on top where the selected one is not under the cursor moves the one on top", async () => {
+    const { fake, ctx, at, front, selection, rect } = covered();
+    const tool = selectTool();
+    tool.onPointerDown(at({ x: 13, y: 5 }), ctx);
+    expect(selection.ids).toEqual([front.id]);
+    tool.onPointerMove(at({ x: 23, y: 5 }), ctx);
+    tool.onPointerUp(at({ x: 23, y: 5 }), ctx);
+    await tick();
+    expect(fake.execs).toHaveLength(1);
+    expect(rect(front.id).transform.x).toBeCloseTo(15, 9);
+  });
+});
+
 describe("select tool: snapping", () => {
   const mm = (s: ReturnType<typeof setup>, px: number) => px / s.viewport.pxPerMm();
 
