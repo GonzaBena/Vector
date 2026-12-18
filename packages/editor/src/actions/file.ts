@@ -47,6 +47,7 @@ export type DialogState =
   | { kind: "server" }
   | { kind: "cloud" }
   | { kind: "cloudConflict"; item: CloudIndexEntry }
+  | { kind: "cloudDelete"; item: CloudIndexEntry; reopen?: "open" }
   | { kind: "claude" }
   | { kind: "shortcuts" }
   | { kind: "about" };
@@ -61,6 +62,8 @@ export type FlowsSnapshot = {
   cloud: CloudSyncStatus | null;
   /** Latest live server info: open documents, active MCP usage and connected clients. */
   server: ServerInfo | null;
+  /** Bumped each time a cloud item is deleted, so lists showing cloud items reload. */
+  cloudRev: number;
 };
 
 export type NewDocument = {
@@ -214,7 +217,7 @@ export class FileFlows {
     private readonly storage: Storage | null = browserStorage(),
     private readonly session: Storage | null = browserSessionStorage(),
   ) {
-    this.snap = { dialog: null, home: null, recent: readRecent(storage), cloud: null, server: null };
+    this.snap = { dialog: null, home: null, recent: readRecent(storage), cloud: null, server: null, cloudRev: 0 };
     const s = store.getSnapshot();
     this.lastRecovery = s.pendingRecovery;
     this.lastPath = s.path;
@@ -505,6 +508,15 @@ export class FileFlows {
     } catch {
       return null;
     }
+  }
+
+  /** Deletes a cloud project/template (queued as pending-delete when offline). Rethrows on failure, dialog stays up. */
+  async deleteCloudItem(item: CloudIndexEntry): Promise<void> {
+    if (!this.api.cloud) return;
+    await this.api.cloud.deleteItem(item.kind, item.id);
+    await this.refreshCloud();
+    this.update({ cloudRev: this.snap.cloudRev + 1 });
+    this.dismiss();
   }
 
   async updateCloudConfig(patch: CloudConfigPatch): Promise<CloudSyncStatus | null> {

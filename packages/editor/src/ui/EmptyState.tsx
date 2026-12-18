@@ -44,7 +44,7 @@ function PageGlyph({ width, height }: { width: number; height: number }) {
  * presets, and a tabbed hub panel for Recientes (plus Mi Nube and Plantillas when Vector Cloud is on).
  */
 export function EmptyState({ flows }: { flows: FileFlows }) {
-  const { recent, home, cloud, server } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  const { recent, home, cloud, server, cloudRev } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const cloudAvailable = flows.api.cloud !== undefined && cloud?.enabled === true;
   const online = cloud?.online ?? false;
   const mcpDocs = (server?.openDocuments ?? []).filter((d) => d.mcpActive === true || d.openedBy === "mcp");
@@ -103,7 +103,7 @@ export function EmptyState({ flows }: { flows: FileFlows }) {
       return;
     }
     void loadCloud();
-  }, [cloudAvailable, cloud?.lastSyncAt, loadCloud]);
+  }, [cloudAvailable, cloud?.lastSyncAt, cloudRev, loadCloud]);
 
   const syncCloud = async () => {
     setCloudLoading(true);
@@ -465,6 +465,15 @@ function WelcomeCloudGrid({
                   </span>
                 </div>
               </div>
+            </button>
+            <button
+              type="button"
+              className="welcome-card-remove"
+              aria-label={`Eliminar ${item.name} de la nube`}
+              title="Eliminar de la nube"
+              onClick={() => flows.show({ kind: "cloudDelete", item })}
+            >
+              ×
             </button>
             {kind === "template" && onEditTemplate && !unavailable && item.status !== "conflict" && (
               <button

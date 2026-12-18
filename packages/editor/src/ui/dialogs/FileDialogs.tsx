@@ -17,7 +17,7 @@ import { ExportDialog } from "./ExportDialog";
 import { FileExistsDialog } from "./FileExistsDialog";
 import { AboutDialog, ShortcutsDialog } from "./HelpDialogs";
 import { ClaudeDialog } from "./ClaudeDialog";
-import { CloudConfigDialog, CloudConflictDialog } from "./CloudDialog";
+import { CloudConfigDialog, CloudConflictDialog, CloudDeleteDialog } from "./CloudDialog";
 import { ImportDialog } from "./ImportDialog";
 import { NewDialog } from "./NewDialog";
 import { OpenDialog } from "./OpenDialog";
@@ -123,6 +123,8 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
       return <CloudConfigDialog flows={flows} />;
     case "cloudConflict":
       return <CloudConflictDialog flows={flows} item={d.item} />;
+    case "cloudDelete":
+      return <CloudDeleteDialog flows={flows} item={d.item} reopen={d.reopen === "open"} />;
     case "claude":
       return <ClaudeDialog flows={flows} />;
     case "shortcuts":

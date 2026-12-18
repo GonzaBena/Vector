@@ -4251,7 +4251,7 @@ button:focus-visible {
 .welcome-cloud-edit {
   position: absolute;
   inset-block-start: 6px;
-  inset-inline-end: 6px;
+  inset-inline-end: 34px; /* leaves room for the × (.welcome-card-remove) */
   appearance: none;
   padding: 3px 8px;
   border-radius: 5px;
