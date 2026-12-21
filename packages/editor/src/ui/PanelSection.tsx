@@ -37,6 +37,14 @@ export function SectionIcon({ id, size = 14 }: { id: SectionId; size?: number })
           <circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" />
         </svg>
       );
+    case "historial":
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.7" />
+          <path d="M2.5 2.8v2.7h2.7" />
+          <path d="M8 5v3.2l2.2 1.3" />
+        </svg>
+      );
   }
 }
 

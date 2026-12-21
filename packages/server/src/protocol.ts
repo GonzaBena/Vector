@@ -13,6 +13,7 @@ import {
   VctError,
   type Box,
   type DocumentSummary,
+  type HistorySnapshot,
   type SceneNode,
   type TraceStats,
   type VectorDocument,
@@ -175,6 +176,17 @@ export const FileOperationSchema = [
   op("close", { discard: z.boolean().optional() }),
 ] as const;
 
+export const EditorContextOperationSchema = [
+  z.strictObject({ op: z.literal("getActiveDocument") }),
+  z.strictObject({ op: z.literal("getSelection"), path: docPath.optional() }),
+  z.strictObject({
+    op: z.literal("setSelection"),
+    path: docPath.optional(),
+    ids: z.array(id),
+    scope: id.nullable().optional(),
+  }),
+] as const;
+
 export const ReadOperationSchema = [op("summary", {}), op("getNode", { id }), op("state", {})] as const;
 
 export const EditOperationSchema = [
@@ -201,6 +213,8 @@ export const EditOperationSchema = [
   op("bindVariable", { id, property: z.enum(BindingPropertySchema.options), variable: z.string() }),
   op("undo", {}),
   op("redo", {}),
+  op("historyJump", { index: int.nonnegative() }),
+  op("undoAiTurn", {}),
   /** A list of core commands run as one batch (one undo step); fonts of the texts they create or patch are embedded. */
   op("commands", { commands: z.array(z.unknown()).min(1), label: z.string().min(1).max(80) }),
   op("importImage", {
@@ -280,6 +294,7 @@ export const RenderOperationSchema = [
 ] as const;
 
 export const OperationSchema = z.discriminatedUnion("op", [
+  ...EditorContextOperationSchema,
   ...FileOperationSchema,
   ...ReadOperationSchema,
   ...EditOperationSchema,
@@ -288,11 +303,12 @@ export const OperationSchema = z.discriminatedUnion("op", [
 
 type Infer<T extends readonly z.ZodType[]> = z.infer<T[number]>;
 export type Operation = z.infer<typeof OperationSchema>;
+export type EditorContextOperation = Infer<typeof EditorContextOperationSchema>;
 export type FileOperation = Infer<typeof FileOperationSchema>;
 export type ReadOperation = Infer<typeof ReadOperationSchema>;
 export type EditOperation = Infer<typeof EditOperationSchema>;
 export type RenderOperation = Infer<typeof RenderOperationSchema>;
-/** What a DocumentSession executes (file operations belong to the Workspace). */
+/** What a DocumentSession executes (file and editor-context operations belong to the Workspace). */
 export type SessionOperation = EditOperation | ReadOperation | RenderOperation;
 export type OperationName = Operation["op"];
 
@@ -371,6 +387,63 @@ export type PasteResult = EditResult & { assetMap: Record<string, string> };
 export type TraceImageResult = EditResult & { groupId: string; stats: TraceStats };
 export type ExpandOutlineResult = EditResult & { pathId: string };
 export type CommandsResult = EditResult & { version: number };
+export type SelectionBounds = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+};
+
+export type SelectionItemSummary = {
+  id: string;
+  type: SceneNode["type"];
+  name?: string;
+  layerId: string;
+  parentId: string;
+  bounds: Box | null;
+  text?: string;
+};
+
+export type SelectionResult = {
+  path: string | null;
+  editorConnected: boolean;
+  ids: string[];
+  count: number;
+  scope: string | null;
+  layers: string[];
+  /** Combined selection measurements (`x`, `y`, `width`, `height`, `rotation`) in mm. */
+  bounds: SelectionBounds | null;
+  /** Axis-aligned page-space bounding box of the selection in mm. */
+  pageBounds: Box | null;
+  items: SelectionItemSummary[];
+};
+
+export type ActiveDocumentResult = {
+  active: boolean;
+  editorConnected: boolean;
+  path: string | null;
+  name?: string;
+  persisted?: boolean;
+  dirty?: boolean;
+  colorMode?: VectorDocument["colorMode"];
+  page?: { width: number; height: number };
+  selection?: {
+    ids: string[];
+    count: number;
+    bounds: SelectionBounds | null;
+  };
+  openDocuments: {
+    path: string;
+    name?: string;
+    dirty: boolean;
+    persisted: boolean;
+  }[];
+};
+
+export type HistoryJumpResult = EditResult & { cursor: number; steps: number };
+export type UndoAiTurnResult = EditResult & { undone: number; cursor: number };
+
 export type StateResult = {
   path: string;
   document: VectorDocument;
@@ -379,12 +452,16 @@ export type StateResult = {
   persisted: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  history: HistorySnapshot;
 };
 export type OpenResult = { summary: DocumentSummary; recoveredAvailable: boolean };
 export type SaveResult = { path: string; bytes: number };
 export type CloseResult = { path: string };
 
 export type OperationResultMap = {
+  getActiveDocument: ActiveDocumentResult;
+  getSelection: SelectionResult;
+  setSelection: SelectionResult;
   create: OpenResult;
   open: OpenResult;
   newFromTemplate: OpenResult;
@@ -406,6 +483,8 @@ export type OperationResultMap = {
   bindVariable: EditResult;
   undo: EditResult;
   redo: EditResult;
+  historyJump: HistoryJumpResult;
+  undoAiTurn: UndoAiTurnResult;
   importImage: EditResult;
   importPdf: EditResult;
   traceImage: TraceImageResult;

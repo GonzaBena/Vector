@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { AGENT_MENTION_MIME, agentMentionBus } from "../edit/agent-context";
+import { VARIABLE_DRAG_MIME } from "../edit/place-variable";
 import type { TerminalApi } from "../net/api";
 import type { AgentPreferences } from "../view/preferences";
 
@@ -11,6 +13,10 @@ type Props = {
   api: TerminalApi;
   prefs: AgentPreferences;
   fullscreen: boolean;
+  /** Incrementing counter to pull keyboard focus back to the terminal after injecting context. */
+  focusSignal?: number;
+  /** Called when a dragged variable, layer, or text snippet is dropped onto the terminal. */
+  onDropSnippet?: (text: string, label?: string) => void;
   onExit?: (sessionId: string, code: number) => void;
   onClosed?: (sessionId: string) => void;
 };
@@ -50,14 +56,25 @@ const TERMINAL_THEME = {
  * Embedded xterm.js terminal connected over loopback WebSocket (`/ws/terminal?id=...`).
  * Automatically refits on sidebar resize, fullscreen toggle, and font/size preference updates.
  */
-export function AgentTerminalView({ sessionId, api, prefs, fullscreen, onExit, onClosed }: Props) {
+export function AgentTerminalView({
+  sessionId,
+  api,
+  prefs,
+  fullscreen,
+  focusSignal = 0,
+  onDropSnippet,
+  onExit,
+  onClosed,
+}: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const callbacksRef = useRef({ onExit, onClosed });
-  callbacksRef.current = { onExit, onClosed };
+  const callbacksRef = useRef({ onExit, onClosed, onDropSnippet });
+  callbacksRef.current = { onExit, onClosed, onDropSnippet };
   const [connError, setConnError] = useState<string | null>(null);
+  const [dragOverLabel, setDragOverLabel] = useState<string | null>(null);
+  const [pointerDragLabel, setPointerDragLabel] = useState<string | null>(null);
 
   const sendResize = () => {
     const term = termRef.current;
@@ -207,11 +224,89 @@ export function AgentTerminalView({ sessionId, api, prefs, fullscreen, onExit, o
     return () => cancelAnimationFrame(id);
   }, [fullscreen]);
 
+  // Refocus terminal when parent injects quick-context or mention text.
+  useEffect(() => {
+    if (focusSignal === 0) return;
+    termRef.current?.focus();
+  }, [focusSignal]);
+
+  // Mirror pointer-drag state from LayersPanel when hovering over the terminal dropzone.
+  useEffect(() => {
+    return agentMentionBus.onPointerDrag((state) => {
+      setPointerDragLabel(state && state.over ? state.label : null);
+    });
+  }, []);
+
+  const hasDroppableText = (dt: DataTransfer | null): boolean => {
+    if (!dt?.types) return false;
+    const types = Array.from(dt.types);
+    return (
+      types.includes(AGENT_MENTION_MIME) ||
+      types.includes(VARIABLE_DRAG_MIME) ||
+      types.includes("text/plain")
+    );
+  };
+
+  const onDragOver = (e: ReactDragEvent<HTMLDivElement>) => {
+    if (!hasDroppableText(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (dragOverLabel === null) {
+      setDragOverLabel(
+        e.dataTransfer.types.includes(VARIABLE_DRAG_MIME) ? "variable" : "referencia",
+      );
+    }
+  };
+
+  const onDragLeave = (e: ReactDragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setDragOverLabel(null);
+    }
+  };
+
+  const onDrop = (e: ReactDragEvent<HTMLDivElement>) => {
+    if (!hasDroppableText(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverLabel(null);
+    const mention = e.dataTransfer.getData(AGENT_MENTION_MIME);
+    const varName = e.dataTransfer.getData(VARIABLE_DRAG_MIME);
+    const plain = e.dataTransfer.getData("text/plain");
+    const snippet =
+      mention !== ""
+        ? mention
+        : varName !== ""
+          ? `[Variable {{${varName}}}] `
+          : plain !== ""
+            ? `${plain.replace(/[\r\n]+/g, " ").trim()} `
+            : "";
+    if (snippet === "") return;
+    if (callbacksRef.current.onDropSnippet) {
+      callbacksRef.current.onDropSnippet(snippet, varName ? `{{${varName}}}` : undefined);
+    } else if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "input", data: snippet }));
+    }
+    termRef.current?.focus();
+  };
+
+  const dropLabel = pointerDragLabel ?? dragOverLabel;
+
   return (
-    <div className="agent-terminal-wrap">
+    <div
+      className={`agent-terminal-wrap${dropLabel !== null ? " is-drop-target" : ""}`}
+      data-agent-dropzone="true"
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       {connError !== null && (
         <div className="agent-term-banner" role="alert">
           {connError}
+        </div>
+      )}
+      {dropLabel !== null && (
+        <div className="agent-drop-overlay" aria-hidden="true">
+          <span>{`Soltá para mencionar ${dropLabel} en la terminal`}</span>
         </div>
       )}
       <div

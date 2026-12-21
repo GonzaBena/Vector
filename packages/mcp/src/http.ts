@@ -13,7 +13,7 @@ import {
   type Workspace,
 } from "@vector/server";
 import type { Backend } from "./backend";
-import { registerTools, type CloudToolsBridge } from "./tools";
+import { registerTools, VECTOR_MCP_INSTRUCTIONS, type CloudToolsBridge } from "./tools";
 
 const PATH_FIELDS = ["path", "templatePath", "saveAs", "outPath", "imagePath", "pdfPath"] as const;
 
@@ -142,7 +142,7 @@ export function createCloudMcpHandler(opts: { workspace: Workspace; storage: Clo
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const backend = new SandboxedCloudBackend(opts.workspace, opts.storage);
-    const server = new McpServer({ name: "vector", version });
+    const server = new McpServer({ name: "vector", version }, { instructions: VECTOR_MCP_INSTRUCTIONS });
     server.server.oninitialized = () => {
       const client = server.server.getClientVersion();
       if (client?.name) backend.setClientName(client.name);

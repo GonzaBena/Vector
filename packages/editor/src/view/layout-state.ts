@@ -15,7 +15,7 @@ export const MIN_SECTION_HEIGHT = 110;
 export const MAX_SECTION_HEIGHT = 1200;
 
 /** The sections of the side dock, in their default order (Capas on top, Propiedades below). */
-export const SECTION_IDS = ["capas", "propiedades", "alinear", "variables"] as const;
+export const SECTION_IDS = ["capas", "propiedades", "alinear", "variables", "historial"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
 export type PanelColumn = "main" | "secondary";
@@ -25,6 +25,7 @@ export const SECTION_LABELS: Record<SectionId, string> = {
   propiedades: "Propiedades",
   alinear: "Alinear",
   variables: "Variables",
+  historial: "Historial",
 };
 
 export type LayoutData = {
@@ -48,7 +49,7 @@ export type LayoutData = {
 
 const DEFAULTS: LayoutData = {
   main: ["capas", "propiedades"],
-  secondary: ["alinear", "variables"],
+  secondary: ["alinear", "variables", "historial"],
   mainWidth: MAIN_PANEL_WIDTH,
   secondaryWidth: SECONDARY_EXPANDED_WIDTH,
   secondaryExpanded: false,

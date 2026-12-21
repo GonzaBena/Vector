@@ -371,6 +371,13 @@ export type CreateTerminalSessionInput = {
   rows?: number;
 };
 
+export type TerminalPreviewResult = {
+  pngPath: string;
+  width: number;
+  height: number;
+  dpi: number;
+};
+
 export type TerminalApi = {
   listAgents(): Promise<DetectedAgent[]>;
   listMcpStatus?(): Promise<AgentMcpStatus[]>;
@@ -383,6 +390,8 @@ export type TerminalApi = {
   createSession(input?: CreateTerminalSessionInput): Promise<TerminalSessionInfo>;
   renameSession(id: string, title: string): Promise<TerminalSessionInfo>;
   closeSession(id: string): Promise<void>;
+  sendInput?(id: string, data: string): Promise<void>;
+  capturePreview?(input: { path?: string; nodeId?: string; dpi?: number }): Promise<TerminalPreviewResult>;
   wsUrl(sessionId: string): string;
 };
 
@@ -407,6 +416,11 @@ export const terminalApi: TerminalApi = {
   closeSession: async (id) => {
     await post("/api/terminal/sessions/close", { id });
   },
+  sendInput: async (id, data) => {
+    await post("/api/terminal/sessions/input", { id, data });
+  },
+  capturePreview: async (input) =>
+    (await (await post("/api/terminal/context/preview", input)).json()) as TerminalPreviewResult,
   wsUrl: (sessionId) => {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     return `${proto}//${location.host}/ws/terminal?id=${encodeURIComponent(sessionId)}`;

@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { SystemFonts } from "@vector/server";
 import { connectBackend } from "./backend";
-import { registerTools } from "./tools";
+import { registerTools, VECTOR_MCP_INSTRUCTIONS } from "./tools";
 
 const log = (m: string) => process.stderr.write(`${m}\n`);
 
@@ -11,7 +11,7 @@ export async function main(): Promise<void> {
   // VECTOR_MCP_FAKE_FONTS=1 is test-only: skips the slow system font scan.
   const loadFonts = process.env.VECTOR_MCP_FAKE_FONTS === "1" ? async () => new SystemFonts([]) : undefined;
   const backend = await connectBackend({ log, ...(loadFonts ? { loadFonts } : {}) });
-  const server = new McpServer({ name: "vector", version: "0.1.0" });
+  const server = new McpServer({ name: "vector", version: "0.1.0" }, { instructions: VECTOR_MCP_INSTRUCTIONS });
   server.server.oninitialized = () => {
     const client = server.server.getClientVersion();
     if (client?.name) backend.setClientName?.(client.name);

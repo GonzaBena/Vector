@@ -26,6 +26,7 @@ import { FileDialogs } from "./ui/dialogs/FileDialogs";
 import { EmptyState } from "./ui/EmptyState";
 import { AlignSection } from "./ui/AlignSection";
 import { AgentSidebar } from "./ui/AgentSidebar";
+import { HistoryPanel } from "./ui/HistoryPanel";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
@@ -125,6 +126,43 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
     });
   }, [store, selection, view]);
 
+  // Sync active document & live selection to the hub so MCP tools (`get_active_document`, `get_selection`) stay in lockstep.
+  useEffect(() => {
+    const push = () => {
+      const snap = store.getSnapshot();
+      store.sendEditorState({
+        activePath: snap.path,
+        selection: {
+          ids: selection.ids,
+          scope: selection.scope,
+          layers: selection.pickedLayers,
+        },
+      });
+    };
+    push();
+    const offStore = store.subscribe(push);
+    const offSel = selection.onChange(push);
+    return () => {
+      offStore();
+      offSel();
+    };
+  }, [store, selection]);
+
+  // Apply remote selection updates sent via MCP (`set_selection`).
+  useEffect(() => {
+    return store.onSelectionEvent((ev) => {
+      const snap = store.getSnapshot();
+      if (snap.path === ev.path) {
+        selection.restore({ ids: ev.ids, scope: ev.scope, layers: ev.layers }, snap.document);
+        return;
+      }
+      const tab = snap.tabs.find((t) => t.path === ev.path);
+      if (tab !== undefined) {
+        tabSelectionsRef.current.set(tab.id, { ids: ev.ids, scope: ev.scope, layers: ev.layers });
+      }
+    });
+  }, [store, selection]);
+
   // Shortcuts. The canvas' tools see keys first (capture phase) and prevent the ones they use.
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -182,6 +220,8 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
         state={state}
         ctx={ctx}
         aiEdit={aiEdit}
+        aiTurnCount={doc.history.lastAiTurnCount}
+        onUndoAiTurn={() => void store.undoAiTurn().catch((e) => store.reportError(e))}
         home={home}
         mcpDocs={mcpDocs}
         onOpenMcpDoc={(path) => void flows.openPath(path)}
@@ -196,7 +236,11 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           fullscreen={viewSnap.agentFullscreen}
           prefs={viewSnap.prefs.agent}
           {...(flows.api.terminal ? { api: flows.api.terminal } : {})}
-          activeDocPath={doc.persisted ? doc.path : null}
+          activeDocPath={doc.path}
+          activeDocPersisted={doc.persisted}
+          activeDoc={doc.document}
+          selection={selection}
+          measure={measure}
           home={home}
           onWidthChange={(w) => view.prefs.setAgent({ sidebarWidth: w })}
           onResetWidth={() => view.prefs.setAgent({ sidebarWidth: 420 })}
@@ -231,6 +275,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
               if (id === "capas") return <LayersPanel selection={selection} registry={actions} />;
               if (id === "propiedades") return <PropertiesPanel selection={selection} measure={measure} fonts={fonts} flows={flows} />;
               if (id === "alinear") return <AlignSection selection={selection} measure={measure} />;
+              if (id === "historial") return <HistoryPanel />;
               return <VariablesPanel flows={flows} selection={selection} fonts={fonts} />;
             }}
           />

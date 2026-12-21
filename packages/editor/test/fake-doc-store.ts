@@ -1,5 +1,8 @@
-import { applyCommand, type Command, type VectorDocument } from "@vector/core";
-import type { DocSnapshot, Notice } from "../src/doc/doc-store";
+import { applyCommand, type Command, type HistorySnapshot, type VectorDocument } from "@vector/core";
+import type { DocSnapshot, Notice, SelectionSyncEvent } from "../src/doc/doc-store";
+import type { EditorStatePayload } from "../src/net/hub-client";
+
+const EMPTY_HISTORY: HistorySnapshot = { entries: [], cursor: 0, lastAiTurnCount: 0 };
 
 /** A DocStore stand-in: applies execs to its document and records previews, execs and notices. */
 export class FakeDocStore {
@@ -48,6 +51,10 @@ export class FakeDocStore {
   }
   undo = () => Promise.resolve();
   redo = () => Promise.resolve();
+  jumpHistory = async (_index: number) => {};
+  undoAiTurn = async () => 0;
+  sendEditorState = (_payload: EditorStatePayload) => {};
+  onSelectionEvent = (_fn: (e: SelectionSyncEvent) => void) => () => {};
   hasUnsavedChanges = () => this.snap.dirty || !this.snap.persisted;
   nextUntitledName = () => "Sin título 1";
   activateTab = () => {};
@@ -72,6 +79,7 @@ export class FakeDocStore {
       dirty: false,
       canUndo: true,
       canRedo: false,
+      history: EMPTY_HISTORY,
       preview: this.preview,
       connection: "open",
       pendingRecovery: null,
@@ -87,6 +95,7 @@ export class FakeDocStore {
           version: 1,
           canUndo: true,
           canRedo: false,
+          history: EMPTY_HISTORY,
           autosavedAt: null,
         },
       ],

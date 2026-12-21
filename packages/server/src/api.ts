@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { readVct, TraceOptionsSchema, type ColorMode } from "@vector/core";
 import { canonicalPath, isDocPath, isUntitledPath } from "./paths";
 import { discoverCloudServers, type CloudPairingManager } from "./cloud/pairing";
@@ -618,6 +618,63 @@ export async function handleApi(
           if (id === "") throw new ApiError(400, "INVALID_OPERATION", "falta id");
           if (!tm.closeSession(id)) throw new ApiError(404, "SESSION_NOT_FOUND", id);
           return sendJson(res, 200, { ok: true });
+        }
+        case "/api/terminal/sessions/input": {
+          const tm = requireTerminal();
+          const body = await readJsonBody(opts.req!, 256 * 1024);
+          const id = typeof body.id === "string" ? body.id : "";
+          const data = typeof body.data === "string" ? body.data : "";
+          if (id === "" || data === "") throw new ApiError(400, "INVALID_OPERATION", "falta id o data");
+          if (!tm.write(id, data)) throw new ApiError(404, "SESSION_NOT_FOUND", id);
+          return sendJson(res, 200, { ok: true });
+        }
+        case "/api/terminal/context/preview": {
+          requireTerminal();
+          const body = await readJsonBody(opts.req!, 32 * 1024);
+          const rawPath = typeof body.path === "string" && body.path.trim() !== "" ? body.path.trim() : workspace.activePath();
+          if (typeof rawPath !== "string" || !isDocPath(rawPath)) {
+            throw new ApiError(400, "INVALID_PATH", "no hay documento activo o path inválido");
+          }
+          const nodeId = typeof body.nodeId === "string" && body.nodeId.trim() !== "" ? body.nodeId.trim() : undefined;
+          const rawDpi = typeof body.dpi === "number" && Number.isFinite(body.dpi) ? body.dpi : 144;
+          const dpi = Math.max(MIN_DPI, Math.min(MAX_DPI, Math.round(rawDpi)));
+          const canon = isUntitledPath(rawPath) ? rawPath : await canonicalPath(resolve(rawPath));
+          const rendered = await workspace.handle({
+            op: "renderPreview",
+            path: canon,
+            ...(nodeId !== undefined ? { nodeId } : {}),
+            dpi,
+          });
+          const previewDir = join(tmpdir(), "vector-agent-previews");
+          await mkdir(previewDir, { recursive: true });
+          const rawSlug = isUntitledPath(canon)
+            ? (workspace.documentName(canon) ?? "sin-titulo")
+            : basename(canon).replace(/\.vctt?$/i, "");
+          const slug = rawSlug.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "lienzo";
+          const suffix = nodeId ? `-${nodeId.replace(/[^A-Za-z0-9_-]+/g, "").slice(0, 12)}` : "";
+          const fileName = `${slug}${suffix}-${Date.now()}.png`;
+          const pngPath = join(previewDir, fileName);
+          await writeFile(pngPath, Buffer.from(rendered.png, "base64"));
+          // Keep preview temp folder bounded to the 24 most recent snapshots.
+          void readdir(previewDir)
+            .then(async (files) => {
+              const pngs = files.filter((f) => f.endsWith(".png"));
+              if (pngs.length <= 24) return;
+              const stats = await Promise.all(
+                pngs.map(async (f) => {
+                  const full = join(previewDir, f);
+                  try {
+                    return { full, mtimeMs: (await stat(full)).mtimeMs };
+                  } catch {
+                    return null;
+                  }
+                }),
+              );
+              const live = stats.filter((x): x is { full: string; mtimeMs: number } => x !== null).sort((a, b) => b.mtimeMs - a.mtimeMs);
+              for (const old of live.slice(24)) await unlink(old.full).catch(() => undefined);
+            })
+            .catch(() => undefined);
+          return sendJson(res, 200, { pngPath, width: rendered.width, height: rendered.height, dpi: rendered.dpi });
         }
         case "/api/cloud-sync/resolve": {
           const cs = requireCloudSync();

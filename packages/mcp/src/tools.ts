@@ -91,6 +91,15 @@ const path = z.string().describe("Ruta ABSOLUTA del archivo .vct (o plantilla .v
 const id = z.string().describe("Id del nodo.");
 const mmNote = "Todas las medidas están en mm.";
 
+export const VECTOR_MCP_INSTRUCTIONS = [
+  "Estás conectado en vivo al editor vectorial Vector mediante MCP.",
+  "Cuando el usuario pregunte qué tiene seleccionado, qué está viendo, qué documento está abierto, o pida editar 'esto', 'lo seleccionado' o 'el documento actual' sin dar rutas ni IDs:",
+  "- Llamá directamente a `get_selection` (no requiere `path`) para ver qué objetos o capas están seleccionados en el lienzo de Vector (IDs, nombres, texto, tipo y medidas combinadas en mm).",
+  "- Llamá a `get_active_document` para conocer la ruta, nombre y resumen del documento abierto en el editor.",
+  "- Usá `set_selection` para seleccionar nodos en el lienzo del usuario.",
+  "Nunca digas que no podés ver la selección o el lienzo sin llamar primero a `get_selection` o `get_active_document`.",
+].join("\n");
+
 export function registerTools(
   server: McpServer,
   backend: Backend,
@@ -167,6 +176,67 @@ export function registerTools(
     "close",
     "Cierra el documento (ruta absoluta). Los cambios sin guardar NO se pierden: su autosave queda en disco y la próxima vez que se abra el documento se ofrece con RECOVERY_AVAILABLE (recover:true lo recupera, recover:false lo descarta).",
     { path },
+  );
+
+  // ---------- contexto del editor y selección ----------
+  server.registerTool(
+    "get_active_document",
+    {
+      description: `Inspecciona el documento actualmente abierto y activo en el lienzo de Vector (ruta, nombre, medidas de página en mm, modo de color, resumen de la selección actual y lista de documentos abiertos). Llamala primero cuando el usuario pregunte qué está viendo/editando o pida cambios sin dar ruta. ${mmNote}`,
+      inputSchema: {},
+    },
+    (async () => {
+      try {
+        const result = await backend.send(parseOperation({ op: "getActiveDocument" }));
+        return text(JSON.stringify(result));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
+  );
+  server.registerTool(
+    "get_selection",
+    {
+      description: `Ve e inspecciona qué objetos o capas tiene seleccionados el usuario en este momento en el lienzo de Vector: IDs seleccionados, nombre, tipo, texto y medidas combinadas (x, y, width, height, rotation) en mm. Llamala SIEMPRE que el usuario pregunte qué tiene seleccionado o pida cambiar 'esto' / 'lo seleccionado'. Si omitís \`path\`, usa el documento activo del editor. ${mmNote}`,
+      inputSchema: {
+        path: z.string().optional().describe("Ruta absoluta del .vct/.vctt (opcional: por defecto el documento activo del editor)."),
+      },
+    },
+    (async (args: { path?: string }) => {
+      try {
+        const op = parseOperation({
+          op: "getSelection",
+          ...(typeof args.path === "string" && args.path.trim() !== "" ? { path: args.path } : {}),
+        });
+        return text(JSON.stringify(await backend.send(op)));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
+  );
+  server.registerTool(
+    "set_selection",
+    {
+      description: `Selecciona en el lienzo los nodos indicados por \`ids\` (array vacío deselecciona) y devuelve las medidas combinadas (x, y, width, height, rotation) en mm. Si omitís \`path\`, usa el documento activo del editor. ${mmNote}`,
+      inputSchema: {
+        ids: z.array(z.string()).describe("IDs de los nodos a seleccionar (array vacío para deseleccionar)."),
+        path: z.string().optional().describe("Ruta absoluta del .vct/.vctt (opcional: por defecto el documento activo del editor)."),
+        scope: z.string().nullable().optional().describe("Opcional: ID del grupo en el que entrar (o null para salir)."),
+      },
+    },
+    (async (args: { ids: string[]; path?: string; scope?: string | null }) => {
+      try {
+        const op = parseOperation({
+          op: "setSelection",
+          ids: args.ids,
+          ...(typeof args.path === "string" && args.path.trim() !== "" ? { path: args.path } : {}),
+          ...(args.scope !== undefined ? { scope: args.scope } : {}),
+        });
+        return text(JSON.stringify(await backend.send(op)));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
   );
 
   // ---------- lectura ----------

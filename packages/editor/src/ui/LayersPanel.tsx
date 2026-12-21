@@ -31,6 +31,13 @@ import {
 } from "@vector/core";
 import type { ActionRegistry } from "../actions/registry";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import {
+  agentMentionBus,
+  formatLayerMention,
+  formatNodeMention,
+  isOverAgentDropzone,
+  nodeDisplayName,
+} from "../edit/agent-context";
 import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import { ViewContext } from "../view/view-state";
@@ -466,6 +473,26 @@ export function LayersPanel({ selection, registry }: Props) {
     const idSet = new Set(payload.ids);
     let active = false;
     let currentDrop: DropTarget | null = null;
+    let agentHoverMention: { label: string; text: string } | null = null;
+
+    const buildDragMention = (curDoc: VectorDocument): { label: string; text: string } | null => {
+      if (payload.kind === "layer") {
+        const layer = curDoc.layers.find((l) => l.id === payload.ids[0]);
+        return layer ? { label: `capa «${layer.name}»`, text: formatLayerMention(layer) } : null;
+      }
+      const nodes = payload.ids
+        .map((id) => findNode(curDoc, id)?.node)
+        .filter((n): n is SceneNode => n !== undefined);
+      if (nodes.length === 0) return null;
+      if (nodes.length === 1) {
+        const n = nodes[0]!;
+        return { label: `«${nodeDisplayName(n)}»`, text: formatNodeMention(n) };
+      }
+      return {
+        label: `${nodes.length} objetos`,
+        text: nodes.map((n) => formatNodeMention(n).trim()).join(" ") + " ",
+      };
+    };
 
     const finish = (commit: boolean) => {
       cleanupDragRef.current = null;
@@ -474,9 +501,12 @@ export function LayersPanel({ selection, registry }: Props) {
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("keydown", onKeyDown);
       const drop = currentDrop;
+      const mentionDrop = agentHoverMention;
       const wasActive = active;
       active = false;
       currentDrop = null;
+      agentHoverMention = null;
+      agentMentionBus.setPointerDrag(null);
       setDragVisual(null);
       if (wasActive) {
         suppressClickRef.current = true;
@@ -484,7 +514,12 @@ export function LayersPanel({ selection, registry }: Props) {
           suppressClickRef.current = false;
         }, 0);
       }
-      if (!commit || !wasActive || drop === null) return;
+      if (!commit || !wasActive) return;
+      if (drop === null && mentionDrop !== null) {
+        agentMentionBus.emitMention(mentionDrop.label, mentionDrop.text);
+        return;
+      }
+      if (drop === null) return;
       if (drop.kind === "layer") {
         const { layerId, index } = drop;
         void execGuardedEdit(
@@ -552,6 +587,14 @@ export function LayersPanel({ selection, registry }: Props) {
       }
       const hit = hitRow(list, ev.clientX, ev.clientY, ev.target);
       currentDrop = hit === null ? null : computeDrop(curDoc, curRows, payload, hit.id, hit.frac);
+      if (currentDrop === null && isOverAgentDropzone(ev.clientX, ev.clientY)) {
+        const mention = buildDragMention(curDoc);
+        agentHoverMention = mention;
+        agentMentionBus.setPointerDrag(mention ? { ...mention, over: true } : null);
+      } else {
+        agentHoverMention = null;
+        agentMentionBus.setPointerDrag(null);
+      }
       setDragVisual({ ids: idSet, drop: currentDrop });
     };
 
@@ -963,6 +1006,14 @@ export function LayersPanel({ selection, registry }: Props) {
           { id: "layer.options", label: "Opciones de capa…", run: () => setEditingTarget({ kind: "layer", id: layer.id }) },
           { id: "layer.rename", label: "Renombrar", run: () => setRenaming(layer.id) },
           { id: "layer.new", label: "Nueva capa", run: addLayer },
+          {
+            id: "layer.mention",
+            label: "Mencionar en Agente",
+            run: () => {
+              view?.setAgentPanel(true);
+              agentMentionBus.emitMention(`capa «${layer.name}»`, formatLayerMention(layer));
+            },
+          },
           labelMenu(row, layer.labelColor),
           { kind: "separator" },
           { id: "layer.visible", label: layer.visible ? "Ocultar" : "Mostrar", run: () => toggle(row, "visible") },
@@ -992,6 +1043,14 @@ export function LayersPanel({ selection, registry }: Props) {
         ? [{ id: "node.options", label: "Opciones de grupo…", run: () => setEditingTarget({ kind: "group", id: node.id }) }]
         : []),
       { id: "node.rename", label: "Renombrar", run: () => setRenaming(node.id) },
+      {
+        id: "node.mention",
+        label: "Mencionar en Agente",
+        run: () => {
+          view?.setAgentPanel(true);
+          agentMentionBus.emitMention(`«${nodeDisplayName(node)}»`, formatNodeMention(node));
+        },
+      },
       ...pick(["edit.duplicate", "edit.delete"]),
       ...(node.type === "group" ? [labelMenu(row, node.labelColor)] : []),
     ];

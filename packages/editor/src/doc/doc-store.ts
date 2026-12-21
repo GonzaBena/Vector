@@ -1,6 +1,17 @@
-import { applyCommand, type ColorMode, type Command, type VectorDocument } from "@vector/core";
+import { applyCommand, type ColorMode, type Command, type HistorySnapshot, type VectorDocument } from "@vector/core";
 import { ApiError } from "../net/api";
-import { HubError, isUntitledPath, type HubClient, type HubStatus, type WorkspaceEvent } from "../net/hub-client";
+import {
+  HubError,
+  isUntitledPath,
+  type EditorStatePayload,
+  type HubClient,
+  type HubStatus,
+  type WorkspaceEvent,
+} from "../net/hub-client";
+
+const EMPTY_HISTORY: HistorySnapshot = { entries: [], cursor: 0, lastAiTurnCount: 0 };
+
+export type SelectionSyncEvent = Extract<WorkspaceEvent, { type: "selection" }>;
 
 /**
  * The editor's view of all open documents (tabs). The server's Workspace owns each session
@@ -28,6 +39,7 @@ export type TabSnapshot = {
   version: number;
   canUndo: boolean;
   canRedo: boolean;
+  history: HistorySnapshot;
   /** When the last change reached the autosave (ms since the epoch), if persisted & autosaved. */
   autosavedAt: number | null;
 };
@@ -43,6 +55,7 @@ export type DocSnapshot = {
   dirty: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  history: HistorySnapshot;
   preview: Command[] | null;
   connection: HubStatus;
   pendingRecovery: string | null;
@@ -72,6 +85,7 @@ type StateResult = {
   persisted?: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  history?: HistorySnapshot;
 };
 type Warned = { warning?: string };
 
@@ -85,6 +99,7 @@ type TabRecord = {
   dirty: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  history: HistorySnapshot;
   autosavedAt: number | null;
   /** Last known version for this tab; -1 = unknown (just opened or reconnected). */
   known: number;
@@ -131,6 +146,7 @@ export class DocStore {
   private readonly listeners = new Set<() => void>();
   private readonly noticeListeners = new Set<(n: Notice) => void>();
   private readonly previewListeners = new Set<() => void>();
+  private readonly selectionListeners = new Set<(e: SelectionSyncEvent) => void>();
   private readonly detach: (() => void)[];
 
   constructor(private readonly hub: HubClient) {
@@ -189,6 +205,17 @@ export class DocStore {
   onPreviewInvalid(fn: () => void): () => void {
     this.previewListeners.add(fn);
     return () => void this.previewListeners.delete(fn);
+  }
+
+  /** Called when another client (e.g. MCP `set_selection`) updates a document's selection. */
+  onSelectionEvent(fn: (e: SelectionSyncEvent) => void): () => void {
+    this.selectionListeners.add(fn);
+    return () => void this.selectionListeners.delete(fn);
+  }
+
+  /** Publishes the editor's active document and selection to the hub (no-op on fake hubs without it). */
+  sendEditorState(payload: EditorStatePayload): void {
+    (this.hub as Partial<HubClient>).sendEditorState?.(payload);
   }
 
   /** Stops listening to the hub (the hub itself stays open). */
@@ -440,6 +467,25 @@ export class DocStore {
     await this.historyStep("redo");
   }
 
+  /** Jumps directly to timeline position `index` (`0` = initial state) on the active document. */
+  async jumpHistory(index: number): Promise<void> {
+    const tab = this.requireActiveTab();
+    const path = tab.path;
+    const r = await this.hub.request<Warned & { cursor: number; steps: number }>({ op: "historyJump", path, index });
+    if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
+    if (this.tabs.includes(tab) && tab.path === path) await this.refreshQuietly(tab.id);
+  }
+
+  /** Undoes all consecutive MCP changes belonging to the latest AI turn in a single operation. */
+  async undoAiTurn(): Promise<number> {
+    const tab = this.requireActiveTab();
+    const path = tab.path;
+    const r = await this.hub.request<Warned & { undone: number; cursor: number }>({ op: "undoAiTurn", path });
+    if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
+    if (this.tabs.includes(tab) && tab.path === path) await this.refreshQuietly(tab.id);
+    return r.undone ?? 0;
+  }
+
   /** Asks the server for the active document's state. Concurrent calls share one run. */
   refresh(): Promise<void> {
     const active = this.activeTab();
@@ -471,6 +517,7 @@ export class DocStore {
       dirty,
       canUndo: false,
       canRedo: false,
+      history: EMPTY_HISTORY,
       autosavedAt: null,
       known: -1,
       refreshing: null,
@@ -539,6 +586,7 @@ export class DocStore {
       tab.version = st.version;
       tab.canUndo = st.canUndo;
       tab.canRedo = st.canRedo;
+      tab.history = st.history ?? EMPTY_HISTORY;
       tab.persisted = st.persisted ?? !isUntitledPath(tab.path);
       tab.name = docDisplayName(tab.path, st.document?.name);
       // At the same version only a save changes `dirty`, and its event/response already said so.
@@ -587,6 +635,10 @@ export class DocStore {
           tab.stale = true;
           void this.refreshQuietly(tab.id);
         }
+        return;
+      }
+      case "selection": {
+        for (const fn of [...this.selectionListeners]) fn(e);
         return;
       }
       case "moved": {
@@ -659,6 +711,7 @@ export class DocStore {
         version: t.version,
         canUndo: t.canUndo,
         canRedo: t.canRedo,
+        history: t.history,
         autosavedAt: t.autosavedAt,
       }));
     }
@@ -672,6 +725,7 @@ export class DocStore {
       dirty: active?.dirty ?? false,
       canUndo: active?.canUndo ?? false,
       canRedo: active?.canRedo ?? false,
+      history: active?.history ?? EMPTY_HISTORY,
       preview: nextPreview,
       connection: this.connection,
       pendingRecovery: this.pendingRecovery,

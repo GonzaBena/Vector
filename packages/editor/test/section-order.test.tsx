@@ -48,10 +48,10 @@ const columnOrder = (col: "main" | "secondary") =>
 const head = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}$`) });
 
 describe("section order and cross-column docking", () => {
-  it("starts with Capas above Propiedades in main, and Alinear + Variables in secondary", async () => {
+  it("starts with Capas above Propiedades in main, and Alinear + Variables + Historial in secondary", async () => {
     await openApp();
     expect(columnOrder("main")).toEqual(["capas", "propiedades"]);
-    expect(columnOrder("secondary")).toEqual(["alinear", "variables"]);
+    expect(columnOrder("secondary")).toEqual(["alinear", "variables", "historial"]);
   });
 
   it("dragging a header above another moves its section there on release", async () => {
@@ -68,7 +68,7 @@ describe("section order and cross-column docking", () => {
     fireEvent.pointerMove(head("Alinear"), { pointerId: 1, clientX: 350, clientY: 250 });
     fireEvent.pointerUp(head("Alinear"), { pointerId: 1, clientX: 350, clientY: 250 });
     expect(columnOrder("main")).toEqual(["capas", "propiedades", "alinear"]);
-    expect(columnOrder("secondary")).toEqual(["variables"]);
+    expect(columnOrder("secondary")).toEqual(["variables", "historial"]);
   });
 
   it("Escape cancels an active section drag without reordering", async () => {
@@ -112,7 +112,7 @@ describe("section order and cross-column docking", () => {
     expect(columnOrder("main")).toEqual(["capas", "propiedades"]);
     fireEvent.keyDown(head("Propiedades"), { key: "ArrowLeft", altKey: true });
     expect(columnOrder("main")).toEqual(["capas"]);
-    expect(columnOrder("secondary")).toEqual(["alinear", "variables", "propiedades"]);
+    expect(columnOrder("secondary")).toEqual(["alinear", "variables", "historial", "propiedades"]);
     fireEvent.keyDown(head("Propiedades"), { key: "ArrowRight", altKey: true });
     expect(columnOrder("main")).toEqual(["capas", "propiedades"]);
   });

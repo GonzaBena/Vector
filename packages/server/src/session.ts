@@ -22,15 +22,20 @@ import {
   validateCommand,
   History,
   newId,
+  nodeBounds,
   resizePageAnchorCommands,
   resolveDocument,
   resolveTraceOptions,
+  selectionBox,
   summarizeDocument,
   unusedAssetCommands,
   type Asset,
+  type Box,
   type Command,
+  type HistorySource,
   type SceneNode,
   type SummaryNode,
+  type TextNode,
   type VctFile,
   type VectorDocument,
 } from "@vector/core";
@@ -52,9 +57,17 @@ import {
   type ExpandOutlineResult,
   type GetNodeResult,
   type ResultOf,
+  type SelectionBounds,
+  type SelectionItemSummary,
+  type SelectionResult,
   type SessionOperation,
   type TraceImageResult,
 } from "./protocol";
+
+export type SessionContext = {
+  source?: HistorySource;
+  clientName?: string;
+};
 
 export type SessionDeps = {
   systemFonts: SystemFonts;
@@ -83,6 +96,8 @@ const SESSION_OPS = new Set<string>([
   "bindVariable",
   "undo",
   "redo",
+  "historyJump",
+  "undoAiTurn",
   "importImage",
   "importPdf",
   "traceImage",
@@ -113,6 +128,42 @@ function findSummary(nodes: SummaryNode[] | undefined, id: string): SummaryNode 
   return undefined;
 }
 
+function roundMm(n: number): number {
+  const r = Math.round(n * 1000) / 1000;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+const NODE_KIND_ES: Record<SceneNode["type"], string> = {
+  rect: "rectángulo",
+  ellipse: "elipse",
+  line: "línea",
+  path: "trazado",
+  text: "texto",
+  image: "imagen",
+  reference: "referencia",
+  group: "grupo",
+};
+
+function labelForCreateNode(node: SceneNode): string {
+  const kind = NODE_KIND_ES[node.type] ?? node.type;
+  return node.name ? `Crear ${kind} «${node.name}»` : `Crear ${kind}`;
+}
+
+function labelForNodeAction(action: string, node: SceneNode): string {
+  const kind = NODE_KIND_ES[node.type] ?? node.type;
+  return node.name ? `${action} «${node.name}»` : `${action} ${kind}`;
+}
+
+function owningLayerId(doc: VectorDocument, nodeId: string): string {
+  let cur = findNode(doc, nodeId);
+  while (cur) {
+    const pid = cur.parent.id;
+    if (doc.layers.some((l) => l.id === pid)) return pid;
+    cur = findNode(doc, pid);
+  }
+  return doc.layers[0]?.id ?? "";
+}
+
 /**
  * One open document: its undo history and asset bytes. Executes edit, read and render operations;
  * file operations (create/open/save/close) belong to the Workspace.
@@ -126,6 +177,8 @@ export class DocumentSession {
   private isPersisted: boolean;
   private ver = 0;
   private queue: Promise<unknown> = Promise.resolve();
+  private activeCtx: SessionContext | undefined;
+  private activeOpName: string | undefined;
 
   constructor(
     file: VctFile,
@@ -177,14 +230,134 @@ export class DocumentSession {
     this.isDirty = true;
   }
 
+  /** Validates that every id exists in the current document (and `scope`, if set, is a group). */
+  validateSelection(ids: readonly string[], scope?: string | null): { ids: string[]; scope: string | null } {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      if (!findNode(this.doc, id)) throw new VectorError("NODE_NOT_FOUND", id);
+      seen.add(id);
+      unique.push(id);
+    }
+    let resolvedScope: string | null = null;
+    if (scope !== undefined && scope !== null) {
+      const found = findNode(this.doc, scope);
+      if (!found) throw new VectorError("NODE_NOT_FOUND", scope);
+      if (found.node.type !== "group") {
+        throw new VectorError("INVALID_OPERATION", `scope "${scope}" no es un grupo`);
+      }
+      resolvedScope = scope;
+    }
+    return { ids: unique, scope: resolvedScope };
+  }
+
+  /** Computes live selection items and combined measurements (`x`, `y`, `width`, `height`, `rotation` in mm). */
+  describeSelection(
+    rawIds: readonly string[],
+    rawScope: string | null,
+    rawLayers: readonly string[],
+    editorConnected: boolean,
+    path: string,
+  ): SelectionResult {
+    const fonts = fontLibraryFor(this.file);
+    const resolved = resolveDocument(this.doc, fonts);
+    const rdoc = resolved.doc;
+    const measureText = (n: TextNode): Box =>
+      resolved.layouts.get(n.id)?.bounds ?? { x: 0, y: 0, width: n.width, height: n.height };
+
+    const liveIds: string[] = [];
+    const seen = new Set<string>();
+    const items: SelectionItemSummary[] = [];
+    for (const id of rawIds) {
+      if (seen.has(id)) continue;
+      const found = findNode(rdoc, id);
+      if (!found) continue;
+      seen.add(id);
+      liveIds.push(id);
+      const n = found.node;
+      const b =
+        n.type === "text"
+          ? (() => {
+              const layout = resolved.layouts.get(n.id);
+              return layout ? nodeBounds(rdoc, n.id, () => layout.bounds) : nodeBounds(rdoc, n.id);
+            })()
+          : nodeBounds(rdoc, n.id);
+      const item: SelectionItemSummary = {
+        id: n.id,
+        type: n.type,
+        ...(n.name !== undefined ? { name: n.name } : {}),
+        layerId: owningLayerId(rdoc, n.id),
+        parentId: found.parent.id,
+        bounds: b
+          ? { x: roundMm(b.x), y: roundMm(b.y), width: roundMm(b.width), height: roundMm(b.height) }
+          : null,
+        ...(n.type === "text" ? { text: n.content } : {}),
+      };
+      items.push(item);
+    }
+
+    const scope = rawScope !== null && findNode(rdoc, rawScope)?.node.type === "group" ? rawScope : null;
+    const layers = rawLayers.filter((id) => rdoc.layers.some((l) => l.id === id));
+
+    const sel = liveIds.length > 0 ? selectionBox(rdoc, liveIds, measureText) : null;
+    let bounds: SelectionBounds | null = null;
+    let pageBounds: Box | null = null;
+    if (sel !== null) {
+      const origin = applyToPoint(sel.matrix, { x: sel.box.x, y: sel.box.y });
+      const sx = Math.hypot(sel.matrix[0], sel.matrix[1]);
+      const sy = Math.hypot(sel.matrix[2], sel.matrix[3]);
+      bounds = {
+        x: roundMm(origin.x),
+        y: roundMm(origin.y),
+        width: roundMm(sel.box.width * sx),
+        height: roundMm(sel.box.height * sy),
+        rotation: roundMm(sel.rotation),
+      };
+      const corners = [
+        applyToPoint(sel.matrix, { x: sel.box.x, y: sel.box.y }),
+        applyToPoint(sel.matrix, { x: sel.box.x + sel.box.width, y: sel.box.y }),
+        applyToPoint(sel.matrix, { x: sel.box.x + sel.box.width, y: sel.box.y + sel.box.height }),
+        applyToPoint(sel.matrix, { x: sel.box.x, y: sel.box.y + sel.box.height }),
+      ];
+      const xs = corners.map((c) => c.x);
+      const ys = corners.map((c) => c.y);
+      const minX = Math.min(...xs);
+      const minY = Math.min(...ys);
+      pageBounds = {
+        x: roundMm(minX),
+        y: roundMm(minY),
+        width: roundMm(Math.max(...xs) - minX),
+        height: roundMm(Math.max(...ys) - minY),
+      };
+    }
+
+    return {
+      path,
+      editorConnected,
+      ids: liveIds,
+      count: liveIds.length,
+      scope,
+      layers,
+      bounds,
+      pageBounds,
+      items,
+    };
+  }
+
   /** Runs one operation (serialized with any other in flight). Every error is a VectorError. */
-  apply<O extends SessionOperation>(op: O): Promise<ResultOf<O["op"]>> {
+  apply<O extends SessionOperation>(op: O, ctx?: SessionContext): Promise<ResultOf<O["op"]>> {
     const run = this.queue.then(async () => {
+      this.activeCtx = ctx;
+      this.activeOpName = op.op;
       try {
         if (!SESSION_OPS.has(op.op)) throw new VectorError("INVALID_OPERATION", `${op.op} is not a document operation`);
         return (await this.dispatch(op)) as ResultOf<O["op"]>;
       } catch (e) {
         throw toVectorError(e);
+      } finally {
+        this.activeCtx = undefined;
+        this.activeOpName = undefined;
       }
     });
     this.queue = run.catch(() => undefined);
@@ -208,6 +381,7 @@ export class DocumentSession {
           persisted: this.isPersisted,
           canUndo: this.history.canUndo(),
           canRedo: this.history.canRedo(),
+          history: this.history.snapshot(),
         };
       case "commands":
         return this.commands(op);
@@ -215,8 +389,11 @@ export class DocumentSession {
         return this.createNode(op);
       case "updateNode":
         return this.updateNode(op);
-      case "deleteNode":
-        return this.edit(op.op, [{ type: "deleteNode", id: op.id }]);
+      case "deleteNode": {
+        const target = findNode(this.doc, op.id)?.node;
+        const label = target ? labelForNodeAction("Eliminar", target) : "Eliminar objeto";
+        return this.edit(label, [{ type: "deleteNode", id: op.id }]);
+      }
       case "pruneAssets":
         return this.pruneAssets();
       case "groupNodes":
@@ -225,10 +402,12 @@ export class DocumentSession {
         return this.reorderNode(op);
       case "resizePage":
         return this.resizePage(op);
-      case "addVariable":
-        return this.edit(op.op, [{ type: "addVariable", variable: op.variable as never }]);
+      case "addVariable": {
+        const vName = isPlainObject(op.variable) && typeof op.variable.name === "string" ? op.variable.name : undefined;
+        return this.edit(vName ? `Agregar variable {{${vName}}}` : "Agregar variable", [{ type: "addVariable", variable: op.variable as never }]);
+      }
       case "setVariable":
-        return this.edit(op.op, [{ type: "setVariable", name: op.name, value: op.value as never }]);
+        return this.edit(`Cambiar variable {{${op.name}}}`, [{ type: "setVariable", name: op.name, value: op.value as never }]);
       case "bindVariable":
         return this.bindVariable(op);
       case "undo":
@@ -243,6 +422,23 @@ export class DocumentSession {
         this.isDirty = true;
         this.ver++;
         return { summary: this.summary() };
+      case "historyJump": {
+        const steps = this.history.jumpTo(op.index);
+        if (steps > 0) {
+          this.isDirty = true;
+          this.ver++;
+        }
+        return { summary: this.summary(), cursor: this.history.snapshot().cursor, steps };
+      }
+      case "undoAiTurn": {
+        const count = this.history.aiTurnUndoCount();
+        if (count === 0) throw new VectorError("NOTHING_TO_UNDO", "no hay un turno de IA al frente del historial");
+        const before = this.history.snapshot().cursor;
+        this.history.jumpTo(before - count);
+        this.isDirty = true;
+        this.ver++;
+        return { summary: this.summary(), undone: count, cursor: this.history.snapshot().cursor };
+      }
       case "importImage":
         return this.importImage(op);
       case "importPdf":
@@ -308,7 +504,15 @@ export class DocumentSession {
     // same history entry (undo brings them back; their bytes stay in `this.bytes`).
     const after = applyCommand(this.doc, { type: "batch", label, commands: all }).doc;
     all = [...all, ...unusedAssetCommands(after, this.doc)];
-    this.history.execute({ type: "batch", label, commands: all });
+    this.history.execute(
+      { type: "batch", label, commands: all },
+      {
+        label,
+        ...(this.activeCtx?.source !== undefined ? { source: this.activeCtx.source } : {}),
+        ...(this.activeCtx?.clientName !== undefined ? { clientName: this.activeCtx.clientName } : {}),
+        ...(this.activeOpName !== undefined ? { op: this.activeOpName } : {}),
+      },
+    );
     for (const [id, b] of newBytes) this.bytes.set(id, b);
     this.isDirty = true;
     this.ver++;
@@ -434,7 +638,7 @@ export class DocumentSession {
     const { parentId, pre } = this.target(op.parentId);
     const create: Command =
       op.index === undefined ? { type: "createNode", parentId, node } : { type: "createNode", parentId, index: op.index, node };
-    return this.edit(op.op, [...pre, create], { ids: [node.id], fontNodeIds: [node.id] });
+    return this.edit(labelForCreateNode(node), [...pre, create], { ids: [node.id], fontNodeIds: [node.id] });
   }
 
   private updateNode(op: Of<"updateNode">): Promise<EditResult> {
@@ -446,27 +650,27 @@ export class DocumentSession {
       const font = isPlainObject(patch.font) ? { ...found.node.font, ...patch.font } : patch.font;
       patch.font = this.canonicalFont(font);
     }
-    return this.edit(op.op, [{ type: "updateNode", id: op.id, patch }], { fontNodeIds: [op.id] });
+    return this.edit(labelForNodeAction("Editar", found.node), [{ type: "updateNode", id: op.id, patch }], { fontNodeIds: [op.id] });
   }
 
   private groupNodes(op: Of<"groupNodes">): Promise<EditResult> {
     const group = groupCommands(this.doc, op.ids, op.clip === undefined ? {} : { clip: op.clip });
     const first = group.type === "batch" ? group.commands[0] : undefined;
     const ids = first?.type === "createNode" ? [first.node.id] : [];
-    return this.edit(op.op, [group], { ids });
+    return this.edit(op.clip ? "Crear máscara de recorte" : "Agrupar", [group], { ids });
   }
 
   private reorderNode(op: Of<"reorderNode">): Promise<EditResult> {
     const found = findNode(this.doc, op.id);
     if (!found) throw new VectorError("NODE_NOT_FOUND", op.id);
     const parentId = op.parentId ?? found.parent.id;
-    return this.edit(op.op, [{ type: "moveNode", id: op.id, parentId, index: op.index }]);
+    return this.edit(labelForNodeAction("Reordenar", found.node), [{ type: "moveNode", id: op.id, parentId, index: op.index }]);
   }
 
   private async resizePage(op: Of<"resizePage">): Promise<EditResult> {
     const cmds = resizePageAnchorCommands(this.doc, op.width, op.height, op.anchor ?? "nw");
     if (cmds.length === 0) return { summary: this.summary() };
-    return this.edit(op.op, cmds);
+    return this.edit("Tamaño de página", cmds);
   }
 
   private bindVariable(op: Of<"bindVariable">): Promise<EditResult> {
@@ -477,7 +681,7 @@ export class DocumentSession {
       ...found.node.bindings.filter((b) => b.property !== op.property),
       { property: op.property, variable: op.variable },
     ];
-    return this.edit(op.op, [{ type: "updateNode", id: op.id, patch: { bindings } }]);
+    return this.edit(`Vincular {{${op.variable}}}`, [{ type: "updateNode", id: op.id, patch: { bindings } }]);
   }
 
   // ---------- imports ----------

@@ -26,6 +26,8 @@ type Props = {
   state: EditorState;
   ctx: ActionContext;
   aiEdit?: LastAiEdit | null;
+  aiTurnCount?: number;
+  onUndoAiTurn?: () => void;
   home?: string | null;
   mcpDocs?: readonly OpenDocumentInfo[];
   onOpenMcpDoc?: (path: string) => void;
@@ -61,6 +63,8 @@ export function MenuBar({
   state,
   ctx,
   aiEdit,
+  aiTurnCount = 0,
+  onUndoAiTurn,
   home = null,
   mcpDocs = [],
   onOpenMcpDoc,
@@ -362,6 +366,16 @@ export function MenuBar({
               {aiEdit.clientName ?? "IA (MCP)"} editó «{aiEdit.label}» · {formatShortcut("Ctrl+Z")} deshace
             </span>
           </div>
+        )}
+        {aiTurnCount > 1 && onUndoAiTurn && (
+          <button
+            type="button"
+            className="btn ai-turn-undo-pill"
+            title={`Deshacer los ${aiTurnCount} cambios del último turno de IA en 1 clic`}
+            onClick={onUndoAiTurn}
+          >
+            {`Deshacer turno (${aiTurnCount})`}
+          </button>
         )}
         {mcpDocs.length > 0 && (() => {
           const single = mcpDocs.length === 1 ? mcpDocs[0]! : null;

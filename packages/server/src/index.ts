@@ -1,5 +1,15 @@
 export { parseOperation, toVectorError, VectorError } from "./protocol";
-export type { Operation, OperationResult, TraceImageResult } from "./protocol";
+export type {
+  ActiveDocumentResult,
+  HistoryJumpResult,
+  Operation,
+  OperationResult,
+  SelectionBounds,
+  SelectionItemSummary,
+  SelectionResult,
+  TraceImageResult,
+  UndoAiTurnResult,
+} from "./protocol";
 export { traceImageBytes } from "./trace/vtracer";
 export { Workspace } from "./workspace";
 export { SystemFonts, defaultFontCachePath, defaultMacFontDirs, defaultUserFontsDir, scanFontDirs } from "./fonts/system";

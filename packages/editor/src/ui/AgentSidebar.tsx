@@ -1,7 +1,26 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import type { VectorDocument } from "@vector/core";
 import { tildePath } from "../actions/file";
 import { formatShortcut } from "../actions/registry";
+import {
+  agentMentionBus,
+  collectMentionCandidates,
+  formatDocumentContext,
+  formatPreviewContext,
+  formatSelectionContext,
+} from "../edit/agent-context";
+import type { Selection } from "../edit/selection";
 import type { CustomMcpConfigStatus, DetectedAgent, TerminalApi, TerminalSessionInfo } from "../net/api";
+import type { MeasureText } from "../tools/types";
 import { inferKnownMcpAgent, type AgentPreferences, type CustomAgentProfile } from "../view/preferences";
 import { AgentTerminalView } from "./AgentTerminalView";
 
@@ -11,6 +30,10 @@ type Props = {
   prefs: AgentPreferences;
   api?: TerminalApi;
   activeDocPath: string | null;
+  activeDocPersisted?: boolean;
+  activeDoc?: VectorDocument | null;
+  selection?: Selection;
+  measure?: { current: MeasureText };
   home: string | null;
   onWidthChange(width: number): void;
   onResetWidth(): void;
@@ -22,6 +45,7 @@ type Props = {
 const MIN_WIDTH = 260;
 const MAX_WIDTH = 900;
 const MIN_CANVAS_RESERVE = 280;
+const EMPTY_IDS: readonly string[] = [];
 
 function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
@@ -45,6 +69,10 @@ export function AgentSidebar({
   prefs,
   api,
   activeDocPath,
+  activeDocPersisted = true,
+  activeDoc = null,
+  selection,
+  measure,
   home,
   onWidthChange,
   onResetWidth,
@@ -57,6 +85,11 @@ export function AgentSidebar({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"list" | "conversation">("list");
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState("");
+  const [capturingPreview, setCapturingPreview] = useState(false);
+  const [contextStatus, setContextStatus] = useState<string | null>(null);
+  const [focusSignal, setFocusSignal] = useState(0);
   const [creating, setCreating] = useState(false);
   const [installingMcp, setInstallingMcp] = useState<string | null>(null);
   const [customMcpMap, setCustomMcpMap] = useState<Record<string, CustomMcpConfigStatus>>({});
@@ -68,9 +101,26 @@ export function AgentSidebar({
   const [windowWidth, setWindowWidth] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1440));
   const [resizing, setResizing] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
+  const mentionRef = useRef<HTMLDivElement>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
 
-  useEffect(() => () => cleanupDragRef.current?.(), []);
+  const noopSub = useCallback(() => () => {}, []);
+  const selectedIds = useSyncExternalStore(
+    selection ? selection.onChange : noopSub,
+    () => selection?.ids ?? EMPTY_IDS,
+  );
+  const pickedLayers = useSyncExternalStore(
+    selection ? selection.onChange : noopSub,
+    () => selection?.pickedLayers ?? EMPTY_IDS,
+  );
+
+  useEffect(() => {
+    return () => {
+      cleanupDragRef.current?.();
+      if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
@@ -157,7 +207,7 @@ export function AgentSidebar({
           agentId,
           ...(command ? { command } : {}),
           ...(label ? { label } : {}),
-          ...(activeDocPath ? { docPath: activeDocPath } : {}),
+          ...(activeDocPersisted && activeDocPath ? { docPath: activeDocPath } : {}),
         });
         setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
         setActiveId(created.id);
@@ -273,8 +323,116 @@ export function AgentSidebar({
     [activeId, fullscreen, onToggleFullscreen],
   );
 
+  // Close mention popover on outside click or Escape.
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!mentionRef.current?.contains(e.target as Node)) setMentionOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMentionOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [mentionOpen]);
+
+  const flashContextStatus = useCallback((msg: string) => {
+    setContextStatus(msg);
+    if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => {
+      statusTimerRef.current = null;
+      setContextStatus(null);
+    }, 2400);
+  }, []);
+
   const activeSession = sessions.find((s) => s.id === activeId) ?? null;
   const inConversation = viewMode === "conversation" && activeSession !== null;
+  const canInjectInput = inConversation && activeSession.status === "running" && api?.sendInput !== undefined;
+
+  const injectIntoTerminal = useCallback(
+    async (text: string, feedbackLabel?: string) => {
+      if (!activeSession || activeSession.status !== "running") {
+        setError("Abrí una conversación activa para enviar contexto a la terminal.");
+        return;
+      }
+      if (!api?.sendInput) {
+        setError("Esta conexión no admite envío directo de contexto a la terminal.");
+        return;
+      }
+      setError(null);
+      try {
+        await api.sendInput(activeSession.id, text);
+        setFocusSignal((n) => n + 1);
+        flashContextStatus(feedbackLabel ? `Enviado: ${feedbackLabel}` : "Contexto enviado a la terminal");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "No se pudo enviar el contexto a la terminal");
+      }
+    },
+    [activeSession, api, flashContextStatus],
+  );
+
+  // Listen for layers/objects mentioned via drag-and-drop or context menu from LayersPanel.
+  useEffect(() => {
+    return agentMentionBus.onMention(({ label, text }) => {
+      if (!open) return;
+      if (!activeSession || activeSession.status !== "running") {
+        flashContextStatus("Iniciá una conversación para insertar la mención");
+        return;
+      }
+      setViewMode("conversation");
+      void injectIntoTerminal(text, label);
+    });
+  }, [open, activeSession, injectIntoTerminal, flashContextStatus]);
+
+  const sendDocContext = useCallback(() => {
+    const text = formatDocumentContext(activeDocPath, activeDocPersisted, activeDoc);
+    if (!text) return;
+    void injectIntoTerminal(text, "ruta del documento");
+  }, [activeDocPath, activeDocPersisted, activeDoc, injectIntoTerminal]);
+
+  const sendSelectionContext = useCallback(() => {
+    const text = formatSelectionContext(activeDoc, selectedIds, pickedLayers, measure?.current);
+    if (!text) return;
+    const countLabel =
+      selectedIds.length > 0
+        ? `selección (${selectedIds.length})`
+        : pickedLayers.length > 0
+          ? `capa (${pickedLayers.length})`
+          : "selección";
+    void injectIntoTerminal(text, countLabel);
+  }, [activeDoc, selectedIds, pickedLayers, measure, injectIntoTerminal]);
+
+  const sendPreviewContext = useCallback(async () => {
+    if (!api?.capturePreview || !activeDocPath || capturingPreview) return;
+    setCapturingPreview(true);
+    setError(null);
+    try {
+      const res = await api.capturePreview({ path: activeDocPath, dpi: 144 });
+      const text = formatPreviewContext(res.pngPath, res.width, res.height, res.dpi);
+      await injectIntoTerminal(text, "vista previa PNG");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo generar la vista previa PNG");
+    } finally {
+      setCapturingPreview(false);
+    }
+  }, [api, activeDocPath, capturingPreview, injectIntoTerminal]);
+
+  const mentionCandidates = useMemo(() => collectMentionCandidates(activeDoc), [activeDoc]);
+  const filteredMentions = useMemo(() => {
+    const q = mentionQuery.trim().toLowerCase();
+    if (q === "") return mentionCandidates.slice(0, 40);
+    return mentionCandidates
+      .filter((c) => c.label.toLowerCase().includes(q) || c.meta.toLowerCase().includes(q))
+      .slice(0, 40);
+  }, [mentionCandidates, mentionQuery]);
+
+  const hasSelectionContext =
+    activeDoc !== null && (selectedIds.length > 0 || pickedLayers.length > 0);
+
   const width = clampSidebarWidth(prefs.sidebarWidth, windowWidth);
 
   const activeCustomProfile = activeSession ? prefs.customAgents.find((c) => c.id === activeSession.agentId) : undefined;
@@ -716,12 +874,127 @@ export function AgentSidebar({
 
       {inConversation && api ? (
         <>
+          {activeSession.status === "running" && (
+            <div className="agent-context-bar-wrap">
+              <div className="agent-context-bar" role="toolbar" aria-label="Contexto rápido del lienzo">
+                <button
+                  type="button"
+                  className="agent-ctx-btn"
+                  disabled={!canInjectInput || activeDocPath === null || activeDoc === null}
+                  title={
+                    activeDocPath
+                      ? `Insertar ruta y medidas de ${activeDocPersisted ? tildePath(activeDocPath, home) : (activeDoc?.name ?? "documento activo")}`
+                      : "Abrí un documento para enviar su ruta"
+                  }
+                  onClick={sendDocContext}
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4 2.5h5.2L12.5 5.8V13.5H4z" />
+                    <path d="M9 2.5v3.5h3.5" />
+                  </svg>
+                  <span>Doc</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`agent-ctx-btn${hasSelectionContext ? " has-data" : ""}`}
+                  disabled={!canInjectInput || !hasSelectionContext}
+                  title={
+                    hasSelectionContext
+                      ? "Insertar los objetos o capas seleccionados con IDs y medidas en mm"
+                      : "Seleccioná un objeto o capa en el lienzo"
+                  }
+                  onClick={sendSelectionContext}
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" strokeDasharray="2.4 2" />
+                    <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
+                  </svg>
+                  <span>Selección</span>
+                  {selectedIds.length > 0 && <span className="agent-ctx-badge">{selectedIds.length}</span>}
+                </button>
+
+                <button
+                  type="button"
+                  className="agent-ctx-btn"
+                  disabled={!canInjectInput || !api.capturePreview || activeDocPath === null || activeDoc === null || capturingPreview}
+                  title="Renderizar una vista previa PNG actual del lienzo e insertar su ruta en la terminal"
+                  onClick={() => void sendPreviewContext()}
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2" y="3" width="12" height="10" rx="1.5" />
+                    <circle cx="5.7" cy="6.4" r="1.1" />
+                    <path d="M2.5 11.2 6.2 8l2.6 2.3 1.8-1.5 2.9 2.4" />
+                  </svg>
+                  <span>{capturingPreview ? "PNG…" : "Vista PNG"}</span>
+                </button>
+
+                <div className="agent-mention-wrap" ref={mentionRef}>
+                  <button
+                    type="button"
+                    className={`agent-ctx-btn${mentionOpen ? " active" : ""}`}
+                    aria-haspopup="menu"
+                    aria-expanded={mentionOpen}
+                    disabled={!canInjectInput || activeDoc === null || mentionCandidates.length === 0}
+                    title="Mencionar una capa, objeto o variable del documento (también podés arrastrarlos a la terminal)"
+                    onClick={() => {
+                      setMentionOpen((v) => !v);
+                      setMentionQuery("");
+                    }}
+                  >
+                    <span className="agent-ctx-at" aria-hidden="true">@</span>
+                    <span>Mencionar</span>
+                  </button>
+
+                  {mentionOpen && (
+                    <div className="agent-mention-popover" role="menu" aria-label="Mencionar capas, objetos o variables">
+                      <input
+                        type="text"
+                        className="vin agent-mention-search"
+                        aria-label="Filtrar capas, objetos o variables"
+                        placeholder="Filtrar capa, objeto o variable…"
+                        autoFocus
+                        value={mentionQuery}
+                        onChange={(e) => setMentionQuery(e.target.value)}
+                      />
+                      <div className="agent-mention-list">
+                        {filteredMentions.length === 0 ? (
+                          <div className="agent-mention-empty">Sin coincidencias</div>
+                        ) : (
+                          filteredMentions.map((item) => (
+                            <button
+                              key={item.key}
+                              type="button"
+                              role="menuitem"
+                              className={`agent-mention-item kind-${item.kind}`}
+                              onClick={() => {
+                                setMentionOpen(false);
+                                void injectIntoTerminal(item.mention, item.label);
+                              }}
+                            >
+                              <span className="agent-mention-label">{item.label}</span>
+                              <span className="agent-mention-meta">{item.meta}</span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <span className={`agent-ctx-status${contextStatus ? " is-visible" : ""}`} role="status" aria-live="polite">
+                {contextStatus ?? ""}
+              </span>
+            </div>
+          )}
           <AgentTerminalView
             key={activeSession.id}
             sessionId={activeSession.id}
             api={api}
             prefs={prefs}
             fullscreen={fullscreen}
+            focusSignal={focusSignal}
+            onDropSnippet={(snippet, label) => void injectIntoTerminal(snippet, label ?? "elemento arrastrado")}
             onExit={handleSessionExit}
             onClosed={handleSessionClosed}
           />

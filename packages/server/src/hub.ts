@@ -111,7 +111,12 @@ const PLACEHOLDER = `<!DOCTYPE html>
 `;
 
 type Role = "mcp" | "editor";
-type ClientState = { role: Role | undefined; clientName?: string };
+type EditorStateRecord = {
+  activePath: string | null;
+  selection: { ids: string[]; scope: string | null; layers: string[] };
+  updatedAt: number;
+};
+type ClientState = { role: Role | undefined; clientName?: string; editor?: EditorStateRecord };
 type RequestId = string | number;
 type ErrorPayload = { code: string; detail?: string };
 
@@ -214,7 +219,64 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     if (subs.size === 0) subscriptions.delete(path);
   }
 
+  function syncWorkspaceEditorContext(): void {
+    let editorCount = 0;
+    let best: EditorStateRecord | undefined;
+    for (const st of clients.values()) {
+      if (st.role !== "editor") continue;
+      editorCount++;
+      if (st.editor && (!best || st.editor.updatedAt >= best.updatedAt)) {
+        best = st.editor;
+      }
+    }
+    workspace.syncEditorContext({
+      editorConnected: editorCount > 0,
+      activePath: best?.activePath ?? null,
+      ...(best ? { selection: best.selection } : {}),
+    });
+  }
+
+  async function onEditorState(ws: WebSocket, state: ClientState, msg: Record<string, unknown>): Promise<void> {
+    const rawPath = msg.activePath;
+    let activePath: string | null = null;
+    if (typeof rawPath === "string" && rawPath !== "") {
+      const normalized = await normalizeVct(rawPath);
+      if (normalized !== undefined) activePath = normalized;
+    }
+    if (!clients.has(ws)) return;
+    const rawSel = isObject(msg.selection) ? msg.selection : {};
+    const ids = Array.isArray(rawSel.ids)
+      ? rawSel.ids.filter((x): x is string => typeof x === "string" && x.length > 0)
+      : [];
+    const scope = typeof rawSel.scope === "string" && rawSel.scope.length > 0 ? rawSel.scope : null;
+    const layers = Array.isArray(rawSel.layers)
+      ? rawSel.layers.filter((x): x is string => typeof x === "string" && x.length > 0)
+      : [];
+    state.role ??= "editor";
+    state.editor = { activePath, selection: { ids, scope, layers }, updatedAt: Date.now() };
+    syncWorkspaceEditorContext();
+  }
+
   const stopEvents = workspace.onEvent((event) => {
+    if (event.type === "moved") {
+      for (const st of clients.values()) {
+        if (st.editor?.activePath === event.from) st.editor.activePath = event.to;
+      }
+    } else if (event.type === "closed") {
+      for (const st of clients.values()) {
+        if (st.editor?.activePath === event.path) {
+          st.editor.activePath = null;
+          st.editor.selection = { ids: [], scope: null, layers: [] };
+        }
+      }
+      syncWorkspaceEditorContext();
+    } else if (event.type === "selection") {
+      for (const st of clients.values()) {
+        if (st.editor?.activePath === event.path) {
+          st.editor.selection = { ids: [...event.ids], scope: event.scope, layers: [...event.layers] };
+        }
+      }
+    }
     const key = event.type === "moved" ? event.from : event.path;
     const subs = subscriptions.get(key);
     if (subs === undefined) return;
@@ -240,10 +302,15 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     try {
       const parsed = parseOperation(input);
       const op = await canon(async () => {
-        const out = { ...parsed, path: await canonicalPath(parsed.path) } as Operation;
-        if (out.op === "newFromTemplate") out.templatePath = await canonicalPath(out.templatePath);
-        if (out.op === "save" && out.saveAs !== undefined) out.saveAs = await canonicalPath(out.saveAs);
-        return out;
+        const out = { ...parsed } as Record<string, unknown>;
+        if (typeof out.path === "string") out.path = await canonicalPath(out.path);
+        if (out.op === "newFromTemplate" && typeof out.templatePath === "string") {
+          out.templatePath = await canonicalPath(out.templatePath);
+        }
+        if (out.op === "save" && typeof out.saveAs === "string") {
+          out.saveAs = await canonicalPath(out.saveAs);
+        }
+        return out as Operation;
       });
       const result = await workspace.handle(op, {
         source: role,
@@ -336,10 +403,14 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
           state.role = msg.role;
           const name = sanitizeClientName(msg.clientName);
           if (name !== undefined) state.clientName = name;
+          if (msg.role === "editor") syncWorkspaceEditorContext();
         } else {
           send(ws, { type: "error", code: "INVALID_OPERATION", detail: `unknown role ${JSON.stringify(msg.role)}` });
           ws.close(1008, "unknown role");
         }
+        return;
+      case "editorState":
+        void onEditorState(ws, state, msg);
         return;
       case "request":
         if (!isId(id)) return;
@@ -365,11 +436,13 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     ws.on("message", (data) => onMessage(ws, state, data));
     ws.on("error", () => {});
     ws.on("close", () => {
+      const wasEditor = state.role === "editor";
       clients.delete(ws);
       for (const [path, subs] of subscriptions) {
         subs.delete(ws);
         if (subs.size === 0) subscriptions.delete(path);
       }
+      if (wasEditor) syncWorkspaceEditorContext();
       // Requests of a closed client still run; their replies are dropped by send().
     });
   });

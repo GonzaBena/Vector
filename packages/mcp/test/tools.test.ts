@@ -11,6 +11,7 @@ afterEach(runCleanups);
 
 const TOOLS = [
   "create_document", "open_document", "save_document", "new_from_template", "close_document",
+  "get_active_document", "get_selection", "set_selection",
   "get_document_summary", "get_node",
   "create_node", "update_node", "delete_node", "prune_assets", "group_nodes", "reorder_node", "resize_page",
   "list_variables", "add_variable", "set_variable", "bind_variable",
@@ -35,7 +36,7 @@ describe("tools (local backend)", () => {
     const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts() })));
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS].sort());
-    expect(tools).toHaveLength(31);
+    expect(tools).toHaveLength(34);
     const create = tools.find((t) => t.name === "create_node")!;
     expect(create.description).toMatch(/mm/);
     expect(create.description).toMatch(/absolut/);
@@ -563,6 +564,63 @@ describe("hint mapping", () => {
     const fe = await call(await connect(mk("FILE_EXISTS")), "get_document_summary", { path });
     expect(fe.isError).toBe(true);
     expect(fe.text).toBe("FILE_EXISTS: detalle");
+  });
+});
+
+describe("editor context & selection tools (hub backend)", () => {
+  it("get_active_document, get_selection and set_selection sync live with a connected editor", async () => {
+    const { WebSocket } = await import("ws");
+    const { realpath } = await import("node:fs/promises");
+    const dir = await realpath(await tmp());
+    const docPath = join(dir, "live.vct");
+    const workspace = new Workspace({ systemFonts: fonts() });
+    const srv = await startServer({ port: 0, workspace });
+    cleanups.push(() => srv.close());
+
+    const editorWs = new WebSocket(`ws://127.0.0.1:${srv.port}/hub`);
+    await new Promise<void>((resolve, reject) => {
+      editorWs.once("open", () => resolve());
+      editorWs.once("error", reject);
+    });
+    cleanups.push(async () => {
+      editorWs.close();
+    });
+    const receivedEvents: Array<Record<string, unknown>> = [];
+    editorWs.on("message", (raw) => {
+      const m = JSON.parse(String(raw)) as { type?: string; event?: Record<string, unknown> };
+      if (m.type === "event" && m.event) receivedEvents.push(m.event);
+    });
+    editorWs.send(JSON.stringify({ type: "hello", role: "editor" }));
+    editorWs.send(JSON.stringify({ type: "subscribe", path: docPath }));
+
+    const backend = new HubBackend(`ws://127.0.0.1:${srv.port}/hub`);
+    cleanups.push(() => backend.close());
+    const client = await connect(backend);
+
+    await call(client, "create_document", { path: docPath, name: "Live", width: 200, height: 120, colorMode: "rgb" });
+    const n1 = json(await call(client, "create_node", { path: docPath, node: { type: "rect", name: "Uno", width: 30, height: 20, transform: { x: 10, y: 15 } } })).ids[0];
+    const n2 = json(await call(client, "create_node", { path: docPath, node: { type: "rect", name: "Dos", width: 40, height: 10, transform: { x: 50, y: 20 } } })).ids[0];
+
+    editorWs.send(JSON.stringify({ type: "editorState", activePath: docPath, selection: { ids: [n1], scope: null, layers: [] } }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    const active = json(await call(client, "get_active_document", {}));
+    expect(active.active).toBe(true);
+    expect(active.path).toBe(docPath);
+    expect(active.selection.ids).toEqual([n1]);
+    expect(active.selection.bounds).toEqual({ x: 10, y: 15, width: 30, height: 20, rotation: 0 });
+
+    const sel = json(await call(client, "get_selection", {}));
+    expect(sel.ids).toEqual([n1]);
+    expect(sel.items[0].name).toBe("Uno");
+
+    const updated = json(await call(client, "set_selection", { ids: [n1, n2] }));
+    expect(updated.ids).toEqual([n1, n2]);
+    expect(updated.count).toBe(2);
+    expect(updated.bounds).toEqual({ x: 10, y: 15, width: 80, height: 20, rotation: 0 });
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(receivedEvents.some((e) => e.type === "selection" && Array.isArray(e.ids) && e.ids.length === 2)).toBe(true);
   });
 });
 

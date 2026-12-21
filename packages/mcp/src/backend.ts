@@ -241,6 +241,7 @@ export class AutoBackend implements Backend {
   private drainWaiters: Array<() => void> = [];
   private closed = false;
   private ambiguous: { until: number; message: string } | undefined;
+  private clientName: string | undefined;
 
   constructor(
     private readonly localSource: LocalBackend | (() => Promise<LocalBackend>),
@@ -261,6 +262,13 @@ export class AutoBackend implements Backend {
 
   get kind(): "hub" | "local" {
     return this.current.kind;
+  }
+
+  setClientName(name: string): void {
+    const trimmed = name.trim();
+    if (trimmed === "") return;
+    this.clientName = trimmed;
+    this.current.setClientName?.(trimmed);
   }
 
   private drained(): Promise<void> {
@@ -302,7 +310,9 @@ export class AutoBackend implements Backend {
       await this.local.close();
       if (this.local.openPaths().length > 0) await this.local.close();
     }
-    this.current = new HubBackend(`ws://127.0.0.1:${this.port}/hub`);
+    const hub = new HubBackend(`ws://127.0.0.1:${this.port}/hub`);
+    if (this.clientName !== undefined) hub.setClientName(this.clientName);
+    this.current = hub;
     this.log(`vector-mcp: apareció el hub en el puerto ${this.port}; cambiando a él`);
   }
 

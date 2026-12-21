@@ -103,7 +103,7 @@ type Toast = { id: number; notice: Notice };
 /** The store's notices at the top right of the canvas; a lost connection stays while it lasts. */
 export function Toasts() {
   const store = useDocStore();
-  const { connection } = useDocSnapshot();
+  const { connection, history } = useDocSnapshot();
   const [toasts, setToasts] = useState<Toast[]>([]);
   const seq = useRef(0);
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
@@ -136,6 +136,16 @@ export function Toasts() {
     });
   };
 
+  const undoTurn = (id: number) => {
+    dismiss(id);
+    store.undoAiTurn().catch((e: unknown) => {
+      const code = e instanceof HubError ? e.code : "HUB_UNKNOWN";
+      push({ kind: "error", code });
+    });
+  };
+
+  const lastAiToastId = [...toasts].reverse().find((t) => t.notice.kind === "ai-edit")?.id;
+
   return (
     <div className="toasts">
       {connection === "closed" && (
@@ -150,6 +160,11 @@ export function Toasts() {
           {notice.kind === "ai-edit" && (
             <button type="button" className="btn" onClick={() => undo(id)}>
               Deshacer
+            </button>
+          )}
+          {notice.kind === "ai-edit" && id === lastAiToastId && history.lastAiTurnCount > 1 && (
+            <button type="button" className="btn pri" onClick={() => undoTurn(id)}>
+              {`Deshacer turno (${history.lastAiTurnCount})`}
             </button>
           )}
         </div>

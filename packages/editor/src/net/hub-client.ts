@@ -20,8 +20,25 @@ export type WorkspaceEvent =
       source?: "mcp" | "editor";
       clientName?: string;
     }
+  | {
+      type: "selection";
+      path: string;
+      ids: string[];
+      scope: string | null;
+      layers: string[];
+      source?: "mcp" | "editor";
+    }
   | { type: "moved"; from: string; to: string }
   | { type: "closed"; path: string };
+
+export type EditorStatePayload = {
+  activePath: string | null;
+  selection: {
+    ids: readonly string[];
+    scope: string | null;
+    layers: readonly string[];
+  };
+};
 
 /** A failed request: the server's `code` (or HUB_UNAVAILABLE/INVALID_PATH from the client). */
 export class HubError extends Error {
@@ -59,6 +76,8 @@ export class HubClient {
   private subscribeQueue: PendingSubscribe[] = [];
   /** Canonical paths subscribed to: renewed after a reconnection. */
   private readonly subscriptions = new Set<string>();
+  private lastEditorStateJson: string | null = null;
+  private lastEditorState: EditorStatePayload | null = null;
   private readonly eventListeners = new Set<(e: WorkspaceEvent) => void>();
   private readonly statusListeners = new Set<(s: HubStatus) => void>();
   private readonly minDelay: number;
@@ -101,6 +120,25 @@ export class HubClient {
     this.subscriptions.delete(path);
     for (const s of this.subscribeQueue) if (s.path === path) s.cancelled = true;
     if (this.status !== "closed") this.send({ type: "unsubscribe", path });
+  }
+
+  /** Publishes the editor's active document and selection to the hub (deduplicated & re-sent on reconnect). */
+  sendEditorState(payload: EditorStatePayload): void {
+    const normalized: EditorStatePayload = {
+      activePath: payload.activePath,
+      selection: {
+        ids: [...payload.selection.ids],
+        scope: payload.selection.scope,
+        layers: [...payload.selection.layers],
+      },
+    };
+    const json = JSON.stringify({ type: "editorState", ...normalized });
+    if (json === this.lastEditorStateJson) return;
+    this.lastEditorStateJson = json;
+    this.lastEditorState = normalized;
+    if (this.status === "open" && this.ws !== null) {
+      this.ws.send(json);
+    }
   }
 
   onEvent(fn: (e: WorkspaceEvent) => void): () => void {
@@ -146,6 +184,9 @@ export class HubClient {
       const renew = [...this.subscriptions].map((path) => JSON.stringify({ type: "subscribe", path }));
       for (const m of [...renew, ...this.outbox]) ws.send(m);
       this.outbox = [];
+      if (this.lastEditorState !== null) {
+        ws.send(JSON.stringify({ type: "editorState", ...this.lastEditorState }));
+      }
       this.setStatus("open");
     };
     ws.onmessage = (e) => this.onMessage(e.data);

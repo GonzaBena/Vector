@@ -17,6 +17,7 @@ import type { FileFlows } from "../actions/file";
 import { viewCenter } from "../actions/import-export";
 import { pendingGuards } from "../actions/registry";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import { AGENT_MENTION_MIME, formatVariableMention } from "../edit/agent-context";
 import { isPlaceableVariable, placeVariable, VARIABLE_DRAG_MIME } from "../edit/place-variable";
 import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
@@ -261,7 +262,7 @@ function VariableRow({ variable: v, used, onPlace, onEdit, onRemove }: RowProps)
   const [dragging, setDragging] = useState(false);
   const placeable = isPlaceableVariable(v);
   const rowTitle = placeable
-    ? `${v.name} · ${typeLabel(v.type)} · usada en ${objects(used)} (arrastrá a la hoja para insertar · doble clic para editar)`
+    ? `${v.name} · ${typeLabel(v.type)} · usada en ${objects(used)} (arrastrá a la hoja para insertar o a la terminal para mencionar · doble clic para editar)`
     : `${v.name} · ${typeLabel(v.type)} · usada en ${objects(used)} (doble clic para editar)`;
 
   return (
@@ -276,6 +277,7 @@ function VariableRow({ variable: v, used, onPlace, onEdit, onRemove }: RowProps)
                 return;
               }
               e.dataTransfer.setData(VARIABLE_DRAG_MIME, v.name);
+              e.dataTransfer.setData(AGENT_MENTION_MIME, formatVariableMention(v));
               if (v.type === "text" || v.type === "number") {
                 e.dataTransfer.setData("text/plain", `{{${v.name}}}`);
               }

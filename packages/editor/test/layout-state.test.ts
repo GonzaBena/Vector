@@ -37,10 +37,10 @@ describe("LayoutState", () => {
     expect(MAX_SECONDARY_PANEL_WIDTH).toBeGreaterThan(SECONDARY_EXPANDED_WIDTH);
   });
 
-  it("starts with Capas above Propiedades in main, and Alinear + Variables in the compact secondary column", () => {
+  it("starts with Capas above Propiedades in main, and Alinear + Variables + Historial in the compact secondary column", () => {
     const snap = new LayoutState(memoryStorage()).getSnapshot();
     expect(snap.main).toEqual(["capas", "propiedades"]);
-    expect(snap.secondary).toEqual(["alinear", "variables"]);
+    expect(snap.secondary).toEqual(["alinear", "variables", "historial"]);
     expect(snap.mainWidth).toBe(MAIN_PANEL_WIDTH);
     expect(snap.secondaryWidth).toBe(SECONDARY_EXPANDED_WIDTH);
     expect(snap.secondaryExpanded).toBe(false);
@@ -52,7 +52,7 @@ describe("LayoutState", () => {
     for (const raw of ["{", "[]", "null", '{"main":"bad"}']) {
       const snap = new LayoutState(memoryStorage({ [LAYOUT_KEY]: raw })).getSnapshot();
       expect(snap.main).toEqual(["capas", "propiedades"]);
-      expect(snap.secondary).toEqual(["alinear", "variables"]);
+      expect(snap.secondary).toEqual(["alinear", "variables", "historial"]);
       expect(snap.secondaryExpanded).toBe(false);
     }
   });
@@ -91,7 +91,7 @@ describe("LayoutState", () => {
     });
     const snap = new LayoutState(memoryStorage({ [LAYOUT_KEY]: raw })).getSnapshot();
     expect(snap.main).toEqual(["propiedades", "capas"]);
-    expect(snap.secondary).toEqual(["alinear", "variables"]);
+    expect(snap.secondary).toEqual(["alinear", "variables", "historial"]);
     expect(snap.hidden).toEqual(["variables"]);
     expect(snap.collapsed).toEqual([]);
   });
@@ -103,10 +103,10 @@ describe("LayoutState", () => {
     expect(layout.getSnapshot().main).toEqual(["propiedades", "capas"]);
     layout.moveSection("alinear", "main", 99);
     expect(layout.getSnapshot().main).toEqual(["propiedades", "capas", "alinear"]);
-    expect(layout.getSnapshot().secondary).toEqual(["variables"]);
+    expect(layout.getSnapshot().secondary).toEqual(["variables", "historial"]);
     layout.moveToOtherColumn("capas");
     expect(layout.getSnapshot().main).toEqual(["propiedades", "alinear"]);
-    expect(layout.getSnapshot().secondary).toEqual(["variables", "capas"]);
+    expect(layout.getSnapshot().secondary).toEqual(["variables", "historial", "capas"]);
     expect(new LayoutState(store).getSnapshot()).toEqual(layout.getSnapshot());
   });
 
@@ -131,7 +131,7 @@ describe("LayoutState", () => {
     layout.resetSections();
     const snap = layout.getSnapshot();
     expect(snap.main).toEqual(["capas", "propiedades"]);
-    expect(snap.secondary).toEqual(["alinear", "variables"]);
+    expect(snap.secondary).toEqual(["alinear", "variables", "historial"]);
     expect(snap.mainWidth).toBe(MAIN_PANEL_WIDTH);
     expect(snap.secondaryWidth).toBe(SECONDARY_EXPANDED_WIDTH);
     expect(snap.secondaryExpanded).toBe(false);

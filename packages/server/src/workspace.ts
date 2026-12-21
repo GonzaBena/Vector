@@ -16,7 +16,9 @@ import {
   parseOperation,
   toVectorError,
   VectorError,
+  type ActiveDocumentResult,
   type CloseResult,
+  type EditorContextOperation,
   type FileOperation,
   type OpenResult,
   type Operation,
@@ -24,6 +26,7 @@ import {
   type OperationResult,
   type ResultOf,
   type SaveResult,
+  type SelectionResult,
   type SessionOperation,
 } from "./protocol";
 import { renderPreviewPng } from "./render/png";
@@ -47,6 +50,12 @@ export type WorkspaceDeps = {
 
 export type OperationSource = "mcp" | "editor";
 
+export type EditorSelectionState = {
+  ids: string[];
+  scope: string | null;
+  layers: string[];
+};
+
 export type WorkspaceEvent =
   | {
       type: "changed";
@@ -57,6 +66,14 @@ export type WorkspaceEvent =
       label?: string;
       source?: OperationSource;
       clientName?: string;
+    }
+  | {
+      type: "selection";
+      path: string;
+      ids: string[];
+      scope: string | null;
+      layers: string[];
+      source?: OperationSource;
     }
   | { type: "moved"; from: string; to: string }
   | { type: "closed"; path: string };
@@ -95,9 +112,34 @@ export class Workspace {
   private readonly openers = new Map<string, OperationSource>();
   /** Open paths currently opened or touched by an MCP client, with optional client name. */
   private readonly mcpDocs = new Map<string, { clientName?: string }>();
+  private editorConnected = false;
+  private activeDocPath: string | null = null;
+  private readonly selections = new Map<string, EditorSelectionState>();
 
   constructor(private readonly deps: WorkspaceDeps) {
     this.fs = deps.fs ?? nodeFsFacade;
+  }
+
+  /** Syncs the hub's live active editor tab & selection into the workspace. */
+  syncEditorContext(ctx: {
+    editorConnected: boolean;
+    activePath: string | null;
+    selection?: EditorSelectionState;
+  }): void {
+    this.editorConnected = ctx.editorConnected;
+    this.activeDocPath = ctx.activePath;
+    if (ctx.activePath !== null && ctx.selection !== undefined) {
+      this.selections.set(ctx.activePath, {
+        ids: [...ctx.selection.ids],
+        scope: ctx.selection.scope,
+        layers: [...ctx.selection.layers],
+      });
+    }
+  }
+
+  /** Canonical path of the document currently active in the editor, if any. */
+  activePath(): string | null {
+    return this.activeDocPath;
   }
 
   /** The font index this workspace embeds from (the HTTP API lists and serves it). */
@@ -118,12 +160,20 @@ export class Workspace {
       let pending: Promise<OperationResult>;
       try {
         await prev;
-        // Documents are keyed by real path, so a symlink and its target are one session.
-        const op = { ...parsed, path: await canonicalPath(parsed.path) } as Operation;
-        if (op.op === "newFromTemplate") op.templatePath = await canonicalPath(op.templatePath);
-        if (op.op === "save" && op.saveAs !== undefined) op.saveAs = await canonicalPath(op.saveAs);
-        const keys = op.op === "save" && op.saveAs !== undefined ? [op.path, op.saveAs] : [op.path];
-        pending = this.withLock(keys, () => this.runAndNotify(op, ctx.source, ctx.clientName));
+        // Hub/editor context operations may omit `path` (defaulting to the editor's active document).
+        if (parsed.op === "getActiveDocument" || parsed.op === "getSelection" || parsed.op === "setSelection") {
+          const canonOpt =
+            "path" in parsed && typeof parsed.path === "string" ? await canonicalPath(parsed.path) : undefined;
+          const resolvedOp = (canonOpt !== undefined ? { ...parsed, path: canonOpt } : parsed) as EditorContextOperation;
+          pending = this.runEditorContextOp(resolvedOp, ctx.source);
+        } else {
+          // Documents are keyed by real path, so a symlink and its target are one session.
+          const op = { ...parsed, path: await canonicalPath(parsed.path) } as Exclude<Operation, EditorContextOperation>;
+          if (op.op === "newFromTemplate") op.templatePath = await canonicalPath(op.templatePath);
+          if (op.op === "save" && op.saveAs !== undefined) op.saveAs = await canonicalPath(op.saveAs);
+          const keys = op.op === "save" && op.saveAs !== undefined ? [op.path, op.saveAs] : [op.path];
+          pending = this.withLock(keys, () => this.runAndNotify(op, ctx.source, ctx.clientName));
+        }
       } finally {
         pass();
       }
@@ -166,7 +216,7 @@ export class Workspace {
 
   /** Runs `op` (inside its lock) and then emits what changed, once the autosave was written. */
   private async runAndNotify(
-    op: Operation,
+    op: Exclude<Operation, EditorContextOperation>,
     source: OperationSource | undefined,
     clientName: string | undefined,
   ): Promise<OperationResult> {
@@ -175,7 +225,7 @@ export class Workspace {
     let result: OperationResult | undefined;
     let failure: { error: unknown } | undefined;
     try {
-      result = await this.run(op);
+      result = await this.run(op, source, clientName);
     } catch (error) {
       failure = { error };
     }
@@ -194,6 +244,10 @@ export class Workspace {
         const mcp = this.mcpDocs.get(op.path);
         this.mcpDocs.delete(op.path);
         if (mcp !== undefined) this.mcpDocs.set(entry.path, mcp);
+        const sel = this.selections.get(op.path);
+        this.selections.delete(op.path);
+        if (sel !== undefined) this.selections.set(entry.path, sel);
+        if (this.activeDocPath === op.path) this.activeDocPath = entry.path;
         this.emit({ type: "moved", from: op.path, to: entry.path });
       }
       if (failure === undefined && source === "mcp") {
@@ -218,6 +272,129 @@ export class Workspace {
     }
     if (failure !== undefined) throw failure.error;
     return result!;
+  }
+
+  private async runEditorContextOp(
+    op: EditorContextOperation,
+    source: OperationSource | undefined,
+  ): Promise<ActiveDocumentResult | SelectionResult> {
+    if (op.op === "getActiveDocument") {
+      const openDocuments = [...this.sessions.values()].map((e) => ({
+        path: e.path,
+        name: e.session.document.name,
+        dirty: e.session.dirty,
+        persisted: e.persisted,
+      }));
+      const active = this.activeDocPath;
+      if (active === null || !this.sessions.has(active)) {
+        return {
+          active: false,
+          editorConnected: this.editorConnected,
+          path: null,
+          openDocuments,
+        };
+      }
+      return this.withLock([active], async (): Promise<ActiveDocumentResult> => {
+        const entry = this.sessions.get(active);
+        if (!entry) {
+          return { active: false, editorConnected: this.editorConnected, path: null, openDocuments };
+        }
+        const doc = entry.session.document;
+        const selState = this.selections.get(active) ?? { ids: [], scope: null, layers: [] };
+        const described = entry.session.describeSelection(
+          selState.ids,
+          selState.scope,
+          selState.layers,
+          this.editorConnected,
+          active,
+        );
+        return {
+          active: true,
+          editorConnected: this.editorConnected,
+          path: active,
+          name: doc.name,
+          persisted: entry.persisted,
+          dirty: entry.session.dirty,
+          colorMode: doc.colorMode,
+          page: { width: doc.page.width, height: doc.page.height },
+          selection: {
+            ids: described.ids,
+            count: described.count,
+            bounds: described.bounds,
+          },
+          openDocuments,
+        };
+      });
+    }
+
+    const targetPath = op.path ?? this.activeDocPath;
+    if (op.op === "getSelection") {
+      if (targetPath === null) {
+        return {
+          path: null,
+          editorConnected: this.editorConnected,
+          ids: [],
+          count: 0,
+          scope: null,
+          layers: [],
+          bounds: null,
+          pageBounds: null,
+          items: [],
+        };
+      }
+      return this.withLock([targetPath], async (): Promise<SelectionResult> => {
+        let entry = this.sessions.get(targetPath);
+        if (entry === undefined) {
+          if (op.path === undefined) {
+            return {
+              path: null,
+              editorConnected: this.editorConnected,
+              ids: [],
+              count: 0,
+              scope: null,
+              layers: [],
+              bounds: null,
+              pageBounds: null,
+              items: [],
+            };
+          }
+          if (isUntitledPath(targetPath)) throw new VectorError("NOT_OPEN", targetPath);
+          entry = (await this.load(targetPath, "implicit")).entry;
+        }
+        const selState = this.selections.get(targetPath) ?? { ids: [], scope: null, layers: [] };
+        return entry.session.describeSelection(
+          selState.ids,
+          selState.scope,
+          selState.layers,
+          this.editorConnected,
+          targetPath,
+        );
+      });
+    }
+
+    // setSelection
+    if (targetPath === null) {
+      throw new VectorError("NOT_OPEN", "no hay ningún documento activo en el editor; abrí un documento o indicá `path`");
+    }
+    return this.withLock([targetPath], async (): Promise<SelectionResult> => {
+      let entry = this.sessions.get(targetPath);
+      if (entry === undefined) {
+        if (isUntitledPath(targetPath)) throw new VectorError("NOT_OPEN", targetPath);
+        entry = (await this.load(targetPath, "implicit")).entry;
+      }
+      const validated = entry.session.validateSelection(op.ids, op.scope);
+      const next: EditorSelectionState = { ids: validated.ids, scope: validated.scope, layers: [] };
+      this.selections.set(targetPath, next);
+      this.emit({
+        type: "selection",
+        path: targetPath,
+        ids: next.ids,
+        scope: next.scope,
+        layers: next.layers,
+        ...(source !== undefined ? { source } : {}),
+      });
+      return entry.session.describeSelection(next.ids, next.scope, next.layers, this.editorConnected, targetPath);
+    });
   }
 
   /** Takes a canonical path (what `canonicalPath` returns): sessions are keyed by it. */
@@ -320,7 +497,11 @@ export class Workspace {
 
   // ---------- dispatch ----------
 
-  private async run(op: Operation): Promise<OperationResult> {
+  private async run(
+    op: Exclude<Operation, EditorContextOperation>,
+    source: OperationSource | undefined,
+    clientName: string | undefined,
+  ): Promise<OperationResult> {
     switch (op.op) {
       case "create":
         return this.create(op);
@@ -333,17 +514,26 @@ export class Workspace {
       case "close":
         return this.close(op);
       default:
-        return this.sessionOp(op);
+        return this.sessionOp(op, source, clientName);
     }
   }
 
-  private async sessionOp(op: SessionOperation): Promise<OperationResult> {
+  private async sessionOp(
+    op: SessionOperation,
+    source: OperationSource | undefined,
+    clientName: string | undefined,
+  ): Promise<OperationResult> {
     let entry = this.sessions.get(op.path);
     if (entry === undefined) {
       if (isUntitledPath(op.path)) throw new VectorError("NOT_OPEN", op.path);
       entry = (await this.load(op.path, "implicit")).entry;
     }
-    return this.tracked(entry, () => entry.session.apply(op));
+    return this.tracked(entry, () =>
+      entry.session.apply(op, {
+        ...(source !== undefined ? { source } : {}),
+        ...(clientName !== undefined ? { clientName } : {}),
+      }),
+    );
   }
 
   /**
@@ -713,6 +903,8 @@ export class Workspace {
     this.warned.delete(op.path);
     this.openers.delete(op.path);
     this.mcpDocs.delete(op.path);
+    this.selections.delete(op.path);
+    if (this.activeDocPath === op.path) this.activeDocPath = null;
     if (entry.persisted) {
       if (op.discard === true) await this.discardAutosave(op.path);
       await this.unlockDoc(op.path);
