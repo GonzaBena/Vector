@@ -247,18 +247,64 @@ describe("Vector Cloud UI", () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith({ saveAs: "/cache/templates/caja-2pack.vctt", copy: true }));
   });
 
-  it("opens CloudConflictDialog from the conflict pill and runs the chosen resolution strategy", async () => {
+  it("moves cloud status to the unified status bar popover and opens CloudConflictDialog from it", async () => {
     const conflictItem = makeItem({ id: "tete.vct", name: "tete.vct", status: "conflict" });
-    const { cloud } = await setupCloud({
+    const { cloud, hub } = await setupCloud({
       status: makeCloudStatus({ conflictCount: 1, conflicts: [conflictItem] }),
       projects: [conflictItem],
     });
+    act(() => hub.setStatus("open"));
 
-    const pill = await screen.findByRole("button", { name: /Nube · 1 conflicto/ });
-    fireEvent.click(pill);
+    // Cloud status is no longer a pill in the top navbar
+    const header = screen.getByRole("banner");
+    expect(within(header).queryByRole("button", { name: /Nube/ })).toBeNull();
+
+    // Instead it is unified with server status in the bottom status bar
+    const footer = screen.getByRole("contentinfo");
+    const statusBtn = await within(footer).findByRole("button", { name: /Servidor · Nube · 1 conflicto/ });
+    expect(statusBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(statusBtn);
+    expect(statusBtn.getAttribute("aria-expanded")).toBe("true");
+
+    const popover = within(footer).getByRole("region", { name: "Estado del servidor y la nube" });
+    expect(popover.textContent).toContain("Servidor local");
+    expect(popover.textContent).toContain("Vector Cloud");
+    expect(popover.textContent).toContain("1 conflicto");
+
+    fireEvent.click(within(popover).getByRole("button", { name: "Resolver conflicto…" }));
     const d = await screen.findByRole("dialog", { name: "Conflicto de sincronización" });
     fireEvent.click(within(d).getByRole("button", { name: "Guardar como copia nueva" }));
     await waitFor(() => expect(cloud.resolveConflict).toHaveBeenCalledWith("project", "tete.vct", "saveAsCopy"));
+  });
+
+  it("unified status bar popover shows both server and cloud status, syncs cloud, and opens Server/Cloud dialogs", async () => {
+    const { cloud, hub } = await setupCloud({
+      status: makeCloudStatus({ online: true, pendingCount: 0 }),
+    });
+    act(() => hub.setStatus("open"));
+
+    const footer = screen.getByRole("contentinfo");
+    const statusBtn = await within(footer).findByRole("button", { name: /Servidor · Nube/ });
+    fireEvent.click(statusBtn);
+
+    const popover = within(footer).getByRole("region", { name: "Estado del servidor y la nube" });
+    expect(popover.textContent).toContain("Servidor local");
+    expect(popover.textContent).toContain("pc-linux.ts.net");
+    expect(popover.textContent).toContain("Conectada");
+
+    // Sync button invokes cloud.syncNow
+    fireEvent.click(within(popover).getByRole("button", { name: "Sincronizar" }));
+    await waitFor(() => expect(cloud.syncNow).toHaveBeenCalled());
+
+    // Escape closes the popover and returns focus to the trigger
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(within(footer).queryByRole("region", { name: "Estado del servidor y la nube" })).toBeNull();
+
+    // Open again and navigate to Server dialog
+    fireEvent.click(statusBtn);
+    const pop2 = within(footer).getByRole("region", { name: "Estado del servidor y la nube" });
+    fireEvent.click(within(pop2).getByRole("button", { name: "Detalles del servidor…" }));
+    expect(await screen.findByRole("dialog", { name: "Servidor" })).toBeTruthy();
   });
 
   it("Welcome hub shows Recientes, Mi Nube, and Plantillas tabs with 1-click open, template edit, and quick presets", async () => {

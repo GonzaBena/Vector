@@ -134,6 +134,8 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
       const a = actions.byShortcut(e);
       if (a === undefined || a.later || a.viaEvent) return;
       e.preventDefault();
+      // Holding a panel toggle shortcut should not rapidly flicker the panel open/closed.
+      if (e.repeat && (a.id === "view.agent" || a.id === "view.panel")) return;
       // With a guard pending (a text still being typed) what is enabled is not known yet: `run` checks again once the guards are done.
       if (pendingGuards() !== null || a.enabled(stateRef.current)) void a.run(ctx);
     };
@@ -181,12 +183,6 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
         ctx={ctx}
         aiEdit={aiEdit}
         home={home}
-        cloud={cloud}
-        onCloudClick={() => {
-          const firstConflict = cloud?.conflicts[0];
-          if (firstConflict !== undefined) flows.show({ kind: "cloudConflict", item: firstConflict });
-          else flows.show({ kind: "cloud" });
-        }}
         mcpDocs={mcpDocs}
         onOpenMcpDoc={(path) => void flows.openPath(path)}
         onMcpClick={() => flows.show({ kind: "claude" })}
@@ -240,7 +236,15 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           />
         )}
       </div>
-      <StatusBar port={location.port} />
+      <StatusBar
+        port={location.port}
+        server={server}
+        cloud={cloud}
+        onOpenServer={() => flows.show({ kind: "server" })}
+        onOpenCloud={() => flows.show({ kind: "cloud" })}
+        onSyncCloud={() => flows.syncCloud()}
+        onResolveCloudConflict={(item) => flows.show({ kind: "cloudConflict", item })}
+      />
       <FileDialogs flows={flows} registry={actions} view={view} selection={selection} measure={measure} />
     </div>
   );

@@ -108,7 +108,7 @@ export function AgentTerminalView({ sessionId, api, prefs, fullscreen, onExit, o
     term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
       if (ev.type !== "keydown") return true;
       const mod = ev.metaKey || ev.ctrlKey;
-      if (mod && !ev.altKey && !ev.shiftKey && ev.code === "KeyJ") {
+      if (mod && !ev.altKey && !ev.shiftKey && (ev.code === "KeyJ" || ev.key.toLowerCase() === "j")) {
         return false;
       }
       if (mod && ev.key.toLowerCase() === "c" && term.hasSelection() && (ev.metaKey || ev.shiftKey)) {

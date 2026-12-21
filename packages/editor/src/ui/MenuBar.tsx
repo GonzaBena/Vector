@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { CloudSyncStatus, OpenDocumentInfo } from "../net/api";
-import { baseName, dirName, docDisplayName, isTemplatePath, tildePath } from "../actions/file";
+import type { OpenDocumentInfo } from "../net/api";
+import { baseName, docDisplayName, isTemplatePath, tildePath } from "../actions/file";
 import { MENU_SEPARATORS } from "../actions/placeholders";
 import {
   formatShortcut,
@@ -27,8 +27,6 @@ type Props = {
   ctx: ActionContext;
   aiEdit?: LastAiEdit | null;
   home?: string | null;
-  cloud?: CloudSyncStatus | null;
-  onCloudClick?: () => void;
   mcpDocs?: readonly OpenDocumentInfo[];
   onOpenMcpDoc?: (path: string) => void;
   onMcpClick?: () => void;
@@ -57,15 +55,13 @@ function MenuLabel({ label, letter }: { label: string; letter: string }) {
   );
 }
 
-/** Top bar: logo, menus (listing the registry's actions), undo/redo, document title, AI/MCP notice, cloud, zoom. */
+/** Top bar: logo, menus (listing the registry's actions), undo/redo, document title, AI/MCP notice, agent toggle, zoom. */
 export function MenuBar({
   registry,
   state,
   ctx,
   aiEdit,
   home = null,
-  cloud = null,
-  onCloudClick,
   mcpDocs = [],
   onOpenMcpDoc,
   onMcpClick,
@@ -201,12 +197,19 @@ export function MenuBar({
   const hasDoc = doc.document !== null;
   const name = doc.path === null ? null : doc.persisted ? baseName(doc.path) : docDisplayName(doc.path, doc.document?.name);
   const unsaved = doc.dirty || !doc.persisted;
+  const docTooltip =
+    doc.path === null
+      ? undefined
+      : doc.persisted
+        ? tildePath(doc.path, home)
+        : `${name ?? "Sin título"} (en memoria · sin guardar en disco)`;
+  const agentShortcut = formatShortcut("Ctrl+J");
 
   return (
     <header className="menubar">
       <div className="brand">
         {LOGO}
-        Vector
+        <span className="brand-name">Vector</span>
       </div>
       <div className="vsep" />
       <nav aria-label="Menú principal" className="menus" ref={navRef}>
@@ -307,21 +310,35 @@ export function MenuBar({
       {hasDoc && (
         <>
           <div className="vsep" />
-          <button type="button" className="btn" aria-label="Deshacer" {...actionButton(registry, "edit.undo", state, ctx)}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <path d="M9 14L4 9l5-5" />
-              <path d="M4 9h11a5 5 0 010 10h-3" />
-            </svg>
-          </button>
-          <button type="button" className="btn" aria-label="Rehacer" {...actionButton(registry, "edit.redo", state, ctx)}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <path d="M15 14l5-5-5-5" />
-              <path d="M20 9H9a5 5 0 000 10h3" />
-            </svg>
-          </button>
+          <div className="menubar-history">
+            <button
+              type="button"
+              className="btn menubar-icon-btn"
+              aria-label="Deshacer"
+              title={`Deshacer (${formatShortcut("Ctrl+Z")})`}
+              {...actionButton(registry, "edit.undo", state, ctx)}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M9 14L4 9l5-5" />
+                <path d="M4 9h11a5 5 0 010 10h-3" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="btn menubar-icon-btn"
+              aria-label="Rehacer"
+              title={`Rehacer (${formatShortcut("Ctrl+Shift+Z")})`}
+              {...actionButton(registry, "edit.redo", state, ctx)}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M15 14l5-5-5-5" />
+                <path d="M20 9H9a5 5 0 000 10h3" />
+              </svg>
+            </button>
+          </div>
         </>
       )}
-      <div className="doc-title">
+      <div className="doc-title" title={docTooltip}>
         {name !== null && (
           <>
             <span className="doc-name">{name}</span>
@@ -332,85 +349,67 @@ export function MenuBar({
                 sin guardar
               </span>
             )}
-            <span className="doc-dir">
-              {doc.persisted ? `${tildePath(dirName(doc.path!), home)}/`.replace(/\/\/$/, "/") : "en memoria"}
-            </span>
           </>
         )}
       </div>
-      {aiEdit != null && (
-        <div className="ai-pill">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-            <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
-          </svg>
-          {aiEdit.clientName ?? "IA (MCP)"} editó «{aiEdit.label}» · {formatShortcut("Ctrl+Z")} deshace
-        </div>
-      )}
-      {mcpDocs.length > 0 && (() => {
-        const single = mcpDocs.length === 1 ? mcpDocs[0]! : null;
-        const watching = single !== null && single.path === doc.path;
-        const actor = single?.mcpClient ?? "MCP";
-        const label = single !== null ? `${actor} · ${baseName(single.path)}` : `MCP · ${mcpDocs.length} en uso`;
-        const title =
-          single !== null
-            ? watching
-              ? `En uso por ${single.mcpClient ?? "IA"} (MCP) — viendo en vivo`
-              : `En uso por ${single.mcpClient ?? "IA"} (MCP): ${single.path} (clic para abrir)`
-            : mcpDocs.map((d) => `${baseName(d.path)} (${d.mcpClient ?? "IA"})`).join(" · ");
-        return (
-          <button
-            type="button"
-            className={`mcp-pill${watching ? " watching" : ""}`}
-            title={title}
-            onClick={() => {
-              if (single !== null && !watching && onOpenMcpDoc) onOpenMcpDoc(single.path);
-              else onMcpClick?.();
-            }}
-          >
+      <div className="menubar-right">
+        {aiEdit != null && (
+          <div className="ai-pill" title={`${aiEdit.clientName ?? "IA (MCP)"} editó «${aiEdit.label}» · ${formatShortcut("Ctrl+Z")} deshace`}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
               <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
             </svg>
-            <span>{label}</span>
+            <span>
+              {aiEdit.clientName ?? "IA (MCP)"} editó «{aiEdit.label}» · {formatShortcut("Ctrl+Z")} deshace
+            </span>
+          </div>
+        )}
+        {mcpDocs.length > 0 && (() => {
+          const single = mcpDocs.length === 1 ? mcpDocs[0]! : null;
+          const watching = single !== null && single.path === doc.path;
+          const actor = single?.mcpClient ?? "MCP";
+          const label = single !== null ? `${actor} · ${baseName(single.path)}` : `MCP · ${mcpDocs.length} en uso`;
+          const title =
+            single !== null
+              ? watching
+                ? `En uso por ${single.mcpClient ?? "IA"} (MCP) — viendo en vivo`
+                : `En uso por ${single.mcpClient ?? "IA"} (MCP): ${single.path} (clic para abrir)`
+              : mcpDocs.map((d) => `${baseName(d.path)} (${d.mcpClient ?? "IA"})`).join(" · ");
+          return (
+            <button
+              type="button"
+              className={`mcp-pill${watching ? " watching" : ""}`}
+              title={title}
+              onClick={() => {
+                if (single !== null && !watching && onOpenMcpDoc) onOpenMcpDoc(single.path);
+                else onMcpClick?.();
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
+              </svg>
+              <span>{label}</span>
+            </button>
+          );
+        })()}
+        {onToggleAgent && (
+          <button
+            type="button"
+            className={`agent-toggle-pill${agentOpen ? " active" : ""}`}
+            aria-pressed={agentOpen}
+            aria-keyshortcuts="Control+J Meta+J"
+            title={`${agentOpen ? "Ocultar" : "Mostrar"} Agente / Terminal (${agentShortcut})`}
+            onClick={onToggleAgent}
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="4 17 10 11 4 5" />
+              <line x1="12" y1="19" x2="20" y2="19" />
+            </svg>
+            <span>Agente</span>
+            <kbd className="pill-kbd" aria-hidden="true">{agentShortcut}</kbd>
           </button>
-        );
-      })()}
-      {onToggleAgent && (
-        <button
-          type="button"
-          className={`agent-toggle-pill${agentOpen ? " active" : ""}`}
-          aria-pressed={agentOpen}
-          title={`Agente / Terminal (${formatShortcut("Ctrl+J")})`}
-          onClick={onToggleAgent}
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <polyline points="4 17 10 11 4 5" />
-            <line x1="12" y1="19" x2="20" y2="19" />
-          </svg>
-          <span>Agente</span>
-        </button>
-      )}
-      {cloud !== null && cloud.enabled && (
-        <button
-          type="button"
-          className={`cloud-pill ${cloud.conflictCount > 0 ? "err" : !cloud.online || cloud.pendingCount > 0 ? "warn" : "ok"}`}
-          title={cloud.url || "Vector Cloud"}
-          onClick={onCloudClick}
-        >
-          <span className="dot" />
-          {cloud.conflictCount > 0
-            ? `Nube · ${cloud.conflictCount} ${cloud.conflictCount === 1 ? "conflicto" : "conflictos"}`
-            : !cloud.online
-              ? cloud.pendingCount > 0
-                ? `Nube offline · ${cloud.pendingCount} pend.`
-                : "Nube offline"
-              : cloud.syncing
-                ? "Nube · sincronizando…"
-                : cloud.pendingCount > 0
-                  ? `Nube · ${cloud.pendingCount} pend.`
-                  : "Nube conectada"}
-        </button>
-      )}
-      {hasDoc && <ZoomControl registry={registry} state={state} ctx={ctx} />}
+        )}
+        {hasDoc && <ZoomControl registry={registry} state={state} ctx={ctx} />}
+      </div>
     </header>
   );
 }

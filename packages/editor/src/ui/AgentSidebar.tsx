@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { tildePath } from "../actions/file";
+import { formatShortcut } from "../actions/registry";
 import type { CustomMcpConfigStatus, DetectedAgent, TerminalApi, TerminalSessionInfo } from "../net/api";
 import { inferKnownMcpAgent, type AgentPreferences, type CustomAgentProfile } from "../view/preferences";
 import { AgentTerminalView } from "./AgentTerminalView";
@@ -602,7 +603,7 @@ export function AgentSidebar({
             type="button"
             className="agent-icon-btn"
             aria-label="Ocultar barra lateral de agente"
-            title="Ocultar barra lateral (Ctrl+J)"
+            title={`Ocultar barra lateral (${formatShortcut("Ctrl+J")})`}
             onClick={onClosePanel}
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

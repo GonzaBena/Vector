@@ -90,12 +90,19 @@ describe("App shell", () => {
     expect(props.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("lays out the design regions when a document is open", async () => {
-    await openApp();
+  it("lays out the design regions when a document is open and omits the file path from the top navbar", async () => {
+    const { hub } = await openApp();
     expect(screen.getByRole("main")).toBeTruthy();
     expect(screen.getByRole("complementary")).toBeTruthy();
     expect(screen.getByRole("contentinfo")).toBeTruthy();
     expect(screen.getByText("Capas")).toBeTruthy();
+
+    const header = screen.getByRole("banner");
+    expect(header.querySelector(".doc-dir")).toBeNull();
+    const docTitle = header.querySelector(".doc-title") as HTMLElement;
+    expect(docTitle.textContent).toContain("caja.vct");
+    expect(docTitle.textContent).not.toContain("/home/");
+    expect(docTitle.getAttribute("title")).toBe(hub.path);
   });
 
   it("a menu lists its actions with shortcuts; Configuración actions are enabled without 3c tags", () => {

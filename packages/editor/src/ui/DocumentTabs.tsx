@@ -1,5 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { isTemplatePath, tildePath } from "../actions/file";
+import { formatShortcut } from "../actions/registry";
 import type { TabSnapshot } from "../doc/doc-store";
 
 type Props = {
@@ -90,7 +91,7 @@ export function DocumentTabs({ tabs, activeTabId, home, onSelect, onClose, onNew
                 className="doc-tab-close"
                 tabIndex={-1}
                 aria-label={`Cerrar ${tab.name}`}
-                title="Cerrar documento (Ctrl+W)"
+                title={`Cerrar documento (${formatShortcut("Ctrl+W")})`}
                 onClick={(e) => {
                   e.stopPropagation();
                   onClose(tab.id);
@@ -106,7 +107,7 @@ export function DocumentTabs({ tabs, activeTabId, home, onSelect, onClose, onNew
         type="button"
         className="doc-tab-new"
         aria-label="Nuevo documento"
-        title="Nuevo documento (Ctrl+N)"
+        title={`Nuevo documento (${formatShortcut("Ctrl+N")})`}
         onClick={onNew}
       >
         +

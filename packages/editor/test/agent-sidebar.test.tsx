@@ -211,6 +211,23 @@ describe("Agent / Terminal Sidebar", () => {
     expect(screen.queryByRole("complementary", { name: "Agente / Terminal" })).toBeNull();
   });
 
+  it("expands and collapses the agent panel with Cmd+J (metaKey) and ignores key repeat", () => {
+    renderEditor();
+    expect(screen.queryByRole("complementary", { name: "Agente / Terminal" })).toBeNull();
+
+    // Expand with Cmd+J
+    fireEvent.keyDown(window, { key: "j", code: "KeyJ", metaKey: true });
+    expect(screen.getByRole("complementary", { name: "Agente / Terminal" })).toBeTruthy();
+
+    // Holding Cmd+J (repeat: true) does not flicker it closed
+    fireEvent.keyDown(window, { key: "j", code: "KeyJ", metaKey: true, repeat: true });
+    expect(screen.getByRole("complementary", { name: "Agente / Terminal" })).toBeTruthy();
+
+    // Collapse with Cmd+J
+    fireEvent.keyDown(window, { key: "j", code: "KeyJ", metaKey: true });
+    expect(screen.queryByRole("complementary", { name: "Agente / Terminal" })).toBeNull();
+  });
+
   it("lets users create named custom agents and install Vector MCP in 1 click", async () => {
     const { terminal } = renderEditor();
 
