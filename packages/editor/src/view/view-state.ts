@@ -16,6 +16,10 @@ export type ViewSnapshot = {
   /** Guides cannot be created, moved or deleted. */
   guidesLocked: boolean;
   panel: boolean;
+  /** Embedded Agent / Terminal sidebar visibility. */
+  agentPanel: boolean;
+  /** Whether the active Agent / Terminal conversation is expanded to fullscreen over the workspace. */
+  agentFullscreen: boolean;
   tool: ToolId;
   /** Direction for clicks with the Zoom tool (`in` = acercar, `out` = alejar). */
   zoomMode: ZoomMode;
@@ -78,6 +82,8 @@ export class ViewState {
       guides: true,
       guidesLocked: false,
       panel: true,
+      agentPanel: false,
+      agentFullscreen: false,
       tool: "select",
       zoomMode: "in",
       pageAnchor: "nw",
@@ -130,6 +136,29 @@ export class ViewState {
 
   togglePanel(): void {
     this.update({ panel: !this.snap.panel });
+  }
+
+  toggleAgentPanel(): void {
+    const next = !this.snap.agentPanel;
+    this.update({ agentPanel: next, ...(!next ? { agentFullscreen: false } : {}) });
+  }
+
+  setAgentPanel(open: boolean): void {
+    if (open === this.snap.agentPanel) return;
+    this.update({ agentPanel: open, ...(!open ? { agentFullscreen: false } : {}) });
+  }
+
+  toggleAgentFullscreen(): void {
+    if (!this.snap.agentPanel) {
+      this.update({ agentPanel: true, agentFullscreen: true });
+      return;
+    }
+    this.update({ agentFullscreen: !this.snap.agentFullscreen });
+  }
+
+  setAgentFullscreen(fullscreen: boolean): void {
+    if (fullscreen === this.snap.agentFullscreen) return;
+    this.update({ agentFullscreen: fullscreen, ...(fullscreen ? { agentPanel: true } : {}) });
   }
 
   toggleSnap(): void {

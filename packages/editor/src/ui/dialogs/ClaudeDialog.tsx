@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { baseName, dirName, tildePath, type FileFlows } from "../../actions/file";
 import { useDocSnapshot } from "../../doc/store-context";
-import { serverInfo, type ServerInfo } from "../../net/api";
+import { serverInfo, type AgentMcpStatus, type ServerInfo } from "../../net/api";
 import { formatShortcut } from "../../actions/registry";
 import { Dialog } from "./Dialog";
 
@@ -22,6 +22,9 @@ export function ClaudeDialog({ flows }: { flows: FileFlows }) {
   const { cloud, home } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
   const { path: activePath } = useDocSnapshot();
   const [info, setInfo] = useState<ServerInfo | null>(null);
+  const [mcpAgents, setMcpAgents] = useState<AgentMcpStatus[] | null>(null);
+  const [mcpBusy, setMcpBusy] = useState<string | null>(null);
+  const [mcpMsg, setMcpMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -31,10 +34,33 @@ export function ClaudeDialog({ flows }: { flows: FileFlows }) {
       (data) => live && setInfo(data),
       () => {},
     );
+    flows.api.terminal?.listMcpStatus?.().then(
+      (list) => live && setMcpAgents(list),
+      () => {},
+    );
     return () => {
       live = false;
     };
   }, [flows]);
+
+  const toggleAgentMcp = async (agentId: string, action: "install" | "uninstall") => {
+    const fn = action === "install" ? flows.api.terminal?.installMcp : flows.api.terminal?.uninstallMcp;
+    if (!fn) return;
+    setMcpBusy(agentId);
+    setMcpMsg(null);
+    try {
+      const updated = await fn(agentId);
+      setMcpAgents((prev) => (prev ? prev.map((a) => (a.agentId === updated.agentId ? updated : a)) : [updated]));
+      setMcpMsg({
+        kind: "ok",
+        text: action === "install" ? `MCP instalado en ${updated.label}.` : `MCP quitado de ${updated.label}.`,
+      });
+    } catch (e) {
+      setMcpMsg({ kind: "err", text: e instanceof Error ? e.message : "Error al actualizar MCP" });
+    } finally {
+      setMcpBusy(null);
+    }
+  };
 
   const port = info?.port ?? (Number(location.port) || DEFAULT_PORT);
   const snippet = mcpSnippet(port, info?.projectDir);
@@ -113,6 +139,53 @@ export function ClaudeDialog({ flows }: { flows: FileFlows }) {
         <kbd>{formatShortcut("Ctrl+Z")}</kbd>. Incluye herramientas para listar y usar tus <b>plantillas globales</b> y{" "}
         <b>proyectos de Mi Nube</b>.
       </p>
+      {mcpAgents !== null && mcpAgents.length > 0 && flows.api.terminal?.installMcp && (
+        <>
+          <div className="prefs-section">Instalar automáticamente en tus agentes locales</div>
+          {mcpMsg !== null && (
+            <div className={`mcp-notice ${mcpMsg.kind}`} role="status">
+              {mcpMsg.text}
+            </div>
+          )}
+          <div className="mcp-install-list">
+            {mcpAgents.map((a) => (
+              <div key={a.agentId} className="mcp-install-row">
+                <div className="mcp-install-info">
+                  <div className="mcp-install-top">
+                    <span className={`agent-dot ${a.installed ? "running" : "exited"}`} aria-hidden="true" />
+                    <span className="mcp-install-name">{a.label}</span>
+                    <span className={`mcp-badge ${a.mcpConfigured ? "ok" : "off"}`}>
+                      {a.mcpConfigured ? "MCP instalado" : "Sin MCP"}
+                    </span>
+                  </div>
+                  <div className="mcp-install-path">{tildePath(a.configPath, home)}</div>
+                </div>
+                <div className="mcp-install-actions">
+                  {a.mcpConfigured ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={mcpBusy !== null}
+                      onClick={() => void toggleAgentMcp(a.agentId, "uninstall")}
+                    >
+                      Quitar
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn pri"
+                      disabled={mcpBusy !== null}
+                      onClick={() => void toggleAgentMcp(a.agentId, "install")}
+                    >
+                      {mcpBusy === a.agentId ? "Instalando…" : "Instalar MCP"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
       <div className="prefs-section">Configuración local (para .mcp.json o cualquier cliente MCP)</div>
       <pre className="code-block">{snippet}</pre>
       {remoteMcpUrl !== null && (

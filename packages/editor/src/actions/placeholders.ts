@@ -40,6 +40,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["view.grid", "Cuadrícula", "Ctrl+'"],
     ["view.snap", "Ajustar a objetos", "Ctrl+Shift+'"],
     ["view.panel", "Panel lateral", "F7", { checked: true }],
+    ["view.agent", "Agente / Terminal", "Ctrl+J"],
   ],
   objeto: [
     ["object.group", "Agrupar", "Ctrl+G"],
@@ -60,6 +61,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
   ventana: [],
   configuracion: [
     ["settings.preferences", "Preferencias…", "Ctrl+,"],
+    ["settings.agent", "Agente / Terminal…"],
     ["settings.shortcuts", "Atajos de teclado…"],
     ["settings.colorMode", "Modo de color"],
     ["settings.server", "Servidor…"],

@@ -1,0 +1,888 @@
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { tildePath } from "../actions/file";
+import type { CustomMcpConfigStatus, DetectedAgent, TerminalApi, TerminalSessionInfo } from "../net/api";
+import { inferKnownMcpAgent, type AgentPreferences, type CustomAgentProfile } from "../view/preferences";
+import { AgentTerminalView } from "./AgentTerminalView";
+
+type Props = {
+  open: boolean;
+  fullscreen: boolean;
+  prefs: AgentPreferences;
+  api?: TerminalApi;
+  activeDocPath: string | null;
+  home: string | null;
+  onWidthChange(width: number): void;
+  onResetWidth(): void;
+  onToggleFullscreen(): void;
+  onClosePanel(): void;
+  onOpenSettings(): void;
+};
+
+const MIN_WIDTH = 260;
+const MAX_WIDTH = 900;
+const MIN_CANVAS_RESERVE = 280;
+
+function formatTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+}
+
+function clampSidebarWidth(px: number, windowWidth: number): number {
+  const maxAllowed = Number.isFinite(windowWidth)
+    ? Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.floor(windowWidth - MIN_CANVAS_RESERVE)))
+    : MAX_WIDTH;
+  return Math.round(Math.min(maxAllowed, Math.max(MIN_WIDTH, px)));
+}
+
+/**
+ * VS Code–style collapsible & resizable Agent / Terminal sidebar (defaults to left, movable to right
+ * in Preferences). Supports multiple conversations, listing/switching/renaming/closing sessions,
+ * agent CLI selection (built-in + named custom profiles), 1-click MCP setup, and fullscreen mode.
+ */
+export function AgentSidebar({
+  open,
+  fullscreen,
+  prefs,
+  api,
+  activeDocPath,
+  home,
+  onWidthChange,
+  onResetWidth,
+  onToggleFullscreen,
+  onClosePanel,
+  onOpenSettings,
+}: Props) {
+  const [agents, setAgents] = useState<DetectedAgent[]>([]);
+  const [sessions, setSessions] = useState<TerminalSessionInfo[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"list" | "conversation">("list");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [installingMcp, setInstallingMcp] = useState<string | null>(null);
+  const [customMcpMap, setCustomMcpMap] = useState<Record<string, CustomMcpConfigStatus>>({});
+  const [dismissedMcpHint, setDismissedMcpHint] = useState<Set<string>>(() => new Set());
+  const [mcpBanner, setMcpBanner] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [windowWidth, setWindowWidth] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1440));
+  const [resizing, setResizing] = useState(false);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cleanupDragRef.current?.(), []);
+
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (!api) return;
+    try {
+      const [agentList, sessionList] = await Promise.all([api.listAgents(), api.listSessions()]);
+      setAgents(agentList);
+      setSessions(sessionList);
+      setError(null);
+      setActiveId((prev) => {
+        if (prev && sessionList.some((s) => s.id === prev)) return prev;
+        return sessionList[0]?.id ?? null;
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo consultar la terminal local");
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (!open || !api) return;
+    void refresh();
+  }, [open, api, refresh]);
+
+  useEffect(() => {
+    if (!open || !api?.customMcpStatus) return;
+    const paths = [...new Set(prefs.customAgents.map((c) => c.mcpConfigPath?.trim()).filter((p): p is string => Boolean(p)))];
+    if (paths.length === 0) return;
+    let live = true;
+    for (const p of paths) {
+      api.customMcpStatus(p).then(
+        (res) => live && setCustomMcpMap((prev) => ({ ...prev, [p]: res })),
+        () => {},
+      );
+    }
+    return () => {
+      live = false;
+    };
+  }, [open, api, prefs.customAgents]);
+
+  // Close new-conversation dropdown on outside click or Escape.
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!pickerRef.current?.contains(e.target as Node)) setPickerOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPickerOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [pickerOpen]);
+
+  const startConversation = useCallback(
+    async (opts: { agentId?: string; custom?: CustomAgentProfile; command?: string; label?: string } = {}) => {
+      if (!api || creating) return;
+      setPickerOpen(false);
+      setCreating(true);
+      setError(null);
+      setMcpBanner(null);
+      try {
+        let agentId = opts.agentId ?? opts.custom?.id ?? prefs.defaultAgentId;
+        let command = opts.command ?? opts.custom?.command;
+        let label = opts.label ?? opts.custom?.name;
+
+        // If launching the default and it points to a named custom agent, resolve its command + name.
+        if (opts.custom === undefined && command === undefined) {
+          const matchedCustom = prefs.customAgents.find((c) => c.id === agentId);
+          if (matchedCustom) {
+            command = matchedCustom.command;
+            label = matchedCustom.name;
+          }
+        }
+
+        const created = await api.createSession({
+          agentId,
+          ...(command ? { command } : {}),
+          ...(label ? { label } : {}),
+          ...(activeDocPath ? { docPath: activeDocPath } : {}),
+        });
+        setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+        setActiveId(created.id);
+        setViewMode("conversation");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "No se pudo iniciar la conversación");
+      } finally {
+        setCreating(false);
+      }
+    },
+    [api, creating, prefs.defaultAgentId, prefs.customAgents, activeDocPath],
+  );
+
+  const installMcpInline = useCallback(
+    async (agentId: string) => {
+      if (!api?.installMcp || installingMcp !== null) return;
+      setInstallingMcp(agentId);
+      setError(null);
+      try {
+        const updated = await api.installMcp(agentId);
+        setAgents((prev) =>
+          prev.map((a) =>
+            a.id === updated.agentId ? { ...a, mcpConfigured: updated.mcpConfigured, mcpConfigPath: updated.configPath } : a,
+          ),
+        );
+        setMcpBanner(`MCP instalado en ${updated.label}. Si la conversación ya estaba abierta, abrí una nueva para cargarlo.`);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "No se pudo instalar el MCP");
+      } finally {
+        setInstallingMcp(null);
+      }
+    },
+    [api, installingMcp],
+  );
+
+  const installCustomMcpInline = useCallback(
+    async (configPath: string, label: string) => {
+      if (!api?.installCustomMcp || installingMcp !== null) return;
+      setInstallingMcp(`path:${configPath}`);
+      setError(null);
+      try {
+        const updated = await api.installCustomMcp(configPath);
+        setCustomMcpMap((prev) => ({ ...prev, [configPath]: updated }));
+        setMcpBanner(`MCP instalado en ${label} (${tildePath(updated.configPath, home)}).`);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "No se pudo instalar el MCP");
+      } finally {
+        setInstallingMcp(null);
+      }
+    },
+    [api, installingMcp, home],
+  );
+
+  const closeConversation = useCallback(
+    async (id: string) => {
+      if (!api) return;
+      setError(null);
+      try {
+        await api.closeSession(id);
+      } catch {
+        // Session may already have been closed on server; still remove locally.
+      }
+      setSessions((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        if (activeId === id) {
+          const fallback = next[0]?.id ?? null;
+          setActiveId(fallback);
+          if (fallback === null) {
+            setViewMode("list");
+            if (fullscreen) onToggleFullscreen();
+          }
+        }
+        return next;
+      });
+    },
+    [api, activeId, fullscreen, onToggleFullscreen],
+  );
+
+  const commitRename = useCallback(
+    async (id: string) => {
+      const clean = renameDraft.trim();
+      setRenamingId(null);
+      if (!api || clean === "") return;
+      try {
+        const updated = await api.renameSession(id, clean);
+        setSessions((prev) => prev.map((s) => (s.id === id ? updated : s)));
+      } catch {
+        // ignore rename error
+      }
+    },
+    [api, renameDraft],
+  );
+
+  const handleSessionExit = useCallback((id: string, code: number) => {
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: "exited", exitCode: code } : s)));
+  }, []);
+
+  const handleSessionClosed = useCallback(
+    (id: string) => {
+      setSessions((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        if (activeId === id) {
+          const fallback = next[0]?.id ?? null;
+          setActiveId(fallback);
+          if (fallback === null) {
+            setViewMode("list");
+            if (fullscreen) onToggleFullscreen();
+          }
+        }
+        return next;
+      });
+    },
+    [activeId, fullscreen, onToggleFullscreen],
+  );
+
+  const activeSession = sessions.find((s) => s.id === activeId) ?? null;
+  const inConversation = viewMode === "conversation" && activeSession !== null;
+  const width = clampSidebarWidth(prefs.sidebarWidth, windowWidth);
+
+  const activeCustomProfile = activeSession ? prefs.customAgents.find((c) => c.id === activeSession.agentId) : undefined;
+  const activeCustomMcpPath = activeCustomProfile?.mcpConfigPath?.trim() ?? "";
+  const activeBaseId =
+    activeSession === null
+      ? null
+      : (agents.find((a) => a.id === activeSession.agentId)?.id ?? inferKnownMcpAgent(activeSession.command));
+  const activeAgentMeta = activeBaseId ? agents.find((a) => a.id === activeBaseId) : undefined;
+  const missingCustomMcp =
+    inConversation &&
+    activeCustomMcpPath !== "" &&
+    api?.installCustomMcp !== undefined &&
+    customMcpMap[activeCustomMcpPath]?.mcpConfigured === false &&
+    !dismissedMcpHint.has(`path:${activeCustomMcpPath}`);
+  const showMissingMcpPrompt =
+    !missingCustomMcp &&
+    inConversation &&
+    api?.installMcp !== undefined &&
+    activeAgentMeta !== undefined &&
+    activeAgentMeta.mcpSupported === true &&
+    activeAgentMeta.mcpConfigured === false &&
+    !dismissedMcpHint.has(activeAgentMeta.id);
+
+  const defaultLabel =
+    prefs.defaultAgentId === "auto"
+      ? "Auto"
+      : (prefs.customAgents.find((c) => c.id === prefs.defaultAgentId)?.name ??
+        agents.find((a) => a.id === prefs.defaultAgentId)?.label ??
+        prefs.defaultAgentId);
+
+  const onResizerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || fullscreen) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = width;
+    const initialSaved = prefs.sidebarWidth;
+    const pointerId = e.pointerId ?? 0;
+    const sign = prefs.side === "left" ? 1 : -1;
+
+    setResizing(true);
+    document.documentElement.classList.add("resizing-panel");
+
+    const finish = (cancel: boolean) => {
+      cleanupDragRef.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      setResizing(false);
+      document.documentElement.classList.remove("resizing-panel");
+      if (cancel) onWidthChange(initialSaved);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      onWidthChange(clampSidebarWidth(startWidth + (ev.clientX - startX) * sign, window.innerWidth));
+    };
+    const onUp = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      finish(false);
+    };
+    const onCancel = (ev: PointerEvent) => {
+      if ((ev.pointerId ?? 0) !== pointerId) return;
+      finish(true);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(true);
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey, true);
+    cleanupDragRef.current = () => finish(false);
+  };
+
+  const onResizerKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Home") {
+      e.preventDefault();
+      onResetWidth();
+      return;
+    }
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const dir = (e.key === "ArrowRight" ? 1 : -1) * (prefs.side === "left" ? 1 : -1);
+    const step = (e.shiftKey ? 48 : 16) * dir;
+    onWidthChange(clampSidebarWidth(width + step, windowWidth));
+  };
+
+  if (!open) return null;
+
+  const installedAgents = agents.filter((a) => a.installed);
+  const missingAgents = agents.filter((a) => !a.installed);
+
+  const openList = () => {
+    if (fullscreen) onToggleFullscreen();
+    setViewMode("list");
+  };
+
+  return (
+    <aside
+      className={[
+        "agent-sidebar",
+        `side-${prefs.side}`,
+        fullscreen && "is-fullscreen",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      aria-label="Agente / Terminal"
+      style={fullscreen ? undefined : { width }}
+    >
+      {!fullscreen && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Ancho de la barra de agente"
+          aria-valuemin={MIN_WIDTH}
+          aria-valuemax={MAX_WIDTH}
+          aria-valuenow={width}
+          tabIndex={0}
+          title="Arrastrá para cambiar el ancho (doble clic para restablecer)"
+          className={`agent-resizer${resizing ? " is-dragging" : ""}`}
+          onPointerDown={onResizerPointerDown}
+          onDoubleClick={onResetWidth}
+          onKeyDown={onResizerKeyDown}
+        />
+      )}
+
+      <div className="agent-head">
+        {inConversation ? (
+          <>
+            <button
+              type="button"
+              className="agent-icon-btn"
+              aria-label="Ver listado de conversaciones"
+              title="Ver listado de conversaciones"
+              onClick={openList}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M10 3.5 5.5 8 10 12.5" />
+              </svg>
+              {sessions.length > 0 && <span className="agent-count">{sessions.length}</span>}
+            </button>
+            <div className="agent-title-block" title={`${activeSession.title} · ${activeSession.command}`}>
+              <span className={`agent-dot ${activeSession.status}`} aria-hidden="true" />
+              {renamingId === activeSession.id ? (
+                <input
+                  type="text"
+                  className="agent-rename-input"
+                  aria-label="Renombrar conversación"
+                  autoFocus
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onBlur={() => void commitRename(activeSession.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void commitRename(activeSession.id);
+                    else if (e.key === "Escape") setRenamingId(null);
+                  }}
+                />
+              ) : (
+                <span
+                  className="agent-title"
+                  onDoubleClick={() => {
+                    setRenamingId(activeSession.id);
+                    setRenameDraft(activeSession.title);
+                  }}
+                >
+                  {activeSession.title}
+                </span>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="agent-title-block">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="4 17 10 11 4 5" />
+              <line x1="12" y1="19" x2="20" y2="19" />
+            </svg>
+            <span className="agent-title">Agente / Terminal</span>
+            {sessions.length > 0 && <span className="agent-count">{sessions.length}</span>}
+          </div>
+        )}
+
+        <div className="agent-actions">
+          <div className="agent-new-wrap" ref={pickerRef}>
+            <button
+              type="button"
+              className="agent-icon-btn primary"
+              aria-label="Nueva conversación"
+              aria-haspopup="menu"
+              aria-expanded={pickerOpen}
+              title="Nueva conversación"
+              disabled={creating || !api}
+              onClick={() => setPickerOpen((v) => !v)}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                <path d="M8 3v10M3 8h10" />
+              </svg>
+            </button>
+            {pickerOpen && (
+              <div className="agent-picker" role="menu" aria-label="Elegir agente">
+                <div className="agent-picker-head">Nueva conversación</div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="agent-picker-item"
+                  onClick={() => void startConversation()}
+                >
+                  <span className="agent-picker-name">Por defecto</span>
+                  <span className="agent-picker-meta">{defaultLabel}</span>
+                </button>
+                <div className="agent-picker-sep" role="separator" />
+                {installedAgents.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    role="menuitem"
+                    className="agent-picker-item"
+                    onClick={() => void startConversation({ agentId: a.id })}
+                  >
+                    <span className="agent-picker-name">
+                      <span className="agent-dot running" />
+                      {a.label}
+                    </span>
+                    <span className="agent-picker-meta">
+                      {a.mcpSupported ? (a.mcpConfigured ? "MCP ✓" : "sin MCP") : a.kind === "shell" ? "shell" : a.command}
+                    </span>
+                  </button>
+                ))}
+                {prefs.customAgents.length > 0 && (
+                  <>
+                    <div className="agent-picker-sep" role="separator" />
+                    <div className="agent-picker-sub">Mis agentes</div>
+                    {prefs.customAgents.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="menuitem"
+                        className="agent-picker-item"
+                        onClick={() => void startConversation({ custom: c })}
+                      >
+                        <span className="agent-picker-name">
+                          <span className="agent-dot running" />
+                          {c.name}
+                        </span>
+                        <span className="agent-picker-meta">{c.command}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+                {missingAgents.length > 0 && (
+                  <>
+                    <div className="agent-picker-sep" role="separator" />
+                    <div className="agent-picker-sub">No detectados en PATH</div>
+                    {missingAgents.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        role="menuitem"
+                        className="agent-picker-item is-missing"
+                        onClick={() => void startConversation({ agentId: a.id })}
+                        title={`Intentar ejecutar ${a.command}`}
+                      >
+                        <span className="agent-picker-name">{a.label}</span>
+                        <span className="agent-picker-meta">{a.command}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {inConversation && (
+            <>
+              <button
+                type="button"
+                className={`agent-icon-btn${fullscreen ? " active" : ""}`}
+                aria-label={fullscreen ? "Salir de pantalla completa" : "Pantalla completa"}
+                aria-pressed={fullscreen}
+                title={fullscreen ? "Restaurar barra lateral" : "Ver en pantalla completa"}
+                onClick={onToggleFullscreen}
+              >
+                {fullscreen ? (
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M6 2.5V6H2.5M10 13.5V10h3.5M13.5 6H10V2.5M2.5 10H6v3.5" />
+                  </svg>
+                ) : (
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M2.5 6V2.5H6M13.5 10v3.5H10M10 2.5h3.5V6M6 13.5H2.5V10" />
+                  </svg>
+                )}
+              </button>
+              <button
+                type="button"
+                className="agent-icon-btn danger"
+                aria-label="Cerrar conversación"
+                title="Cerrar esta conversación"
+                onClick={() => void closeConversation(activeSession.id)}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            className="agent-icon-btn"
+            aria-label="Configuración del agente"
+            title="Configuración de Agente / Terminal…"
+            onClick={onOpenSettings}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className="agent-icon-btn"
+            aria-label="Ocultar barra lateral de agente"
+            title="Ocultar barra lateral (Ctrl+J)"
+            onClick={onClosePanel}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {prefs.side === "left" ? <path d="M10.5 3.5 6 8l4.5 4.5" /> : <path d="M5.5 3.5 10 8l-4.5 4.5" />}
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      {error !== null && (
+        <div className="agent-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="agent-error-dismiss" aria-label="Descartar aviso" onClick={() => setError(null)}>
+            ×
+          </button>
+        </div>
+      )}
+
+      {mcpBanner !== null && (
+        <div className="agent-mcp-bar is-ok" role="status">
+          <span>{mcpBanner}</span>
+          <button type="button" className="agent-error-dismiss" aria-label="Cerrar aviso MCP" onClick={() => setMcpBanner(null)}>
+            ×
+          </button>
+        </div>
+      )}
+
+      {missingCustomMcp && activeCustomProfile && (
+        <div className="agent-mcp-bar">
+          <span>MCP de Vector no está instalado en {activeCustomProfile.name}.</span>
+          <div className="agent-mcp-bar-actions">
+            <button
+              type="button"
+              className="btn pri"
+              disabled={installingMcp !== null}
+              onClick={() => void installCustomMcpInline(activeCustomMcpPath, activeCustomProfile.name)}
+            >
+              {installingMcp === `path:${activeCustomMcpPath}` ? "Instalando…" : "Instalar MCP"}
+            </button>
+            <button
+              type="button"
+              className="agent-error-dismiss"
+              aria-label="Ocultar sugerencia MCP"
+              onClick={() => setDismissedMcpHint((prev) => new Set([...prev, `path:${activeCustomMcpPath}`]))}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showMissingMcpPrompt && activeAgentMeta && (
+        <div className="agent-mcp-bar">
+          <span>MCP de Vector no está instalado en {activeAgentMeta.label}.</span>
+          <div className="agent-mcp-bar-actions">
+            <button
+              type="button"
+              className="btn pri"
+              disabled={installingMcp !== null}
+              onClick={() => void installMcpInline(activeAgentMeta.id)}
+            >
+              {installingMcp === activeAgentMeta.id ? "Instalando…" : "Instalar MCP"}
+            </button>
+            <button
+              type="button"
+              className="agent-error-dismiss"
+              aria-label="Ocultar sugerencia MCP"
+              onClick={() => setDismissedMcpHint((prev) => new Set([...prev, activeAgentMeta.id]))}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
+      {inConversation && sessions.length > 1 && (
+        <div className="agent-tabs" role="tablist" aria-label="Conversaciones abiertas">
+          {sessions.map((s) => {
+            const selected = s.id === activeSession.id;
+            return (
+              <div key={s.id} className={`agent-tab${selected ? " active" : ""}`}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className="agent-tab-btn"
+                  title={`${s.title} (${s.command})`}
+                  onClick={() => {
+                    setActiveId(s.id);
+                    setViewMode("conversation");
+                  }}
+                >
+                  <span className={`agent-dot ${s.status}`} aria-hidden="true" />
+                  <span className="agent-tab-label">{s.title}</span>
+                </button>
+                <button
+                  type="button"
+                  className="agent-tab-close"
+                  aria-label={`Cerrar ${s.title}`}
+                  title="Cerrar conversación"
+                  onClick={() => void closeConversation(s.id)}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {inConversation && api ? (
+        <>
+          <AgentTerminalView
+            key={activeSession.id}
+            sessionId={activeSession.id}
+            api={api}
+            prefs={prefs}
+            fullscreen={fullscreen}
+            onExit={handleSessionExit}
+            onClosed={handleSessionClosed}
+          />
+          {activeSession.status === "exited" && (
+            <div className="agent-exited-bar">
+              <span>Finalizó (código {activeSession.exitCode ?? 0})</span>
+              <div className="agent-exited-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() =>
+                    void startConversation({
+                      agentId: activeSession.agentId,
+                      command: activeSession.command,
+                      label: activeSession.agentLabel,
+                    })
+                  }
+                >
+                  Nueva igual
+                </button>
+                <button type="button" className="btn" onClick={() => void closeConversation(activeSession.id)}>
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="agent-list-view">
+          {sessions.length > 0 && (
+            <div className="agent-list-section">
+              <div className="agent-list-label">Conversaciones ({sessions.length})</div>
+              <ul className="agent-conv-list" role="list">
+                {sessions.map((s) => (
+                  <li key={s.id} className={`agent-conv-item${s.id === activeId ? " is-current" : ""}`}>
+                    <button
+                      type="button"
+                      className="agent-conv-open"
+                      onClick={() => {
+                        setActiveId(s.id);
+                        setViewMode("conversation");
+                      }}
+                    >
+                      <span className={`agent-dot ${s.status}`} aria-hidden="true" />
+                      <span className="agent-conv-body">
+                        <span className="agent-conv-top">
+                          <span className="agent-conv-title">{s.title}</span>
+                          <span className="agent-conv-time">{formatTime(s.createdAt)}</span>
+                        </span>
+                        <span className="agent-conv-sub">
+                          <span className="agent-conv-badge">{s.agentLabel}</span>
+                          <span className="agent-conv-cwd">{tildePath(s.cwd, home)}</span>
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="agent-conv-close"
+                      aria-label={`Cerrar ${s.title}`}
+                      title="Cerrar conversación"
+                      onClick={() => void closeConversation(s.id)}
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="agent-launch-section">
+            <div className="agent-list-label">
+              {sessions.length === 0 ? "Iniciar conversación" : "Nueva conversación rápida"}
+            </div>
+            {sessions.length === 0 && (
+              <p className="agent-empty-copy">
+                Elegí un agente CLI instalado o una terminal local. Los cambios que haga por MCP aparecen en vivo en el lienzo.
+              </p>
+            )}
+            <div className="agent-quick-grid">
+              {(installedAgents.length > 0 ? installedAgents : agents).map((a) => (
+                <div key={a.id} className="agent-quick-card-wrap">
+                  <button
+                    type="button"
+                    className="agent-quick-card"
+                    disabled={creating || !api}
+                    onClick={() => void startConversation({ agentId: a.id })}
+                  >
+                    <span className="agent-quick-top">
+                      <span className={`agent-dot ${a.installed ? "running" : "exited"}`} aria-hidden="true" />
+                      <span className="agent-quick-name">{a.label}</span>
+                      {a.mcpSupported && a.mcpConfigured && <span className="mcp-badge ok">MCP</span>}
+                    </span>
+                    <span className="agent-quick-desc">{a.description}</span>
+                  </button>
+                  {a.mcpSupported && !a.mcpConfigured && a.installed && api?.installMcp && (
+                    <button
+                      type="button"
+                      className="agent-quick-mcp-btn"
+                      disabled={installingMcp !== null}
+                      onClick={() => void installMcpInline(a.id)}
+                    >
+                      {installingMcp === a.id ? "Instalando MCP…" : "+ Instalar MCP de Vector"}
+                    </button>
+                  )}
+                </div>
+              ))}
+              {prefs.customAgents.map((c) => {
+                const customPath = c.mcpConfigPath?.trim() ?? "";
+                const inferred = customPath === "" ? inferKnownMcpAgent(c.command) : null;
+                const inferredAgent = inferred ? agents.find((a) => a.id === inferred) : undefined;
+                const customStatus = customPath ? customMcpMap[customPath] : undefined;
+                const mcpOk = customPath ? customStatus?.mcpConfigured === true : inferredAgent?.mcpConfigured === true;
+                const canInstallCustom = customPath !== "" && !mcpOk && api?.installCustomMcp !== undefined;
+                const canInstallInferred =
+                  customPath === "" &&
+                  inferredAgent !== undefined &&
+                  inferredAgent.mcpSupported === true &&
+                  !inferredAgent.mcpConfigured &&
+                  api?.installMcp !== undefined;
+                return (
+                  <div key={c.id} className="agent-quick-card-wrap">
+                    <button
+                      type="button"
+                      className="agent-quick-card"
+                      disabled={creating || !api}
+                      onClick={() => void startConversation({ custom: c })}
+                    >
+                      <span className="agent-quick-top">
+                        <span className="agent-dot running" aria-hidden="true" />
+                        <span className="agent-quick-name">{c.name}</span>
+                        {mcpOk && <span className="mcp-badge ok">MCP</span>}
+                      </span>
+                      <span className="agent-quick-desc">{c.command}</span>
+                    </button>
+                    {canInstallCustom && (
+                      <button
+                        type="button"
+                        className="agent-quick-mcp-btn"
+                        disabled={installingMcp !== null}
+                        onClick={() => void installCustomMcpInline(customPath, c.name)}
+                      >
+                        {installingMcp === `path:${customPath}` ? "Instalando MCP…" : "+ Instalar MCP de Vector"}
+                      </button>
+                    )}
+                    {canInstallInferred && inferredAgent && (
+                      <button
+                        type="button"
+                        className="agent-quick-mcp-btn"
+                        disabled={installingMcp !== null}
+                        onClick={() => void installMcpInline(inferredAgent.id)}
+                      >
+                        {installingMcp === inferredAgent.id ? "Instalando MCP…" : `+ Instalar MCP (${inferredAgent.label})`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+}

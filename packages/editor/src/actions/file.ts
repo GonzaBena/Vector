@@ -38,7 +38,7 @@ export type DialogState =
   | { kind: "unsaved"; tabId: string; path: string; name: string; persisted: boolean }
   | { kind: "colorMode"; mode: ColorMode }
   | { kind: "document" }
-  | { kind: "preferences" }
+  | { kind: "preferences"; tab?: "editor" | "agent" }
   | { kind: "canvasSize" }
   | { kind: "imageSize" }
   | { kind: "removeBackground" }

@@ -315,6 +315,104 @@ export const cloudApi: CloudApi = {
   },
 };
 
+// ---------- Local Agent / Terminal API (`/api/terminal/*`, loopback-only) ----------
+
+export type DetectedAgent = {
+  id: string;
+  label: string;
+  command: string;
+  args: readonly string[];
+  description: string;
+  kind: "agent" | "shell";
+  installed: boolean;
+  resolvedPath?: string;
+  mcpSupported?: boolean;
+  mcpConfigured?: boolean;
+  mcpConfigPath?: string;
+};
+
+export type AgentMcpStatus = {
+  agentId: "claude" | "gemini" | "opencode" | "codex" | "pi";
+  label: string;
+  installed: boolean;
+  mcpConfigured: boolean;
+  configPath: string;
+  detail?: string;
+};
+
+export type CustomMcpConfigStatus = {
+  configPath: string;
+  mcpConfigured: boolean;
+  detail?: string;
+};
+
+export type TerminalSessionInfo = {
+  id: string;
+  title: string;
+  agentId: string;
+  agentLabel: string;
+  command: string;
+  cwd: string;
+  createdAt: number;
+  status: "running" | "exited";
+  exitCode?: number;
+  cols: number;
+  rows: number;
+};
+
+export type CreateTerminalSessionInput = {
+  agentId?: string;
+  label?: string;
+  command?: string;
+  title?: string;
+  cwd?: string;
+  docPath?: string;
+  cols?: number;
+  rows?: number;
+};
+
+export type TerminalApi = {
+  listAgents(): Promise<DetectedAgent[]>;
+  listMcpStatus?(): Promise<AgentMcpStatus[]>;
+  installMcp?(agentId: string): Promise<AgentMcpStatus>;
+  uninstallMcp?(agentId: string): Promise<AgentMcpStatus>;
+  customMcpStatus?(configPath: string): Promise<CustomMcpConfigStatus>;
+  installCustomMcp?(configPath: string): Promise<CustomMcpConfigStatus>;
+  uninstallCustomMcp?(configPath: string): Promise<CustomMcpConfigStatus>;
+  listSessions(): Promise<TerminalSessionInfo[]>;
+  createSession(input?: CreateTerminalSessionInput): Promise<TerminalSessionInfo>;
+  renameSession(id: string, title: string): Promise<TerminalSessionInfo>;
+  closeSession(id: string): Promise<void>;
+  wsUrl(sessionId: string): string;
+};
+
+export const terminalApi: TerminalApi = {
+  listAgents: async () => ((await (await get("/api/terminal/agents", {})).json()) as { agents: DetectedAgent[] }).agents,
+  listMcpStatus: async () => ((await (await get("/api/terminal/mcp/status", {})).json()) as { agents: AgentMcpStatus[] }).agents,
+  installMcp: async (agentId) =>
+    ((await (await post("/api/terminal/mcp/install", { agentId })).json()) as { status: AgentMcpStatus }).status,
+  uninstallMcp: async (agentId) =>
+    ((await (await post("/api/terminal/mcp/uninstall", { agentId })).json()) as { status: AgentMcpStatus }).status,
+  customMcpStatus: async (configPath) =>
+    ((await (await post("/api/terminal/mcp/custom-status", { configPath })).json()) as { custom: CustomMcpConfigStatus }).custom,
+  installCustomMcp: async (configPath) =>
+    ((await (await post("/api/terminal/mcp/install", { configPath })).json()) as { custom: CustomMcpConfigStatus }).custom,
+  uninstallCustomMcp: async (configPath) =>
+    ((await (await post("/api/terminal/mcp/uninstall", { configPath })).json()) as { custom: CustomMcpConfigStatus }).custom,
+  listSessions: async () => ((await (await get("/api/terminal/sessions", {})).json()) as { sessions: TerminalSessionInfo[] }).sessions,
+  createSession: async (input = {}) =>
+    ((await (await post("/api/terminal/sessions/create", input)).json()) as { session: TerminalSessionInfo }).session,
+  renameSession: async (id, title) =>
+    ((await (await post("/api/terminal/sessions/rename", { id, title })).json()) as { session: TerminalSessionInfo }).session,
+  closeSession: async (id) => {
+    await post("/api/terminal/sessions/close", { id });
+  },
+  wsUrl: (sessionId) => {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${location.host}/ws/terminal?id=${encodeURIComponent(sessionId)}`;
+  },
+};
+
 /** What the file dialogs ask the server (tests pass a fake). */
 export type FileApi = {
   listDir: typeof listDir;
@@ -325,6 +423,7 @@ export type FileApi = {
   fileMeta?: typeof fileMeta;
   filePreviewUrl?: typeof filePreviewUrl;
   cloud?: CloudApi;
+  terminal?: TerminalApi;
 };
 export const serverApi: FileApi = {
   listDir,
@@ -335,4 +434,5 @@ export const serverApi: FileApi = {
   fileMeta,
   filePreviewUrl,
   cloud: cloudApi,
+  terminal: terminalApi,
 };

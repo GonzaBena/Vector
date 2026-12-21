@@ -116,7 +116,7 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
     case "effects":
       return <EffectsDialog key={d.tab} flows={flows} selection={selection} initialTab={d.tab} />;
     case "preferences":
-      return <PreferencesDialog flows={flows} view={view} />;
+      return <PreferencesDialog key={d.tab ?? "editor"} flows={flows} view={view} {...(d.tab ? { initialTab: d.tab } : {})} />;
     case "server":
       return <ServerDialog flows={flows} />;
     case "cloud":

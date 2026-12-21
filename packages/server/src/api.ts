@@ -12,6 +12,7 @@ import { isEnoent } from "./fs";
 import { pdfInfo, rasterizePdfPage } from "./pdf/pdf";
 import { toVectorError } from "./protocol";
 import { renderPreviewPng } from "./render/png";
+import type { TerminalManager } from "./terminal/manager";
 import type { OperationSource, Workspace } from "./workspace";
 
 export type ServerInfo = {
@@ -405,10 +406,20 @@ export async function handleApi(
   url: URL,
   workspace: Workspace,
   systemFonts: SystemFonts,
-  opts: { req?: IncomingMessage; serverInfo?: () => ServerInfo; cloudSync?: CloudSyncManager; localCloud?: LocalCloudBridge } = {},
+  opts: {
+    req?: IncomingMessage;
+    serverInfo?: () => ServerInfo;
+    cloudSync?: CloudSyncManager;
+    localCloud?: LocalCloudBridge;
+    terminal?: TerminalManager;
+  } = {},
 ): Promise<void> {
   const params = url.searchParams;
   const method = opts.req?.method ?? "GET";
+  const requireTerminal = (): TerminalManager => {
+    if (!opts.terminal) throw new ApiError(404, "NOT_FOUND", "terminal local no inicializada");
+    return opts.terminal;
+  };
   const requireCloudSync = (): CloudSyncManager => {
     if (!opts.cloudSync) throw new ApiError(404, "NOT_FOUND", "sincronización en nube no inicializada");
     return opts.cloudSync;
@@ -523,6 +534,91 @@ export async function handleApi(
           await cs.deleteItem(parseCloudKind(body.kind), parseCloudId(body.id));
           return sendJson(res, 200, { ok: true });
         }
+        case "/api/terminal/sessions/create": {
+          const tm = requireTerminal();
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          try {
+            const session = await tm.createSession({
+              ...(typeof body.agentId === "string" ? { agentId: body.agentId } : {}),
+              ...(typeof body.label === "string" ? { label: body.label } : {}),
+              ...(typeof body.command === "string" ? { command: body.command } : {}),
+              ...(typeof body.title === "string" ? { title: body.title } : {}),
+              ...(typeof body.cwd === "string" ? { cwd: body.cwd } : {}),
+              ...(typeof body.docPath === "string" ? { docPath: body.docPath } : {}),
+              ...(typeof body.cols === "number" ? { cols: body.cols } : {}),
+              ...(typeof body.rows === "number" ? { rows: body.rows } : {}),
+            });
+            return sendJson(res, 200, { session });
+          } catch (e) {
+            throw new ApiError(400, "TERMINAL_ERROR", message(e));
+          }
+        }
+        case "/api/terminal/mcp/install": {
+          const tm = requireTerminal();
+          const body = await readJsonBody(opts.req!, 16 * 1024);
+          const agentId = typeof body.agentId === "string" ? body.agentId.trim() : "";
+          const configPath = typeof body.configPath === "string" ? body.configPath.trim() : "";
+          try {
+            if (configPath !== "") {
+              const custom = await tm.installCustomMcp(configPath);
+              return sendJson(res, 200, { custom });
+            }
+            if (agentId === "") throw new ApiError(400, "INVALID_OPERATION", "falta agentId o configPath");
+            const status = await tm.installMcp(agentId);
+            return sendJson(res, 200, { status });
+          } catch (e) {
+            if (e instanceof ApiError) throw e;
+            throw new ApiError(400, "TERMINAL_ERROR", message(e));
+          }
+        }
+        case "/api/terminal/mcp/uninstall": {
+          const tm = requireTerminal();
+          const body = await readJsonBody(opts.req!, 16 * 1024);
+          const agentId = typeof body.agentId === "string" ? body.agentId.trim() : "";
+          const configPath = typeof body.configPath === "string" ? body.configPath.trim() : "";
+          try {
+            if (configPath !== "") {
+              const custom = await tm.uninstallCustomMcp(configPath);
+              return sendJson(res, 200, { custom });
+            }
+            if (agentId === "") throw new ApiError(400, "INVALID_OPERATION", "falta agentId o configPath");
+            const status = await tm.uninstallMcp(agentId);
+            return sendJson(res, 200, { status });
+          } catch (e) {
+            if (e instanceof ApiError) throw e;
+            throw new ApiError(400, "TERMINAL_ERROR", message(e));
+          }
+        }
+        case "/api/terminal/mcp/custom-status": {
+          const tm = requireTerminal();
+          const body = await readJsonBody(opts.req!, 16 * 1024);
+          const configPath = typeof body.configPath === "string" ? body.configPath.trim() : "";
+          if (configPath === "") throw new ApiError(400, "INVALID_OPERATION", "falta configPath");
+          try {
+            const custom = await tm.customMcpStatus(configPath);
+            return sendJson(res, 200, { custom });
+          } catch (e) {
+            throw new ApiError(400, "TERMINAL_ERROR", message(e));
+          }
+        }
+        case "/api/terminal/sessions/rename": {
+          const tm = requireTerminal();
+          const body = await readJsonBody(opts.req!, 16 * 1024);
+          const id = typeof body.id === "string" ? body.id : "";
+          const title = typeof body.title === "string" ? body.title : "";
+          if (id === "" || title.trim() === "") throw new ApiError(400, "INVALID_OPERATION", "falta id o title");
+          const session = tm.renameSession(id, title);
+          if (!session) throw new ApiError(404, "SESSION_NOT_FOUND", id);
+          return sendJson(res, 200, { session });
+        }
+        case "/api/terminal/sessions/close": {
+          const tm = requireTerminal();
+          const body = await readJsonBody(opts.req!, 16 * 1024);
+          const id = typeof body.id === "string" ? body.id : "";
+          if (id === "") throw new ApiError(400, "INVALID_OPERATION", "falta id");
+          if (!tm.closeSession(id)) throw new ApiError(404, "SESSION_NOT_FOUND", id);
+          return sendJson(res, 200, { ok: true });
+        }
         case "/api/cloud-sync/resolve": {
           const cs = requireCloudSync();
           const body = await readJsonBody(opts.req!, 64 * 1024);
@@ -544,6 +640,18 @@ export async function handleApi(
       case "/api/server/info": {
         if (!opts.serverInfo) throw new ApiError(404, "NOT_FOUND", url.pathname);
         return sendJson(res, 200, opts.serverInfo());
+      }
+      case "/api/terminal/agents": {
+        const agents = await requireTerminal().listAgents();
+        return sendJson(res, 200, { agents });
+      }
+      case "/api/terminal/mcp/status": {
+        const agents = await requireTerminal().listMcpStatuses();
+        return sendJson(res, 200, { agents });
+      }
+      case "/api/terminal/sessions": {
+        const sessions = requireTerminal().listSessions();
+        return sendJson(res, 200, { sessions });
       }
       case "/api/cloud-sync/status": {
         return sendJson(res, 200, await requireCloudSync().getStatus());

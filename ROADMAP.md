@@ -15,6 +15,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 | **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando, pluma continua, soltar PDF, fuentes de usuario, lock entre procesos y pulido | ✅ Terminado (2026-12-15) |
 | **Plan 4 — Pulido de UI 2** | Paneles colapsables y redimensionables, menú Ventana, Alinear, color y miniatura de capas, menú Imagen, guías, texto escalable al escribir, inputs con rueda y arrastre | ✅ Hecho (`docs/superpowers/plans/2026-12-16-editor-ui-polish-2.md`); queda Pathfinder (necesita booleanas de trazados) |
 | **Vector Cloud — Multi-PC + Plantillas globales** | Soporte nativo macOS (escaneo de fuentes con caché + `⌘`), plantillas `.vctt`, servidor nube en Linux (`--cloud-dir`, `--cloud-token`, aislamiento de red), caché offline, sincronización automática de plantillas/fuentes y UI Mi Nube + conflictos | ✅ Terminado (2026-12-16, `docs/superpowers/specs/2026-12-16-vector-cloud-design.md`) |
+| **Sidebar de Agente / Terminal integrado** | Panel lateral PTY local (`@xterm/xterm` + `/ws/terminal` loopback-only), múltiples conversaciones (listado, renombrar, cerrar, pantalla completa), detección de CLIs (`claude`, `gemini`, `opencode`, `codex`, `pi`, `aider`, shell), agentes personalizados con nombre propio, instalador MCP en 1 clic y `Preferencias › Agente / Terminal` | ✅ Terminado (2026-12-21) |
 | **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; selección del editor sincronizada con MCP (`get_selection` / `set_selection` + medidas combinadas); app de escritorio (Tauri); importar SVG/AI | Sin plan |
 
 ## Plan 2 — qué entregó
@@ -127,13 +128,30 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 
 ## Para retomar
 
-- **Estado actual:** MVP completo + Plan 4 + Vector Cloud (Linux + MacBook, nube personal offline-first y plantillas globales `.vctt`) + Calco de imagen + Quitar fondo híbrido (IA local ONNX/WASM + por color) + Efectos no destructivos (Borde/Contorno EDT, Desenfoque, Sombra paralela, Resplandor exterior, Ajustes de color y Expandir contorno a trazado vectorial).
-- **Próxima etapa sugerida (pulido avanzado de UI / después del MVP):**
-  - **Biblioteca de efectos guardados (estilos/presets reutilizables):** guardar configuraciones y combinaciones de efectos (ej. borde/contorno + sombra + resplandor) con nombre en una biblioteca persistente (local y opcionalmente sincronizada en Vector Cloud) para aplicar siempre el mismo estilo en un clic desde el menú `Efectos` y el panel de `Propiedades`, con soporte para renombrar, actualizar y eliminar estilos guardados.
-  - Layout y utilidades del editor: paneles colapsables/redimensionables, separar o reordenar Capas y Propiedades, menú `Ventana` (secciones configurables, Alinear / Pathfinder), menú `Imagen` (tamaño de lienzo e imagen), inputs numéricos con rueda/scrubbing, líneas guía editables, miniaturas y color de etiqueta en capas/grupos, escalar caja de texto mientras se escribe.
-  - Nodos: tiradores de esquina en trazados (opción B), en elipses, y convertir rectángulos con enlaces de tamaño.
-  - MCP y selección del editor: sincronizar la selección activa del editor con el hub y exponer `get_selection` / `set_selection` en `@vector/mcp` (IDs seleccionados + medidas combinadas `x`, `y`, `width`, `height`, `rotation` en mm) para poder preguntar sobre lo seleccionado en el lienzo.
-  - Después del MVP: PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI.
+- **Estado actual:** MVP completo + Plan 4 + Vector Cloud (Linux + MacBook, nube personal offline-first y plantillas globales `.vctt`) + PDF/X-4:2008 con ICC CMYK + Calco de imagen + Quitar fondo híbrido (IA local ONNX/WASM + por color) + Efectos no destructivos (Borde/Contorno EDT, Desenfoque, Sombra paralela, Resplandor exterior, Ajustes de color y Expandir contorno a trazado vectorial) + Variables con chips atómicos y drag & drop + Smart guides y soporte WebP + **Sidebar de Terminal / Agente IA integrado** (PTY local loopback-only, múltiples conversaciones, pantalla completa y Preferencias de Agente).
+- **Lista priorizada de próximas mejoras (en orden):**
+  1. **Sidebar de Terminal / Agente IA integrado (PTY local):** ✅ Implementado (2026-12-21)
+     - Panel lateral a la izquierda por defecto estilo VS Code (redimensionable, colapsable con `Ctrl/⌘+J` o botón `Agente`), terminal real embebida (`@xterm/xterm` + PTY local en `/ws/terminal` y `/api/terminal/*`, estrictamente loopback `127.0.0.1`).
+     - Detección automática de CLIs (`claude`, `gemini`, `opencode`, `codex`, `pi`, `aider`, shell), inyectando `VECTOR_PORT` y abriendo en la carpeta del documento activo.
+     - **Agentes personalizados con nombre propio:** perfiles editables (nombre, comando y ruta MCP opcional) que aparecen con su nombre en el selector por defecto, menú `+ Nueva`, tarjetas rápidas y pestañas de conversación.
+     - **Instalación de MCP en 1 clic:** instala/actualiza/quita `vector` en Claude Code (`~/.claude.json`), Gemini CLI (`~/.gemini/settings.json`), OpenCode (`opencode.jsonc`/`json`), Codex CLI (`~/.codex/config.toml`), Pi (`~/.pi/agent/mcp.json`) y archivos JSON/JSONC de agentes personalizados desde Preferencias, `Configuración › IA (MCP)…` y la sidebar.
+     - Listado de conversaciones, crear/cambiar/renombrar/cerrar sesiones (persisten ante recargas o cambio de pestaña), modo pantalla completa dentro de la conversación y pestaña `Preferencias › Agente / Terminal` (posición izquierda/derecha, fuente, `fontSize`, interlineado, agente por defecto).
+  2. **Sinergia IA ↔ Lienzo:**
+     - **Sincronización de documento activo y selección con el hub y MCP:** exponer `get_active_document`, `get_selection` y `set_selection` en `@vector/mcp` (IDs seleccionados + medidas combinadas `x`, `y`, `width`, `height`, `rotation` en mm) para pedir cambios directamente sobre lo seleccionado sin copiar rutas ni IDs.
+     - **Barra de contexto rápido en la sidebar:** botones de 1 clic para enviar ruta del documento, selección actual o vista previa PNG del lienzo al agente, y soporte para arrastrar/mencionar capas o variables hacia la terminal.
+     - **Historial visual / "Deshacer turno de IA":** agrupar cambios consecutivos de un turno del agente (o mostrar un panel de historial para saltar N pasos atrás en 1 clic).
+  3. **Otras mejoras de alto impacto:**
+     - **Biblioteca de efectos guardados (prioritaria dentro de este bloque — estilos/presets reutilizables):** guardar configuraciones y combinaciones de efectos (ej. borde/contorno habitual + sombra + resplandor) con nombre en una biblioteca persistente (local y sincronizada en Vector Cloud) para aplicar el mismo estilo en 1 clic desde `Efectos` y `Propiedades`, con soporte para renombrar, actualizar y eliminar.
+     - **Packaging y preimpresión:**
+       - **Exportación por lotes (Batch Export) con Variables (CSV / JSON):** generar múltiples variantes de PDF/PNG en un solo clic a partir de una tabla de valores.
+       - **Preimpresión avanzada:** sangrado configurable (`bleedMm`), marcas de corte/registro en exportación PDF/X-4, trazos punteados (`dashArray`) y capas marcables como "no imprimible / guía de troquel".
+     - **Edición vectorial:**
+       - **Importar `.svg` como objetos vectoriales editables** (reutilizando `svgparse`) y, a futuro, PDF → objetos editables.
+       - **Pathfinder / Operaciones booleanas** (unir, restar, intersecar, excluir) — único pendiente de `docs/detalles.md`.
+       - **Degradados (lineales y radiales)** y opciones avanzadas de trazo.
+       - **Nodos:** tiradores de esquina en trazados (opción B), en elipses, y convertir rectángulos con enlaces de tamaño.
+     - **Experiencia tipo app nativa:**
+       - **PWA instalable (`manifest.json`):** paso previo rápido para abrir Vector en ventana propia sin barra de navegador ni choques de atajos (`Ctrl+W`, `Ctrl+N`, `Ctrl+T`), antes de evaluar Tauri.
 - **Forma de trabajo:** cada tarea arranca solo cuando el usuario lo dice. Paquetes siempre con **pnpm**.
 
 ## Cómo usarlo

@@ -25,6 +25,7 @@ import { modalOpen } from "./ui/dialogs/Dialog";
 import { FileDialogs } from "./ui/dialogs/FileDialogs";
 import { EmptyState } from "./ui/EmptyState";
 import { AlignSection } from "./ui/AlignSection";
+import { AgentSidebar } from "./ui/AgentSidebar";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
@@ -189,9 +190,24 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
         mcpDocs={mcpDocs}
         onOpenMcpDoc={(path) => void flows.openPath(path)}
         onMcpClick={() => flows.show({ kind: "claude" })}
+        agentOpen={viewSnap.agentPanel}
+        onToggleAgent={() => view.toggleAgentPanel()}
       />
       {hasDoc && <ContextBar selection={selection} measure={measure} flows={flows} />}
       <div className="app-body">
+        <AgentSidebar
+          open={viewSnap.agentPanel}
+          fullscreen={viewSnap.agentFullscreen}
+          prefs={viewSnap.prefs.agent}
+          {...(flows.api.terminal ? { api: flows.api.terminal } : {})}
+          activeDocPath={doc.persisted ? doc.path : null}
+          home={home}
+          onWidthChange={(w) => view.prefs.setAgent({ sidebarWidth: w })}
+          onResetWidth={() => view.prefs.setAgent({ sidebarWidth: 420 })}
+          onToggleFullscreen={() => view.toggleAgentFullscreen()}
+          onClosePanel={() => view.setAgentPanel(false)}
+          onOpenSettings={() => flows.show({ kind: "preferences", tab: "agent" })}
+        />
         {hasDoc && <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} fill={swatches.fill} stroke={swatches.stroke} />}
         <main className="canvas-area">
           {doc.tabs.length > 0 && (

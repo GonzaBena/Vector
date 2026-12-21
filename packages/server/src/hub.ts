@@ -11,6 +11,7 @@ import type { CloudStorage } from "./cloud/storage";
 import type { CloudSyncManager } from "./cloud/sync";
 import { canonicalPath, isDocPath, isUntitledPath } from "./paths";
 import { parseOperation, toVectorError, type Operation } from "./protocol";
+import { TerminalManager } from "./terminal/manager";
 import type { Workspace } from "./workspace";
 
 /**
@@ -62,6 +63,8 @@ export type StartServerOptions = {
   };
   /** Local cloud sync client + offline cache (exposed on loopback `/api/cloud-sync/*`). */
   cloudSync?: CloudSyncManager;
+  /** Optional local PTY terminal manager (loopback-only `/api/terminal/*` and `/ws/terminal`). */
+  terminal?: TerminalManager;
   workspace: Workspace;
 };
 
@@ -149,6 +152,7 @@ function errorPayload(e: unknown): ErrorPayload {
 
 export async function startServer(opts: StartServerOptions): Promise<RunningServer> {
   const { workspace } = opts;
+  const terminal = opts.terminal ?? new TerminalManager({ port: opts.port });
   const editorDir = opts.editorDir === undefined ? undefined : resolve(opts.editorDir);
 
   const clients = new Map<WebSocket, ClientState>();
@@ -262,6 +266,47 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   // ---------- WebSocket ----------
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
+  const termWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+  const termClients = new Set<WebSocket>();
+
+  termWss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const sessionId = reqUrl.searchParams.get("id") ?? "";
+    const attached = terminal.attach(sessionId, {
+      onData: (chunk) => send(ws, { type: "data", data: chunk }),
+      onExit: (code) => send(ws, { type: "exit", code }),
+      onClosed: () => {
+        send(ws, { type: "closed" });
+        ws.close(1000, "session closed");
+      },
+    });
+    if (attached === null) {
+      send(ws, { type: "error", code: "SESSION_NOT_FOUND", detail: sessionId });
+      ws.close(1008, "session not found");
+      return;
+    }
+    termClients.add(ws);
+    send(ws, { type: "ready", session: attached.info, replay: attached.replay });
+    ws.on("message", (raw: RawData) => {
+      let msg: unknown;
+      try {
+        msg = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+      if (!isObject(msg) || typeof msg.type !== "string") return;
+      if (msg.type === "input" && typeof msg.data === "string") {
+        terminal.write(sessionId, msg.data);
+      } else if (msg.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") {
+        terminal.resize(sessionId, msg.cols, msg.rows);
+      }
+    });
+    ws.on("error", () => {});
+    ws.on("close", () => {
+      termClients.delete(ws);
+      attached.detach();
+    });
+  });
 
   function onMessage(ws: WebSocket, state: ClientState, data: RawData): void {
     let msg: unknown;
@@ -564,6 +609,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       void handleApi(res, new URL(req.url ?? "/", "http://127.0.0.1"), workspace, workspace.systemFonts, {
         req,
         serverInfo,
+        terminal,
         ...(opts.cloudSync !== undefined ? { cloudSync: opts.cloudSync } : {}),
         ...(localCloud !== undefined ? { localCloud } : {}),
       });
@@ -586,8 +632,13 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
       socket.destroy();
     };
     socket.on("error", () => {});
-    if ((req.url ?? "").split("?")[0] !== "/hub") return reject("404 Not Found");
+    const pathname = (req.url ?? "").split("?")[0];
+    if (pathname !== "/hub" && pathname !== "/ws/terminal") return reject("404 Not Found");
     if (!isLoopbackRequest(req) || !originAllowed(req)) return reject("403 Forbidden");
+    if (pathname === "/ws/terminal") {
+      termWss.handleUpgrade(req, socket, head, (ws) => termWss.emit("connection", ws, req));
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   });
 
@@ -600,6 +651,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   });
   const address = server.address();
   actualPort = typeof address === "object" && address !== null ? address.port : opts.port;
+  terminal.setPort(actualPort);
   const displayHost = bindHost === "0.0.0.0" || bindHost === "::" ? DEFAULT_HOST : bindHost;
   const url = `http://${displayHost}:${actualPort}`;
 
@@ -617,8 +669,11 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     (closing ??= (async () => {
       stopEvents();
       if (beacon !== null) await beacon.close();
+      await terminal.disposeAll();
       for (const ws of clients.keys()) ws.terminate();
+      for (const ws of termClients) ws.terminate();
       await new Promise<void>((r) => wss.close(() => r()));
+      await new Promise<void>((r) => termWss.close(() => r()));
       await new Promise<void>((r) => {
         server.close(() => r());
         server.closeAllConnections();

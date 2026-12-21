@@ -128,6 +128,11 @@ export function inTextField(target: EventTarget | null): boolean {
   return !["button", "checkbox", "radio", "range", "color", "file", "submit", "reset"].includes(target.type);
 }
 
+/** Whether `target` is inside the embedded Agent / Terminal xterm instance. */
+export function inTerminal(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target.closest(".agent-terminal, .xterm") !== null;
+}
+
 /** Whether `target` is a slider (a range input or role="slider"): it steps with the keys of SLIDER_KEYS. */
 function onSlider(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -215,16 +220,19 @@ export class ActionRegistry {
    */
   byShortcut(e: KeyboardEvent): Action | undefined {
     const ctrl = e.ctrlKey || e.metaKey;
+    const terminal = inTerminal(e.target);
     const typing = inTextField(e.target);
     if (!ctrl && !e.altKey && SLIDER_KEYS.has(e.key) && onSlider(e.target)) return undefined;
     const find = (key: string | undefined) => {
       if (key === undefined) return undefined;
       for (const a of this.actions) {
         if (a.shortcut === undefined) continue;
+        // Inside the embedded terminal, only the sidebar toggle shortcut escapes to the editor.
+        if (terminal && a.id !== "view.agent") continue;
         for (const c of parseShortcut(a.shortcut)) {
           if (c.key !== key || c.ctrl !== ctrl || c.alt !== e.altKey) continue;
           if (c.shift !== e.shiftKey && !SHIFT_AGNOSTIC.has(c.key)) continue;
-          if (typing && !allowedInTextField(c)) continue;
+          if (typing && !terminal && !allowedInTextField(c)) continue;
           return a;
         }
       }

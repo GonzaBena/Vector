@@ -23,7 +23,14 @@ export function registerSettingsActions(r: ActionRegistry, flows: FileFlows): vo
     menu: "configuracion",
     shortcut: "Ctrl+,",
     enabled: () => true,
-    run: () => flows.show({ kind: "preferences" }),
+    run: () => flows.show({ kind: "preferences", tab: "editor" }),
+  });
+  r.register({
+    id: "settings.agent",
+    label: "Agente / Terminal…",
+    menu: "configuracion",
+    enabled: () => true,
+    run: () => flows.show({ kind: "preferences", tab: "agent" }),
   });
   r.register({
     id: "settings.shortcuts",

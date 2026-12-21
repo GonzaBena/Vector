@@ -4,6 +4,7 @@ import { baseName, dirName, docDisplayName, isTemplatePath, tildePath } from "..
 import { MENU_SEPARATORS } from "../actions/placeholders";
 import {
   formatShortcut,
+  inTerminal,
   MENUS,
   shortcutLabel,
   type Action,
@@ -31,6 +32,8 @@ type Props = {
   mcpDocs?: readonly OpenDocumentInfo[];
   onOpenMcpDoc?: (path: string) => void;
   onMcpClick?: () => void;
+  agentOpen?: boolean;
+  onToggleAgent?: () => void;
 };
 
 const LOGO = <img className="brand-logo" src={logoUrl} width={22} height={22} alt="" />;
@@ -66,6 +69,8 @@ export function MenuBar({
   mcpDocs = [],
   onOpenMcpDoc,
   onMcpClick,
+  agentOpen = false,
+  onToggleAgent,
 }: Props) {
   const [open, setOpen] = useState<ActionMenu | null>(null);
   /** The action whose submenu is open. */
@@ -114,10 +119,11 @@ export function MenuBar({
     };
   }, [open]);
 
-  // Alt + the underlined letter opens a menu (not while a dialog is up).
+  // Alt + the underlined letter opens a menu (not while a dialog is up or typing in the embedded terminal).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || modalOpen()) return;
+      if (inTerminal(e.target) || inTerminal(document.activeElement)) return;
       const letter = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : e.key.toUpperCase();
       const m = MENUS.find((x) => x.key === letter);
       if (m === undefined) return;
@@ -368,6 +374,21 @@ export function MenuBar({
           </button>
         );
       })()}
+      {onToggleAgent && (
+        <button
+          type="button"
+          className={`agent-toggle-pill${agentOpen ? " active" : ""}`}
+          aria-pressed={agentOpen}
+          title={`Agente / Terminal (${formatShortcut("Ctrl+J")})`}
+          onClick={onToggleAgent}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5" />
+            <line x1="12" y1="19" x2="20" y2="19" />
+          </svg>
+          <span>Agente</span>
+        </button>
+      )}
       {cloud !== null && cloud.enabled && (
         <button
           type="button"

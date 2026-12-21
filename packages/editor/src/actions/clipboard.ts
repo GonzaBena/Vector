@@ -4,7 +4,7 @@ import { execEdit, queueEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import { modalOpen } from "../ui/dialogs/Dialog";
 import { importLayer, viewCenter } from "./import-export";
-import { inTextField, pendingGuards, type Action, type ActionContext, type ActionRegistry, type EditorState } from "./registry";
+import { inTerminal, inTextField, pendingGuards, type Action, type ActionContext, type ActionRegistry, type EditorState } from "./registry";
 
 const hasSelection = (s: EditorState) => s.doc.document !== null && s.selection.length > 0;
 
@@ -214,7 +214,14 @@ export function installClipboardEvents(opts: ClipboardEvents): () => void {
   let blurredAt = 0;
   let shiftPaste = false;
 
-  const ours = (e: ClipboardEvent) => !e.defaultPrevented && !inTextField(e.target) && !inTextField(document.activeElement) && !modalOpen() && ctx.store.getSnapshot().document !== null;
+  const ours = (e: ClipboardEvent) =>
+    !e.defaultPrevented &&
+    !inTerminal(e.target) &&
+    !inTerminal(document.activeElement) &&
+    !inTextField(e.target) &&
+    !inTextField(document.activeElement) &&
+    !modalOpen() &&
+    ctx.store.getSnapshot().document !== null;
   const guarded = (run: () => void | Promise<void>) => {
     const pending = pendingGuards();
     void (pending === null ? run() : pending.then(run));
