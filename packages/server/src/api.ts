@@ -537,6 +537,8 @@ export async function handleApi(
         case "/api/terminal/sessions/create": {
           const tm = requireTerminal();
           const body = await readJsonBody(opts.req!, 64 * 1024);
+          const rawDocPath = typeof body.docPath === "string" && body.docPath.trim() !== "" ? body.docPath.trim() : undefined;
+          const activeDocPath = rawDocPath ?? workspace.activePath() ?? undefined;
           try {
             const session = await tm.createSession({
               ...(typeof body.agentId === "string" ? { agentId: body.agentId } : {}),
@@ -544,7 +546,7 @@ export async function handleApi(
               ...(typeof body.command === "string" ? { command: body.command } : {}),
               ...(typeof body.title === "string" ? { title: body.title } : {}),
               ...(typeof body.cwd === "string" ? { cwd: body.cwd } : {}),
-              ...(typeof body.docPath === "string" ? { docPath: body.docPath } : {}),
+              ...(activeDocPath !== undefined ? { docPath: activeDocPath } : {}),
               ...(typeof body.cols === "number" ? { cols: body.cols } : {}),
               ...(typeof body.rows === "number" ? { rows: body.rows } : {}),
             });

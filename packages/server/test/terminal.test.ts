@@ -8,7 +8,7 @@ import WebSocket from "ws";
 import { SystemFonts } from "../src/fonts/system";
 import { startServer } from "../src/hub";
 import { parseCommandLine } from "../src/terminal/agents";
-import { TerminalManager } from "../src/terminal/manager";
+import { injectSidebarSkillArgs, TerminalManager } from "../src/terminal/manager";
 import {
   installCustomMcpConfig,
   installMcpForAgent,
@@ -172,7 +172,7 @@ describe("Local PTY Terminal API & WebSocket", () => {
     expect(wsStatus).toBe(403);
   });
 
-  it("installs and uninstalls Vector MCP cleanly across Claude, Gemini, OpenCode (JSONC), Codex (TOML), and Pi preserving existing config", async () => {
+  it("installs and uninstalls Vector MCP cleanly across Claude, Antigravity, OpenCode (JSONC), Codex (TOML), and Pi preserving existing config", async () => {
     const fakeHome = await mkdtemp(join(tmpdir(), "vector-mcp-home-"));
     cleanups.push(() => rm(fakeHome, { recursive: true, force: true }));
     const xdgConfig = join(fakeHome, ".config");
@@ -181,8 +181,8 @@ describe("Local PTY Terminal API & WebSocket", () => {
 
     // Seed pre-existing configs with other settings/servers and JSONC comments
     await writeFile(join(fakeHome, ".claude.json"), JSON.stringify({ theme: "dark", mcpServers: { other: { command: "foo" } } }), "utf8");
-    await mkdir(join(fakeHome, ".gemini"), { recursive: true });
-    await writeFile(join(fakeHome, ".gemini", "settings.json"), JSON.stringify({ general: { ok: true }, mcpServers: { obsidian: { command: "obs" } } }), "utf8");
+    await mkdir(join(fakeHome, ".gemini", "config"), { recursive: true });
+    await writeFile(join(fakeHome, ".gemini", "config", "mcp_config.json"), JSON.stringify({ mcpServers: { obsidian: { command: "obs" } } }), "utf8");
     await mkdir(join(xdgConfig, "opencode"), { recursive: true });
     await writeFile(
       join(xdgConfig, "opencode", "opencode.jsonc"),
@@ -198,18 +198,32 @@ describe("Local PTY Terminal API & WebSocket", () => {
 
     const opts = { home: fakeHome, env, projectDir, port: 7431 };
     const initial = await listMcpAgentStatuses(opts);
-    expect(initial.every((s) => !s.mcpConfigured)).toBe(true);
+    expect(initial.every((s) => !s.mcpConfigured && !s.skillInstalled)).toBe(true);
 
-    // Install into all 5 (including Pi)
-    for (const id of ["claude", "gemini", "opencode", "codex", "pi"] as const) {
+    // Install into all 5 (including Pi) — installs both MCP config and Vector skill
+    for (const id of ["claude", "antigravity", "opencode", "codex", "pi"] as const) {
       const res = await installMcpForAgent(id, opts);
       expect(res.mcpConfigured).toBe(true);
+      expect(res.skillInstalled).toBe(true);
+      expect(res.skillPath).toBeTruthy();
+      const skillMd = await readFile(join(res.skillPath!, "SKILL.md"), "utf8");
+      expect(skillMd).toContain("name: vector");
+      const schemaMd = await readFile(join(res.skillPath!, "references", "schema.md"), "utf8");
+      expect(schemaMd).toContain("create_node");
     }
+
+    // Verify exact skill install locations per agent
+    expect(await readFile(join(fakeHome, ".claude", "skills", "vector", "SKILL.md"), "utf8")).toContain("name: vector");
+    expect(await readFile(join(fakeHome, ".gemini", "config", "skills", "vector", "SKILL.md"), "utf8")).toContain("name: vector");
+    expect(await readFile(join(xdgConfig, "opencode", "skills", "vector", "SKILL.md"), "utf8")).toContain("name: vector");
+    expect(await readFile(join(fakeHome, ".codex", "skills", "vector", "SKILL.md"), "utf8")).toContain("name: vector");
+    expect(await readFile(join(fakeHome, ".pi", "agent", "skills", "vector", "SKILL.md"), "utf8")).toContain("name: vector");
 
     const piCfg = JSON.parse(await readFile(join(fakeHome, ".pi", "agent", "mcp.json"), "utf8")) as Record<string, any>;
     expect(piCfg.mcpServers.vector).toEqual({
       command: "pnpm",
       args: ["--dir", projectDir, "vector-mcp"],
+      exposure: "direct",
     });
 
     const claudeCfg = JSON.parse(await readFile(join(fakeHome, ".claude.json"), "utf8")) as Record<string, any>;
@@ -221,9 +235,9 @@ describe("Local PTY Terminal API & WebSocket", () => {
       args: ["--dir", projectDir, "vector-mcp"],
     });
 
-    const geminiCfg = JSON.parse(await readFile(join(fakeHome, ".gemini", "settings.json"), "utf8")) as Record<string, any>;
-    expect(geminiCfg.mcpServers.obsidian).toEqual({ command: "obs" });
-    expect(geminiCfg.mcpServers.vector.args).toEqual(["--dir", projectDir, "vector-mcp"]);
+    const agyCfg = JSON.parse(await readFile(join(fakeHome, ".gemini", "config", "mcp_config.json"), "utf8")) as Record<string, any>;
+    expect(agyCfg.mcpServers.obsidian).toEqual({ command: "obs" });
+    expect(agyCfg.mcpServers.vector.args).toEqual(["--dir", projectDir, "vector-mcp"]);
 
     const opencodeCfg = JSON.parse(await readFile(join(xdgConfig, "opencode", "opencode.jsonc"), "utf8")) as Record<string, any>;
     expect(opencodeCfg.model).toBe("gpt-5");
@@ -241,17 +255,21 @@ describe("Local PTY Terminal API & WebSocket", () => {
     // Custom JSON MCP path works inside home and refuses paths outside home or non-JSON
     const customRes = await installCustomMcpConfig("~/.my-agent/mcp.json", opts);
     expect(customRes.mcpConfigured).toBe(true);
+    expect(customRes.skillInstalled).toBe(true);
+    expect(await readFile(join(fakeHome, ".agents", "skills", "vector", "SKILL.md"), "utf8")).toContain("name: vector");
     const customJson = JSON.parse(await readFile(join(fakeHome, ".my-agent", "mcp.json"), "utf8")) as Record<string, any>;
     expect(customJson.mcpServers.vector.args).toEqual(["--dir", projectDir, "vector-mcp"]);
     const customRemoved = await uninstallCustomMcpConfig("~/.my-agent/mcp.json", opts);
     expect(customRemoved.mcpConfigured).toBe(false);
+    expect(customRemoved.skillInstalled).toBe(false);
     await expect(installCustomMcpConfig("/etc/passwd", opts)).rejects.toThrow();
     await expect(installCustomMcpConfig("~/.my-agent/config.txt", opts)).rejects.toThrow();
 
-    // Uninstall from all 5 preserves everything else
-    for (const id of ["claude", "gemini", "opencode", "codex", "pi"] as const) {
+    // Uninstall from all 5 preserves everything else and removes Vector skill links
+    for (const id of ["claude", "antigravity", "opencode", "codex", "pi"] as const) {
       const res = await uninstallMcpForAgent(id, opts);
       expect(res.mcpConfigured).toBe(false);
+      expect(res.skillInstalled).toBe(false);
     }
 
     const claudeAfter = JSON.parse(await readFile(join(fakeHome, ".claude.json"), "utf8")) as Record<string, any>;
@@ -283,19 +301,25 @@ describe("Local PTY Terminal API & WebSocket", () => {
     expect(created.session.agentLabel).toBe("Claude Sonnet");
     expect(created.session.title).toBe("Claude Sonnet");
 
-    // HTTP MCP install + status + uninstall
+    // HTTP MCP install + status + uninstall (installs and removes skill too)
     const installRes = await fetch(`${base}/api/terminal/mcp/install`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ agentId: "claude" }),
     });
     expect(installRes.status).toBe(200);
-    const installed = (await installRes.json()) as { status: { agentId: string; mcpConfigured: boolean } };
+    const installed = (await installRes.json()) as {
+      status: { agentId: string; mcpConfigured: boolean; skillInstalled?: boolean };
+    };
     expect(installed.status.mcpConfigured).toBe(true);
+    expect(installed.status.skillInstalled).toBe(true);
 
     const statusRes = await fetch(`${base}/api/terminal/mcp/status`);
-    const statusJson = (await statusRes.json()) as { agents: { agentId: string; mcpConfigured: boolean }[] };
+    const statusJson = (await statusRes.json()) as {
+      agents: { agentId: string; mcpConfigured: boolean; skillInstalled?: boolean }[];
+    };
     expect(statusJson.agents.find((a) => a.agentId === "claude")?.mcpConfigured).toBe(true);
+    expect(statusJson.agents.find((a) => a.agentId === "claude")?.skillInstalled).toBe(true);
 
     const uninstallRes = await fetch(`${base}/api/terminal/mcp/uninstall`, {
       method: "POST",
@@ -303,7 +327,102 @@ describe("Local PTY Terminal API & WebSocket", () => {
       body: JSON.stringify({ agentId: "claude" }),
     });
     expect(uninstallRes.status).toBe(200);
-    const uninstalled = (await uninstallRes.json()) as { status: { mcpConfigured: boolean } };
+    const uninstalled = (await uninstallRes.json()) as { status: { mcpConfigured: boolean; skillInstalled?: boolean } };
     expect(uninstalled.status.mcpConfigured).toBe(false);
+    expect(uninstalled.status.skillInstalled).toBe(false);
+  });
+
+  it("starts agent sessions in the active document directory with matching PWD and VECTOR_ACTIVE_DOC", async () => {
+    const docDir = await mkdtemp(join(tmpdir(), "vector-doc-cwd-"));
+    cleanups.push(() => rm(docDir, { recursive: true, force: true }));
+    const docPath = join(docDir, "caja.vct");
+
+    const workspace = new Workspace({ systemFonts: fonts, log: () => {} });
+    workspace.syncEditorContext({ editorConnected: true, activePath: docPath });
+    const terminal = new TerminalManager({
+      env: { ...process.env, PWD: "/tmp" },
+    });
+    const server = await startServer({ port: 0, workspace, terminal });
+    cleanups.push(() => server.close());
+    const base = `http://127.0.0.1:${server.port}`;
+
+    // Explicit docPath sets cwd, PWD, and VECTOR_ACTIVE_DOC
+    const res1 = await fetch(`${base}/api/terminal/sessions/create`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        command: `${process.execPath} -e "console.log(JSON.stringify({cwd:process.cwd(),pwd:process.env.PWD,doc:process.env.VECTOR_ACTIVE_DOC}))"`,
+        docPath,
+      }),
+    });
+    expect(res1.status).toBe(200);
+    const { session: s1 } = (await res1.json()) as { session: { id: string; cwd: string } };
+    expect(s1.cwd).toBe(docDir);
+
+    const output = await new Promise<string>((resolve, reject) => {
+      let buf = "";
+      const timer = setTimeout(() => reject(new Error(`timeout waiting for output: ${buf}`)), 5000);
+      const attached = terminal.attach(s1.id, {
+        onData: (chunk) => {
+          buf += chunk;
+          if (buf.includes(docPath)) {
+            clearTimeout(timer);
+            attached?.detach();
+            resolve(buf);
+          }
+        },
+        onExit: () => {
+          clearTimeout(timer);
+          attached?.detach();
+          resolve(buf);
+        },
+        onClosed: () => {},
+      });
+      if (attached && attached.replay.includes(docPath)) {
+        clearTimeout(timer);
+        attached.detach();
+        resolve(attached.replay);
+      }
+    });
+    expect(output).toContain(`"cwd":"${docDir}"`);
+    expect(output).toContain(`"pwd":"${docDir}"`);
+    expect(output).toContain(`"doc":"${docPath}"`);
+
+    // Omitting docPath falls back to workspace.activePath()
+    const res2 = await fetch(`${base}/api/terminal/sessions/create`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ command: "/bin/sh -c 'exit 0'" }),
+    });
+    expect(res2.status).toBe(200);
+    const { session: s2 } = (await res2.json()) as { session: { cwd: string } };
+    expect(s2.cwd).toBe(docDir);
+  });
+
+  it("injects Vector skill prompt flags for interactive Claude and Pi launches without overriding explicit flags", () => {
+    const skillDir = "/repo/.agents/skills/vector";
+    const claudeArgs = injectSidebarSkillArgs(["/usr/local/bin/claude", "--model", "sonnet"], skillDir);
+    expect(claudeArgs).toContain("--append-system-prompt");
+    expect(claudeArgs.at(-1)).toContain("/repo/.agents/skills/vector/SKILL.md");
+
+    // Does not override user-specified system prompt or subcommands
+    expect(injectSidebarSkillArgs(["claude", "--append-system-prompt", "custom"], skillDir)).toEqual([
+      "claude",
+      "--append-system-prompt",
+      "custom",
+    ]);
+    expect(injectSidebarSkillArgs(["claude", "mcp", "list"], skillDir)).toEqual(["claude", "mcp", "list"]);
+
+    // Pi gets SKILL.md directly via --append-system-prompt
+    expect(injectSidebarSkillArgs(["/usr/bin/pi"], skillDir)).toEqual([
+      "/usr/bin/pi",
+      "--append-system-prompt",
+      "/repo/.agents/skills/vector/SKILL.md",
+    ]);
+    expect(injectSidebarSkillArgs(["pi", "--no-skills"], skillDir)).toEqual(["pi", "--no-skills"]);
+
+    // Other CLIs (agy, codex, opencode) are left untouched (they load via MCP instructions + skill)
+    expect(injectSidebarSkillArgs(["agy"], skillDir)).toEqual(["agy"]);
+    expect(injectSidebarSkillArgs(["codex"], skillDir)).toEqual(["codex"]);
   });
 });

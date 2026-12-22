@@ -223,15 +223,25 @@ export function PreferencesDialog({ flows, view, initialTab = "editor" }: Props)
       setMcpStatuses((prev) => (prev ? prev.map((s) => (s.agentId === updated.agentId ? updated : s)) : [updated]));
       setAgents((prev) =>
         prev
-          ? prev.map((a) => (a.id === updated.agentId ? { ...a, mcpConfigured: updated.mcpConfigured, mcpConfigPath: updated.configPath } : a))
+          ? prev.map((a) =>
+              a.id === updated.agentId
+                ? {
+                    ...a,
+                    mcpConfigured: updated.mcpConfigured,
+                    mcpConfigPath: updated.configPath,
+                    ...(updated.skillInstalled !== undefined ? { skillInstalled: updated.skillInstalled } : {}),
+                    ...(updated.skillPath !== undefined ? { skillPath: updated.skillPath } : {}),
+                  }
+                : a,
+            )
           : prev,
       );
       setMcpNotice({
         kind: "ok",
         text:
           action === "install"
-            ? `MCP de Vector instalado en ${updated.label}. Reiniciá la conversación si ya estaba abierta.`
-            : `MCP de Vector quitado de ${updated.label}.`,
+            ? `MCP y skill de Vector instalados en ${updated.label}. Reiniciá la conversación si ya estaba abierta.`
+            : `MCP y skill de Vector quitados de ${updated.label}.`,
       });
     } catch (e) {
       setMcpNotice({ kind: "err", text: e instanceof Error ? e.message : "No se pudo actualizar la configuración MCP" });
@@ -243,7 +253,7 @@ export function PreferencesDialog({ flows, view, initialTab = "editor" }: Props)
   const installAllDetected = async () => {
     const api = flows.api.terminal;
     if (!api?.installMcp || !mcpStatuses) return;
-    const targets = mcpStatuses.filter((s) => s.installed && !s.mcpConfigured);
+    const targets = mcpStatuses.filter((s) => s.installed && (!s.mcpConfigured || s.skillInstalled === false));
     if (targets.length === 0) return;
     setMcpBusy("__all__");
     setMcpNotice(null);
@@ -263,7 +273,15 @@ export function PreferencesDialog({ flows, view, initialTab = "editor" }: Props)
         prev
           ? prev.map((a) => {
               const u = updatedMap.get(a.id);
-              return u ? { ...a, mcpConfigured: u.mcpConfigured, mcpConfigPath: u.configPath } : a;
+              return u
+                ? {
+                    ...a,
+                    mcpConfigured: u.mcpConfigured,
+                    mcpConfigPath: u.configPath,
+                    ...(u.skillInstalled !== undefined ? { skillInstalled: u.skillInstalled } : {}),
+                    ...(u.skillPath !== undefined ? { skillPath: u.skillPath } : {}),
+                  }
+                : a;
             })
           : prev,
       );
@@ -272,11 +290,13 @@ export function PreferencesDialog({ flows, view, initialTab = "editor" }: Props)
     if (errors.length > 0) {
       setMcpNotice({ kind: "err", text: errors.join(" · ") });
     } else if (updatedMap.size > 0) {
-      setMcpNotice({ kind: "ok", text: `MCP de Vector instalado en ${updatedMap.size} ${updatedMap.size === 1 ? "agente" : "agentes"}.` });
+      setMcpNotice({ kind: "ok", text: `MCP y skill de Vector instalados en ${updatedMap.size} ${updatedMap.size === 1 ? "agente" : "agentes"}.` });
     }
   };
 
-  const missingInstalledCount = (mcpStatuses ?? []).filter((s) => s.installed && !s.mcpConfigured).length;
+  const missingInstalledCount = (mcpStatuses ?? []).filter(
+    (s) => s.installed && (!s.mcpConfigured || s.skillInstalled === false),
+  ).length;
 
   return (
     <Dialog
@@ -421,7 +441,7 @@ export function PreferencesDialog({ flows, view, initialTab = "editor" }: Props)
                   <option value="auto">Automático (primer agente instalado)</option>
                   {(agents ?? [
                     { id: "claude", label: "Claude Code", installed: false },
-                    { id: "gemini", label: "Gemini CLI", installed: false },
+                    { id: "antigravity", label: "Antigravity CLI", installed: false },
                     { id: "opencode", label: "OpenCode", installed: false },
                     { id: "codex", label: "Codex CLI", installed: false },
                     { id: "pi", label: "Pi", installed: false },
@@ -676,7 +696,7 @@ export function PreferencesDialog({ flows, view, initialTab = "editor" }: Props)
                 type="text"
                 className="vin"
                 aria-label="Archivo MCP del agente personalizado"
-                placeholder="Ruta config MCP opcional (ej. ~/.mi-agente/mcp.json — innecesario si usa pi/claude/gemini/opencode/codex)"
+                placeholder="Ruta config MCP opcional (ej. ~/.mi-agente/mcp.json — innecesario si usa pi/claude/agy/opencode/codex)"
                 value={newMcpPath}
                 onChange={(e) => setNewMcpPath(e.target.value)}
                 onKeyDown={(e) => {
@@ -692,7 +712,7 @@ export function PreferencesDialog({ flows, view, initialTab = "editor" }: Props)
           {flows.api.terminal?.installMcp && (
             <div className="dlg-card">
               <div className="dlg-card-head-row">
-                <div className="dlg-card-title">Instalar MCP de Vector en tus agentes</div>
+                <div className="dlg-card-title">Instalar MCP y skill de Vector en tus agentes</div>
                 {missingInstalledCount > 0 && (
                   <button
                     type="button"
@@ -725,10 +745,19 @@ export function PreferencesDialog({ flows, view, initialTab = "editor" }: Props)
                           ) : (
                             <span className="mcp-badge off">Sin MCP</span>
                           )}
+                          {s.skillInstalled ? (
+                            <span className="mcp-badge ok">Skill</span>
+                          ) : s.mcpConfigured && s.skillInstalled === false ? (
+                            <span className="mcp-badge off">Sin skill</span>
+                          ) : null}
                           {!s.installed && <span className="mcp-badge off">CLI no detectada</span>}
                         </div>
-                        <div className="mcp-install-path" title={s.configPath}>
+                        <div
+                          className="mcp-install-path"
+                          title={s.skillPath ? `${s.configPath}\nSkill: ${s.skillPath}` : s.configPath}
+                        >
                           {tildePath(s.configPath, home)}
+                          {s.skillInstalled && s.skillPath ? ` · Skill: ${tildePath(s.skillPath, home)}` : ""}
                           {s.detail ? ` · ${s.detail}` : ""}
                         </div>
                       </div>

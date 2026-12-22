@@ -238,6 +238,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           {...(flows.api.terminal ? { api: flows.api.terminal } : {})}
           activeDocPath={doc.path}
           activeDocPersisted={doc.persisted}
+          fallbackDir={flows.lastDir ?? null}
           activeDoc={doc.document}
           selection={selection}
           measure={measure}

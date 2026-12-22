@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { isUntitledPath } from "../paths";
@@ -21,6 +21,7 @@ import {
   installMcpForAgent,
   isSupportedMcpAgent,
   listMcpAgentStatuses,
+  resolveVectorSkillSourceDir,
   uninstallCustomMcpConfig,
   uninstallMcpForAgent,
   type AgentMcpStatus,
@@ -75,20 +76,72 @@ const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const HELPER_PATH = fileURLToPath(new URL("./pty-helper.py", import.meta.url));
 
+/** Builds compact system-prompt instructions injected when launching CLIs inside Vector's Agent Sidebar. */
+function buildSidebarSkillPrompt(skillDir: string): string {
+  const skillMd = join(skillDir, "SKILL.md");
+  const schemaMd = join(skillDir, "references", "schema.md");
+  return [
+    "Estás ejecutándote dentro del panel lateral del editor vectorial Vector, conectado al servidor MCP `vector`.",
+    `Antes de crear o editar nodos, efectos, trazados, texto, variables, calco o plantillas en Vector, leé obligatoriamente la skill de Vector en ${skillMd} (y ${schemaMd} para esquemas JSON exactos).`,
+    "Reglas rápidas: medidas en mm salvo `font.size` en pt; posición siempre en `transform: { x, y }`; colores como objetos `{ space: 'rgb'|'cmyk', ... }` (nunca `#hex`); verificá visualmente con `render_preview`.",
+  ].join(" ");
+}
+
+/** Appends CLI-native skill/system-prompt flags when launching interactive Claude Code or Pi sessions from Vector. */
+export function injectSidebarSkillArgs(argv: readonly string[], skillDir: string | undefined): string[] {
+  if (!skillDir || argv.length === 0) return [...argv];
+  const bin = basename(argv[0]!).toLowerCase();
+  const rest = argv.slice(1);
+  if (rest.some((a) => a === "--help" || a === "-h" || a === "--version" || a === "-v")) {
+    return [...argv];
+  }
+
+  if (bin === "claude") {
+    const firstArg = rest[0];
+    // Skip non-interactive subcommands (e.g. `claude mcp ...`, `claude auth ...`).
+    if (firstArg !== undefined && !firstArg.startsWith("-")) return [...argv];
+    const hasPromptFlag = rest.some(
+      (a) =>
+        a === "--system-prompt" ||
+        a === "--append-system-prompt" ||
+        a === "--append-system-prompt-file" ||
+        a.startsWith("--system-prompt=") ||
+        a.startsWith("--append-system-prompt="),
+    );
+    if (hasPromptFlag) return [...argv];
+    return [...argv, "--append-system-prompt", buildSidebarSkillPrompt(skillDir)];
+  }
+
+  if (bin === "pi") {
+    if (rest.some((a) => a === "--no-skills" || a === "-ns")) return [...argv];
+    return [...argv, "--append-system-prompt", join(skillDir, "SKILL.md")];
+  }
+
+  return [...argv];
+}
+
 function clampDim(n: number | undefined, fallback: number, min: number, max: number): number {
   if (typeof n !== "number" || !Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
-async function resolveWorkingDir(cwd?: string, docPath?: string): Promise<string> {
+async function resolveWorkingDir(cwd?: string, docPath?: string, home: string = homedir()): Promise<string> {
+  const expand = (p: string): string => {
+    const t = p.trim();
+    if (t === "~") return home;
+    if (t.startsWith("~/")) return resolve(home, t.slice(2));
+    return t;
+  };
   const candidates: string[] = [];
-  if (typeof cwd === "string" && cwd.trim() !== "" && isAbsolute(cwd.trim())) {
-    candidates.push(resolve(cwd.trim()));
+  if (typeof cwd === "string" && cwd.trim() !== "") {
+    const c = expand(cwd);
+    if (isAbsolute(c)) candidates.push(resolve(c));
   }
-  if (typeof docPath === "string" && docPath.trim() !== "" && !isUntitledPath(docPath) && isAbsolute(docPath)) {
-    candidates.push(dirname(resolve(docPath)));
+  if (typeof docPath === "string" && docPath.trim() !== "" && !isUntitledPath(docPath)) {
+    const d = expand(docPath);
+    if (isAbsolute(d)) candidates.push(dirname(resolve(d)));
   }
-  candidates.push(homedir());
+  candidates.push(home);
   for (const dir of candidates) {
     try {
       if ((await stat(dir)).isDirectory()) return dir;
@@ -174,6 +227,8 @@ export class TerminalManager {
         mcpSupported: true,
         mcpConfigured: m.mcpConfigured,
         mcpConfigPath: m.configPath,
+        ...(m.skillInstalled !== undefined ? { skillInstalled: m.skillInstalled } : {}),
+        ...(m.skillPath !== undefined ? { skillPath: m.skillPath } : {}),
       };
     });
   }
@@ -243,25 +298,34 @@ export class TerminalManager {
 
     const cols = clampDim(opts.cols, DEFAULT_COLS, 20, 400);
     const rows = clampDim(opts.rows, DEFAULT_ROWS, 5, 200);
-    const cwd = await resolveWorkingDir(opts.cwd, opts.docPath);
+    const cwd = await resolveWorkingDir(opts.cwd, opts.docPath, this.home ?? homedir());
+    const skillDir = await resolveVectorSkillSourceDir(this.projectDir);
+    const launchArgv = injectSidebarSkillArgs(argv, skillDir);
     const title = opts.title && opts.title.trim() !== "" ? opts.title.trim().slice(0, 64) : this.nextTitle(agentLabel);
     const id = randomUUID();
 
     const childEnv: NodeJS.ProcessEnv = {
       ...this.env,
-      PATH: buildSearchPath(this.env),
+      PATH: buildSearchPath(this.env, this.home ?? homedir()),
+      PWD: cwd,
       TERM: "xterm-256color",
       COLORTERM: "truecolor",
       VECTOR_PORT: String(this.port),
+      ...(skillDir ? { VECTOR_SKILL_PATH: join(skillDir, "SKILL.md") } : {}),
       ...(opts.docPath && !isUntitledPath(opts.docPath) ? { VECTOR_ACTIVE_DOC: opts.docPath } : {}),
     };
+    delete childEnv.OLDPWD;
 
-    const proc = spawn(python, [HELPER_PATH, JSON.stringify(argv), String(cols), String(rows)], {
+    const proc = spawn(python, [HELPER_PATH, JSON.stringify(launchArgv), String(cols), String(rows)], {
       cwd,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
     const ctrl = (proc.stdio[3] as Writable | null) ?? null;
+    proc.stdin?.on("error", () => {});
+    proc.stdout?.on("error", () => {});
+    proc.stderr?.on("error", () => {});
+    ctrl?.on("error", () => {});
 
     const session: ManagedSession = {
       info: {

@@ -24,6 +24,8 @@ export type DetectedAgent = {
   mcpSupported?: boolean;
   mcpConfigured?: boolean;
   mcpConfigPath?: string;
+  skillInstalled?: boolean;
+  skillPath?: string;
 };
 
 function defaultShellPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -43,11 +45,11 @@ export function builtinAgentProfiles(env: NodeJS.ProcessEnv = process.env): Agen
       kind: "agent",
     },
     {
-      id: "gemini",
-      label: "Gemini CLI",
-      command: "gemini",
+      id: "antigravity",
+      label: "Antigravity CLI",
+      command: "agy",
       args: [],
-      description: "Google Gemini CLI",
+      description: "Google Antigravity CLI",
       kind: "agent",
     },
     {

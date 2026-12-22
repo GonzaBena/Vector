@@ -10,15 +10,23 @@ export type CustomAgentProfile = {
   mcpConfigPath?: string;
 };
 
-const KNOWN_MCP_BINARIES = new Set(["claude", "gemini", "opencode", "codex", "pi"] as const);
-export type KnownMcpAgentId = "claude" | "gemini" | "opencode" | "codex" | "pi";
+export type KnownMcpAgentId = "claude" | "antigravity" | "opencode" | "codex" | "pi";
 
-/** Infers whether a custom command invokes one of the built-in MCP-aware CLIs (e.g. `pi --model ...` → `"pi"`). */
+const KNOWN_MCP_BINARIES: Readonly<Record<string, KnownMcpAgentId>> = {
+  claude: "claude",
+  agy: "antigravity",
+  antigravity: "antigravity",
+  opencode: "opencode",
+  codex: "codex",
+  pi: "pi",
+};
+
+/** Infers whether a custom command invokes one of the built-in MCP-aware CLIs (e.g. `agy --model ...` → `"antigravity"`). */
 export function inferKnownMcpAgent(command: string): KnownMcpAgentId | null {
   const first = command.trim().split(/\s+/)[0]?.replace(/^["']|["']$/g, "") ?? "";
   if (!first) return null;
   const base = first.slice(first.lastIndexOf("/") + 1).toLowerCase();
-  return KNOWN_MCP_BINARIES.has(base as KnownMcpAgentId) ? (base as KnownMcpAgentId) : null;
+  return KNOWN_MCP_BINARIES[base] ?? null;
 }
 
 export const DEFAULT_AGENT_FONT_FAMILY =
@@ -146,6 +154,9 @@ function sanitizeAgent(raw: unknown, base: AgentPreferences): AgentPreferences {
     typeof obj.defaultAgentId === "string" && obj.defaultAgentId.trim() !== ""
       ? obj.defaultAgentId.trim().slice(0, 64)
       : base.defaultAgentId;
+  if (defaultAgentId === "gemini") {
+    defaultAgentId = "antigravity";
+  }
   if (defaultAgentId === "custom" && customAgents.length > 0) {
     defaultAgentId = customAgents[0]!.id;
   }

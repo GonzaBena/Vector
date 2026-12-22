@@ -98,6 +98,16 @@ export const VECTOR_MCP_INSTRUCTIONS = [
   "- Llamá a `get_active_document` para conocer la ruta, nombre y resumen del documento abierto en el editor.",
   "- Usá `set_selection` para seleccionar nodos en el lienzo del usuario.",
   "Nunca digas que no podés ver la selección o el lienzo sin llamar primero a `get_selection` o `get_active_document`.",
+  "",
+  "Skill `vector` (lectura recomendada/obligatoria):",
+  "- Tenés disponible la skill `vector` (`SKILL.md` y `references/schema.md`). Leela automáticamente antes de diseñar o editar nodos complejos, efectos, trazados Bézier, texto, variables, calco vectorial o plantillas.",
+  "",
+  "Reglas críticas de Vector (siempre vigentes):",
+  "- Unidades: todas las coordenadas, dimensiones, trazos y efectos están en mm con origen (0, 0) arriba-izquierda. Única excepción: `font.size` en nodos `text` está en pt.",
+  "- Posición: SIEMPRE dentro de `transform: { x, y, rotation, scaleX, scaleY }` (nunca `x`/`y` en el primer nivel del nodo).",
+  "- Colores: SIEMPRE como objeto según el `colorMode` del documento: `{ space: 'rgb', r, g, b, a }` (0-255, a 0-1) o `{ space: 'cmyk', c, m, y, k, a }` (0-100, a 0-1); nunca strings `#hex`.",
+  "- Parches: `style.stroke` (si no es `null`) requiere las 5 claves `{ color, width, cap, join, dash }`; `effects` reemplaza el objeto completo (`effects: null` los borra todos). En `group_nodes` con `clip: true`, el hermano de menor índice en el padre es la máscara de recorte.",
+  "- Verificación visual: tras crear o modificar diseño/maquetación, llamá siempre a `render_preview` para revisar el resultado antes de responder.",
 ].join("\n");
 
 export function registerTools(
@@ -255,7 +265,7 @@ export function registerTools(
     `Crea un nodo (group, rect, ellipse, line, path, text, image o reference). \`node\` es el objeto del nodo con su \`type\`. ${mmNote} Devuelve los ids creados y el resumen.`,
     {
       path,
-      node: z.record(z.string(), z.unknown()).describe("Nodo a crear, p. ej. {type:'rect', x, y, width, height}."),
+      node: z.record(z.string(), z.unknown()).describe("Nodo a crear, p. ej. {type:'rect', transform:{x, y}, width, height}."),
       parentId: z.string().optional().describe("Id del padre (por defecto, la primera capa)."),
       index: z.unknown().optional().describe("Posición entre los hermanos (entero)."),
     },

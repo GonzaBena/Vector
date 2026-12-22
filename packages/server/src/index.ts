@@ -24,7 +24,7 @@ export { CloudSyncManager, defaultCloudCacheDir, defaultCloudConfigPath } from "
 export type { CloudConfig, CloudIndexEntry, CloudSyncOptions, CloudSyncState, CloudSyncStatus, ConflictStrategy } from "./cloud/sync";
 export { canonicalPath } from "./paths";
 export { hubDiscoveryPath, readHubDiscovery, removeHubDiscovery, writeHubDiscovery } from "./discovery";
-export { TerminalManager } from "./terminal/manager";
+export { injectSidebarSkillArgs, TerminalManager } from "./terminal/manager";
 export type { CreateSessionOptions, TerminalSessionInfo } from "./terminal/manager";
 export { builtinAgentProfiles, detectAgents, parseCommandLine } from "./terminal/agents";
 export type { AgentProfile, DetectedAgent } from "./terminal/agents";
@@ -36,6 +36,8 @@ export {
   listMcpAgentStatuses,
   parseJsonc,
   resolveCustomMcpConfigPath,
+  resolveVectorSkillSourceDir,
+  skillPathsForAgent,
   uninstallCustomMcpConfig,
   uninstallMcpForAgent,
 } from "./terminal/mcp-install";

@@ -53,7 +53,7 @@ export function ClaudeDialog({ flows }: { flows: FileFlows }) {
       setMcpAgents((prev) => (prev ? prev.map((a) => (a.agentId === updated.agentId ? updated : a)) : [updated]));
       setMcpMsg({
         kind: "ok",
-        text: action === "install" ? `MCP instalado en ${updated.label}.` : `MCP quitado de ${updated.label}.`,
+        text: action === "install" ? `MCP y skill instalados en ${updated.label}.` : `MCP y skill quitados de ${updated.label}.`,
       });
     } catch (e) {
       setMcpMsg({ kind: "err", text: e instanceof Error ? e.message : "Error al actualizar MCP" });
@@ -141,7 +141,7 @@ export function ClaudeDialog({ flows }: { flows: FileFlows }) {
       </p>
       {mcpAgents !== null && mcpAgents.length > 0 && flows.api.terminal?.installMcp && (
         <>
-          <div className="prefs-section">Instalar automáticamente en tus agentes locales</div>
+          <div className="prefs-section">Instalar MCP y skill automáticamente en tus agentes locales</div>
           {mcpMsg !== null && (
             <div className={`mcp-notice ${mcpMsg.kind}`} role="status">
               {mcpMsg.text}
@@ -157,19 +157,40 @@ export function ClaudeDialog({ flows }: { flows: FileFlows }) {
                     <span className={`mcp-badge ${a.mcpConfigured ? "ok" : "off"}`}>
                       {a.mcpConfigured ? "MCP instalado" : "Sin MCP"}
                     </span>
+                    {a.skillInstalled ? (
+                      <span className="mcp-badge ok">Skill</span>
+                    ) : a.mcpConfigured && a.skillInstalled === false ? (
+                      <span className="mcp-badge off">Sin skill</span>
+                    ) : null}
                   </div>
-                  <div className="mcp-install-path">{tildePath(a.configPath, home)}</div>
+                  <div
+                    className="mcp-install-path"
+                    title={a.skillPath ? `${a.configPath}\nSkill: ${a.skillPath}` : a.configPath}
+                  >
+                    {tildePath(a.configPath, home)}
+                    {a.skillInstalled && a.skillPath ? ` · Skill: ${tildePath(a.skillPath, home)}` : ""}
+                  </div>
                 </div>
                 <div className="mcp-install-actions">
                   {a.mcpConfigured ? (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={mcpBusy !== null}
-                      onClick={() => void toggleAgentMcp(a.agentId, "uninstall")}
-                    >
-                      Quitar
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={mcpBusy !== null}
+                        onClick={() => void toggleAgentMcp(a.agentId, "install")}
+                      >
+                        Actualizar
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={mcpBusy !== null}
+                        onClick={() => void toggleAgentMcp(a.agentId, "uninstall")}
+                      >
+                        Quitar
+                      </button>
+                    </>
                   ) : (
                     <button
                       type="button"

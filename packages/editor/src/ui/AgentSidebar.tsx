@@ -31,6 +31,7 @@ type Props = {
   api?: TerminalApi;
   activeDocPath: string | null;
   activeDocPersisted?: boolean;
+  fallbackDir?: string | null;
   activeDoc?: VectorDocument | null;
   selection?: Selection;
   measure?: { current: MeasureText };
@@ -70,6 +71,7 @@ export function AgentSidebar({
   api,
   activeDocPath,
   activeDocPersisted = true,
+  fallbackDir = null,
   activeDoc = null,
   selection,
   measure,
@@ -203,11 +205,19 @@ export function AgentSidebar({
           }
         }
 
+        const diskDocPath =
+          activeDocPath !== null && activeDocPath.trim() !== "" && !activeDocPath.startsWith("untitled:")
+            ? activeDocPath
+            : undefined;
         const created = await api.createSession({
           agentId,
           ...(command ? { command } : {}),
           ...(label ? { label } : {}),
-          ...(activeDocPersisted && activeDocPath ? { docPath: activeDocPath } : {}),
+          ...(diskDocPath !== undefined
+            ? { docPath: diskDocPath }
+            : fallbackDir && fallbackDir.trim() !== ""
+              ? { cwd: fallbackDir.trim() }
+              : {}),
         });
         setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
         setActiveId(created.id);
@@ -218,7 +228,7 @@ export function AgentSidebar({
         setCreating(false);
       }
     },
-    [api, creating, prefs.defaultAgentId, prefs.customAgents, activeDocPath],
+    [api, creating, prefs.defaultAgentId, prefs.customAgents, activeDocPath, activeDocPersisted, fallbackDir],
   );
 
   const installMcpInline = useCallback(
@@ -230,10 +240,18 @@ export function AgentSidebar({
         const updated = await api.installMcp(agentId);
         setAgents((prev) =>
           prev.map((a) =>
-            a.id === updated.agentId ? { ...a, mcpConfigured: updated.mcpConfigured, mcpConfigPath: updated.configPath } : a,
+            a.id === updated.agentId
+              ? {
+                  ...a,
+                  mcpConfigured: updated.mcpConfigured,
+                  mcpConfigPath: updated.configPath,
+                  ...(updated.skillInstalled !== undefined ? { skillInstalled: updated.skillInstalled } : {}),
+                  ...(updated.skillPath !== undefined ? { skillPath: updated.skillPath } : {}),
+                }
+              : a,
           ),
         );
-        setMcpBanner(`MCP instalado en ${updated.label}. Si la conversación ya estaba abierta, abrí una nueva para cargarlo.`);
+        setMcpBanner(`MCP y skill instalados en ${updated.label}. Si la conversación ya estaba abierta, abrí una nueva para cargarlos.`);
       } catch (e) {
         setError(e instanceof Error ? e.message : "No se pudo instalar el MCP");
       } finally {
@@ -251,7 +269,7 @@ export function AgentSidebar({
       try {
         const updated = await api.installCustomMcp(configPath);
         setCustomMcpMap((prev) => ({ ...prev, [configPath]: updated }));
-        setMcpBanner(`MCP instalado en ${label} (${tildePath(updated.configPath, home)}).`);
+        setMcpBanner(`MCP y skill instalados en ${label} (${tildePath(updated.configPath, home)}).`);
       } catch (e) {
         setError(e instanceof Error ? e.message : "No se pudo instalar el MCP");
       } finally {

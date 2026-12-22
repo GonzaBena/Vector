@@ -329,20 +329,26 @@ export type DetectedAgent = {
   mcpSupported?: boolean;
   mcpConfigured?: boolean;
   mcpConfigPath?: string;
+  skillInstalled?: boolean;
+  skillPath?: string;
 };
 
 export type AgentMcpStatus = {
-  agentId: "claude" | "gemini" | "opencode" | "codex" | "pi";
+  agentId: "claude" | "antigravity" | "opencode" | "codex" | "pi";
   label: string;
   installed: boolean;
   mcpConfigured: boolean;
   configPath: string;
+  skillInstalled?: boolean;
+  skillPath?: string;
   detail?: string;
 };
 
 export type CustomMcpConfigStatus = {
   configPath: string;
   mcpConfigured: boolean;
+  skillInstalled?: boolean;
+  skillPath?: string;
   detail?: string;
 };
 

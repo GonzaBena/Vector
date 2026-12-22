@@ -1,12 +1,12 @@
-import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinAgentProfiles, resolveExecutable } from "./agents";
 
-export type SupportedMcpAgentId = "claude" | "gemini" | "opencode" | "codex" | "pi";
+export type SupportedMcpAgentId = "claude" | "antigravity" | "opencode" | "codex" | "pi";
 
-export const SUPPORTED_MCP_AGENTS: readonly SupportedMcpAgentId[] = ["claude", "gemini", "opencode", "codex", "pi"];
+export const SUPPORTED_MCP_AGENTS: readonly SupportedMcpAgentId[] = ["claude", "antigravity", "opencode", "codex", "pi"];
 
 export function isSupportedMcpAgent(id: string): id is SupportedMcpAgentId {
   return (SUPPORTED_MCP_AGENTS as readonly string[]).includes(id);
@@ -18,6 +18,8 @@ export type AgentMcpStatus = {
   installed: boolean;
   mcpConfigured: boolean;
   configPath: string;
+  skillInstalled?: boolean;
+  skillPath?: string;
   detail?: string;
 };
 
@@ -29,9 +31,123 @@ export type McpInstallOptions = {
 };
 
 const DEFAULT_PORT = 7431;
+const VECTOR_SKILL_NAME = "vector";
 
 export function defaultProjectDir(): string {
   return fileURLToPath(new URL("../../../..", import.meta.url)).replace(/\/$/, "");
+}
+
+/** Resolves the canonical Vector skill folder (`.agents/skills/vector`) in `projectDir` or the package repo. */
+export async function resolveVectorSkillSourceDir(projectDir: string = defaultProjectDir()): Promise<string | undefined> {
+  const candidates = [
+    join(projectDir, ".agents", "skills", VECTOR_SKILL_NAME),
+    join(defaultProjectDir(), ".agents", "skills", VECTOR_SKILL_NAME),
+  ];
+  for (const dir of candidates) {
+    if (await fileExists(join(dir, "SKILL.md"))) return dir;
+  }
+  return undefined;
+}
+
+/** Returns the global skill directory(ies) that a given agent CLI discovers. */
+export function skillPathsForAgent(
+  agentId: SupportedMcpAgentId,
+  home: string = homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  switch (agentId) {
+    case "claude":
+      return [join(home, ".claude", "skills", VECTOR_SKILL_NAME)];
+    case "antigravity":
+      return [join(home, ".gemini", "config", "skills", VECTOR_SKILL_NAME)];
+    case "opencode": {
+      const xdg = env.XDG_CONFIG_HOME?.trim();
+      const base = xdg && xdg.length > 0 ? xdg : join(home, ".config");
+      return [join(base, "opencode", "skills", VECTOR_SKILL_NAME)];
+    }
+    case "codex":
+      return [join(home, ".codex", "skills", VECTOR_SKILL_NAME)];
+    case "pi": {
+      const piDir = env.PI_CODING_AGENT_DIR?.trim();
+      const base = piDir && piDir.length > 0 ? piDir : join(home, ".pi", "agent");
+      return [join(base, "skills", VECTOR_SKILL_NAME)];
+    }
+  }
+}
+
+function customSkillPath(home: string = homedir()): string {
+  return join(home, ".agents", "skills", VECTOR_SKILL_NAME);
+}
+
+async function isSkillInstalled(targetPaths: readonly string[]): Promise<boolean> {
+  if (targetPaths.length === 0) return false;
+  for (const p of targetPaths) {
+    if (!(await fileExists(join(p, "SKILL.md")))) return false;
+  }
+  return true;
+}
+
+async function isVectorOwnedSkillDir(targetPath: string): Promise<boolean> {
+  try {
+    const raw = await readFile(join(targetPath, "SKILL.md"), "utf8");
+    return /^name:\s*vector\s*$/m.test(raw);
+  } catch {
+    return false;
+  }
+}
+
+async function installSkillAt(targetPath: string, sourceDir: string): Promise<void> {
+  if (resolve(targetPath) === resolve(sourceDir)) return;
+  await mkdir(dirname(targetPath), { recursive: true });
+  try {
+    const lst = await lstat(targetPath);
+    if (lst.isSymbolicLink()) {
+      await unlink(targetPath);
+    } else if (lst.isDirectory()) {
+      await rm(targetPath, { recursive: true, force: true });
+    } else {
+      await unlink(targetPath);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  try {
+    await symlink(sourceDir, targetPath, "dir");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EPERM" || code === "ENOSYS" || code === "EXDEV") {
+      await cp(sourceDir, targetPath, { recursive: true });
+    } else {
+      throw e;
+    }
+  }
+}
+
+async function uninstallSkillAt(targetPath: string): Promise<void> {
+  try {
+    const lst = await lstat(targetPath);
+    if (lst.isSymbolicLink()) {
+      await unlink(targetPath);
+    } else if (lst.isDirectory() && (await isVectorOwnedSkillDir(targetPath))) {
+      await rm(targetPath, { recursive: true, force: true });
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+}
+
+async function installVectorSkillForPaths(targetPaths: readonly string[], projectDir: string): Promise<void> {
+  const sourceDir = await resolveVectorSkillSourceDir(projectDir);
+  if (!sourceDir) return;
+  for (const target of targetPaths) {
+    await installSkillAt(target, sourceDir);
+  }
+}
+
+async function uninstallVectorSkillForPaths(targetPaths: readonly string[]): Promise<void> {
+  for (const target of targetPaths) {
+    await uninstallSkillAt(target);
+  }
 }
 
 /** Strips `//` and `/* ... *\/` comments and trailing commas from JSONC while keeping strings intact. */
@@ -112,8 +228,8 @@ export async function configPathForAgent(
   switch (agentId) {
     case "claude":
       return join(home, ".claude.json");
-    case "gemini":
-      return join(home, ".gemini", "settings.json");
+    case "antigravity":
+      return join(home, ".gemini", "config", "mcp_config.json");
     case "opencode": {
       const xdg = env.XDG_CONFIG_HOME?.trim();
       const base = xdg && xdg.length > 0 ? xdg : join(home, ".config");
@@ -212,14 +328,17 @@ export async function getMcpAgentStatus(
   const label = profile?.label ?? agentId;
   const installed = profile ? (await resolveExecutable(profile.command, env, home)) !== undefined : false;
   const configPath = await configPathForAgent(agentId, home, env);
+  const skillPaths = skillPathsForAgent(agentId, home, env);
+  const skillPath = skillPaths[0]!;
+  const skillInstalled = await isSkillInstalled(skillPaths);
 
   if (agentId === "codex") {
     try {
       const raw = await readFile(configPath, "utf8");
-      return { agentId, label, installed, mcpConfigured: hasCodexVectorSection(raw), configPath };
+      return { agentId, label, installed, mcpConfigured: hasCodexVectorSection(raw), configPath, skillInstalled, skillPath };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-        return { agentId, label, installed, mcpConfigured: false, configPath };
+        return { agentId, label, installed, mcpConfigured: false, configPath, skillInstalled, skillPath };
       }
       return {
         agentId,
@@ -227,6 +346,8 @@ export async function getMcpAgentStatus(
         installed,
         mcpConfigured: false,
         configPath,
+        skillInstalled,
+        skillPath,
         detail: e instanceof Error ? e.message : String(e),
       };
     }
@@ -234,11 +355,11 @@ export async function getMcpAgentStatus(
 
   const parsed = await readJsonConfig(configPath, agentId === "opencode");
   if (!parsed.ok) {
-    return { agentId, label, installed, mcpConfigured: false, configPath, detail: parsed.error };
+    return { agentId, label, installed, mcpConfigured: false, configPath, skillInstalled, skillPath, detail: parsed.error };
   }
   const data = parsed.data;
   let mcpConfigured = false;
-  if (agentId === "claude" || agentId === "gemini" || agentId === "pi") {
+  if (agentId === "claude" || agentId === "antigravity" || agentId === "pi") {
     const servers = asRecord(data.mcpServers);
     mcpConfigured = servers.vector !== undefined && servers.vector !== null;
   } else if (agentId === "opencode") {
@@ -247,7 +368,7 @@ export async function getMcpAgentStatus(
     mcpConfigured = (mcp.vector !== undefined && mcp.vector !== null) || (nested.vector !== undefined && nested.vector !== null);
   }
 
-  return { agentId, label, installed, mcpConfigured, configPath };
+  return { agentId, label, installed, mcpConfigured, configPath, skillInstalled, skillPath };
 }
 
 export async function listMcpAgentStatuses(opts: McpInstallOptions = {}): Promise<AgentMcpStatus[]> {
@@ -263,6 +384,7 @@ export async function installMcpForAgent(
   const port = opts.port ?? DEFAULT_PORT;
   const projectDir = opts.projectDir ?? defaultProjectDir();
   const configPath = await configPathForAgent(agentId, home, env);
+  const skillPaths = skillPathsForAgent(agentId, home, env);
   const args = vectorMcpArgs(projectDir);
   const mcpEnv = vectorMcpEnv(port);
 
@@ -277,6 +399,7 @@ export async function installMcpForAgent(
     const section = buildCodexVectorSection(projectDir, port);
     const next = stripped.length > 0 ? `${stripped}\n\n${section}\n` : `${section}\n`;
     await atomicWriteText(configPath, next, 0o600);
+    await installVectorSkillForPaths(skillPaths, projectDir);
     return getMcpAgentStatus(agentId, opts);
   }
 
@@ -296,12 +419,13 @@ export async function installMcpForAgent(
     };
     data.mcpServers = servers;
     await atomicWriteText(configPath, `${JSON.stringify(data, null, 2)}\n`, 0o600);
-  } else if (agentId === "gemini" || agentId === "pi") {
+  } else if (agentId === "antigravity" || agentId === "pi") {
     const servers = asRecord(data.mcpServers);
     servers.vector = {
       command: "pnpm",
       args,
       ...(mcpEnv ? { env: mcpEnv } : {}),
+      ...(agentId === "pi" ? { exposure: "direct" } : {}),
     };
     data.mcpServers = servers;
     await atomicWriteText(configPath, `${JSON.stringify(data, null, 2)}\n`, 0o644);
@@ -318,6 +442,7 @@ export async function installMcpForAgent(
     await atomicWriteText(configPath, `${JSON.stringify(data, null, 2)}\n`, 0o644);
   }
 
+  await installVectorSkillForPaths(skillPaths, projectDir);
   return getMcpAgentStatus(agentId, opts);
 }
 
@@ -328,21 +453,27 @@ export async function uninstallMcpForAgent(
   const home = opts.home ?? homedir();
   const env = opts.env ?? process.env;
   const configPath = await configPathForAgent(agentId, home, env);
+  const skillPaths = skillPathsForAgent(agentId, home, env);
 
   if (agentId === "codex") {
     let existing = "";
     try {
       existing = await readFile(configPath, "utf8");
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return getMcpAgentStatus(agentId, opts);
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+        await uninstallVectorSkillForPaths(skillPaths);
+        return getMcpAgentStatus(agentId, opts);
+      }
       throw e;
     }
     const stripped = stripCodexVectorSection(existing);
     await atomicWriteText(configPath, stripped.length > 0 ? `${stripped}\n` : "", 0o600);
+    await uninstallVectorSkillForPaths(skillPaths);
     return getMcpAgentStatus(agentId, opts);
   }
 
   if (!(await fileExists(configPath))) {
+    await uninstallVectorSkillForPaths(skillPaths);
     return getMcpAgentStatus(agentId, opts);
   }
   const parsed = await readJsonConfig(configPath, agentId === "opencode");
@@ -351,7 +482,7 @@ export async function uninstallMcpForAgent(
   }
   const data = { ...parsed.data };
 
-  if (agentId === "claude" || agentId === "gemini" || agentId === "pi") {
+  if (agentId === "claude" || agentId === "antigravity" || agentId === "pi") {
     const servers = asRecord(data.mcpServers);
     delete servers.vector;
     data.mcpServers = servers;
@@ -368,6 +499,7 @@ export async function uninstallMcpForAgent(
     await atomicWriteText(configPath, `${JSON.stringify(data, null, 2)}\n`, 0o644);
   }
 
+  await uninstallVectorSkillForPaths(skillPaths);
   return getMcpAgentStatus(agentId, opts);
 }
 
@@ -394,18 +526,22 @@ export function resolveCustomMcpConfigPath(rawPath: string, home: string = homed
 export type CustomMcpConfigStatus = {
   configPath: string;
   mcpConfigured: boolean;
+  skillInstalled?: boolean;
+  skillPath?: string;
   detail?: string;
 };
 
 export async function getCustomMcpConfigStatus(rawPath: string, opts: McpInstallOptions = {}): Promise<CustomMcpConfigStatus> {
   const home = opts.home ?? homedir();
   const configPath = resolveCustomMcpConfigPath(rawPath, home);
+  const skillPath = customSkillPath(home);
+  const skillInstalled = await isSkillInstalled([skillPath]);
   const parsed = await readJsonConfig(configPath, /\.jsonc$/i.test(configPath));
   if (!parsed.ok) {
-    return { configPath, mcpConfigured: false, detail: parsed.error };
+    return { configPath, mcpConfigured: false, skillInstalled, skillPath, detail: parsed.error };
   }
   const servers = asRecord(parsed.data.mcpServers);
-  return { configPath, mcpConfigured: servers.vector !== undefined && servers.vector !== null };
+  return { configPath, mcpConfigured: servers.vector !== undefined && servers.vector !== null, skillInstalled, skillPath };
 }
 
 export async function installCustomMcpConfig(rawPath: string, opts: McpInstallOptions = {}): Promise<CustomMcpConfigStatus> {
@@ -427,14 +563,17 @@ export async function installCustomMcpConfig(rawPath: string, opts: McpInstallOp
   };
   data.mcpServers = servers;
   await atomicWriteText(configPath, `${JSON.stringify(data, null, 2)}\n`, 0o644);
+  await installVectorSkillForPaths([customSkillPath(home)], projectDir);
   return getCustomMcpConfigStatus(configPath, opts);
 }
 
 export async function uninstallCustomMcpConfig(rawPath: string, opts: McpInstallOptions = {}): Promise<CustomMcpConfigStatus> {
   const home = opts.home ?? homedir();
   const configPath = resolveCustomMcpConfigPath(rawPath, home);
+  const skillPath = customSkillPath(home);
   if (!(await fileExists(configPath))) {
-    return { configPath, mcpConfigured: false };
+    await uninstallVectorSkillForPaths([skillPath]);
+    return { configPath, mcpConfigured: false, skillInstalled: await isSkillInstalled([skillPath]), skillPath };
   }
   const parsed = await readJsonConfig(configPath, /\.jsonc$/i.test(configPath));
   if (!parsed.ok) {
@@ -445,5 +584,6 @@ export async function uninstallCustomMcpConfig(rawPath: string, opts: McpInstall
   delete servers.vector;
   data.mcpServers = servers;
   await atomicWriteText(configPath, `${JSON.stringify(data, null, 2)}\n`, 0o644);
+  await uninstallVectorSkillForPaths([skillPath]);
   return getCustomMcpConfigStatus(configPath, opts);
 }

@@ -33,12 +33,12 @@ function fakeTerminalApi(initialSessions: TerminalSessionInfo[] = []): TerminalA
   let seq = 1;
   const sessions = [...initialSessions];
   const mcpState: AgentMcpStatus[] = [
-    { agentId: "claude", label: "Claude Code", installed: true, mcpConfigured: false, configPath: "/Users/test/.claude.json" },
-    { agentId: "gemini", label: "Gemini CLI", installed: true, mcpConfigured: true, configPath: "/Users/test/.gemini/settings.json" },
+    { agentId: "claude", label: "Claude Code", installed: true, mcpConfigured: false, configPath: "/Users/test/.claude.json", skillInstalled: false, skillPath: "/Users/test/.claude/skills/vector" },
+    { agentId: "antigravity", label: "Antigravity CLI", installed: true, mcpConfigured: true, configPath: "/Users/test/.gemini/config/mcp_config.json", skillInstalled: true, skillPath: "/Users/test/.gemini/config/skills/vector" },
   ];
   const agents: DetectedAgent[] = [
-    { id: "claude", label: "Claude Code", command: "claude", args: [], description: "Anthropic Claude Code CLI", kind: "agent", installed: true, resolvedPath: "/usr/local/bin/claude", mcpSupported: true, mcpConfigured: false, mcpConfigPath: "/Users/test/.claude.json" },
-    { id: "gemini", label: "Gemini CLI", command: "gemini", args: [], description: "Google Gemini CLI", kind: "agent", installed: true, resolvedPath: "/usr/local/bin/gemini", mcpSupported: true, mcpConfigured: true, mcpConfigPath: "/Users/test/.gemini/settings.json" },
+    { id: "claude", label: "Claude Code", command: "claude", args: [], description: "Anthropic Claude Code CLI", kind: "agent", installed: true, resolvedPath: "/usr/local/bin/claude", mcpSupported: true, mcpConfigured: false, mcpConfigPath: "/Users/test/.claude.json", skillInstalled: false, skillPath: "/Users/test/.claude/skills/vector" },
+    { id: "antigravity", label: "Antigravity CLI", command: "agy", args: [], description: "Google Antigravity CLI", kind: "agent", installed: true, resolvedPath: "/usr/bin/agy", mcpSupported: true, mcpConfigured: true, mcpConfigPath: "/Users/test/.gemini/config/mcp_config.json", skillInstalled: true, skillPath: "/Users/test/.gemini/config/skills/vector" },
     { id: "shell", label: "Terminal", command: "/bin/zsh", args: [], description: "Shell interactiva del sistema", kind: "shell", installed: true, resolvedPath: "/bin/zsh" },
   ];
   return {
@@ -47,15 +47,23 @@ function fakeTerminalApi(initialSessions: TerminalSessionInfo[] = []): TerminalA
     installMcp: vi.fn(async (agentId: string) => {
       const s = mcpState.find((x) => x.agentId === agentId)!;
       s.mcpConfigured = true;
+      s.skillInstalled = true;
       const a = agents.find((x) => x.id === agentId);
-      if (a) a.mcpConfigured = true;
+      if (a) {
+        a.mcpConfigured = true;
+        a.skillInstalled = true;
+      }
       return { ...s };
     }),
     uninstallMcp: vi.fn(async (agentId: string) => {
       const s = mcpState.find((x) => x.agentId === agentId)!;
       s.mcpConfigured = false;
+      s.skillInstalled = false;
       const a = agents.find((x) => x.id === agentId);
-      if (a) a.mcpConfigured = false;
+      if (a) {
+        a.mcpConfigured = false;
+        a.skillInstalled = false;
+      }
       return { ...s };
     }),
     customMcpStatus: vi.fn(async (configPath: string) => ({ configPath, mcpConfigured: false })),
@@ -134,18 +142,18 @@ describe("Agent / Terminal Sidebar", () => {
     // Add a second conversation via + menu
     fireEvent.click(within(sidebar).getByRole("button", { name: "Nueva conversación" }));
     const picker = within(sidebar).getByRole("menu", { name: "Elegir agente" });
-    fireEvent.click(within(picker).getByRole("menuitem", { name: /Gemini CLI/ }));
+    fireEvent.click(within(picker).getByRole("menuitem", { name: /Antigravity CLI/ }));
     await waitFor(() => expect(within(sidebar).getByTestId("agent-terminal").getAttribute("data-session-id")).toBe("sess-2"));
 
     // Go back to conversation list: both conversations are listed
     fireEvent.click(within(sidebar).getByRole("button", { name: "Ver listado de conversaciones" }));
     expect(within(sidebar).getByText("Claude Code 1")).toBeTruthy();
-    expect(within(sidebar).getByText("Gemini CLI 2")).toBeTruthy();
+    expect(within(sidebar).getByText("Antigravity CLI 2")).toBeTruthy();
 
     // Close one conversation from the list
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Cerrar Gemini CLI 2" }));
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Cerrar Antigravity CLI 2" }));
     await waitFor(() => expect(terminal.closeSession).toHaveBeenCalledWith("sess-2"));
-    expect(within(sidebar).queryByText("Gemini CLI 2")).toBeNull();
+    expect(within(sidebar).queryByText("Antigravity CLI 2")).toBeNull();
     expect(within(sidebar).getByText("Claude Code 1")).toBeTruthy();
   });
 
@@ -246,10 +254,12 @@ describe("Agent / Terminal Sidebar", () => {
 
     expect(within(dialog).getByLabelText("Nombre de Claude Sonnet")).toBeTruthy();
 
-    // Install MCP into Claude Code from Preferences (first "Instalar MCP" button in dialog)
+    // Install MCP + skill into Claude Code from Preferences (first "Instalar MCP" button in dialog)
     await waitFor(() => expect(within(dialog).getAllByRole("button", { name: "Instalar MCP" }).length).toBeGreaterThan(0));
     fireEvent.click(within(dialog).getAllByRole("button", { name: "Instalar MCP" })[0]!);
     await waitFor(() => expect(terminal.installMcp).toHaveBeenCalledWith("claude"));
+    await waitFor(() => expect(within(dialog).getByRole("status").textContent).toContain("MCP y skill de Vector instalados"));
+    expect(within(dialog).getAllByText("Skill").length).toBe(2);
 
     // Close dialog and launch the custom named agent from the sidebar quick card
     fireEvent.click(within(dialog).getByRole("button", { name: "Cerrar" }));
