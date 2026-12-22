@@ -1,9 +1,10 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { baseName, dirName, stem, type FileFlows } from "../../actions/file";
 import type { ActionRegistry } from "../../actions/registry";
 import type { Selection } from "../../edit/selection";
 import type { MeasureText } from "../../tools/types";
 import type { ViewState } from "../../view/view-state";
+import { canAnimateOverlay, DialogPresenceContext } from "../motion";
 import { CanvasSizeDialog } from "./CanvasSizeDialog";
 import { ColorModeDialog } from "./ColorModeDialog";
 import { DocumentDialog } from "./DocumentDialog";
@@ -27,25 +28,75 @@ import { SaveAsDialog } from "./SaveAsDialog";
 import { ServerDialog } from "./ServerDialog";
 import { UnsavedCloseDialog } from "./UnsavedCloseDialog";
 
-/** The dialog `flows` has up, if any (one at a time). */
+/** The dialog `flows` has up, if any (one at a time), with smooth animated exit in real browsers. */
 type Props = { flows: FileFlows; registry: ActionRegistry; view: ViewState; selection: Selection; measure?: { current: MeasureText } };
 
+type FlowDialog = NonNullable<ReturnType<FileFlows["getSnapshot"]>["dialog"]>;
+
 export function FileDialogs({ flows, registry, view, selection, measure }: Props) {
-  const { dialog: d } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  const { dialog: liveDialog } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  const [rendered, setRendered] = useState<FlowDialog | null>(liveDialog);
+  const [closing, setClosing] = useState(false);
+  const dialogElRef = useRef<HTMLDialogElement | null>(null);
+
+  const registerDialog = useCallback((el: HTMLDialogElement | null) => {
+    dialogElRef.current = el;
+  }, []);
+
+  const onExitComplete = useCallback(() => {
+    setRendered(null);
+    setClosing(false);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (liveDialog !== null) {
+      setRendered(liveDialog);
+      setClosing(false);
+      return;
+    }
+    if (rendered === null) return;
+    if (!canAnimateOverlay(dialogElRef.current)) {
+      setRendered(null);
+      setClosing(false);
+      return;
+    }
+    setClosing(true);
+  }, [liveDialog, rendered]);
+
+  const presenceValue = useMemo(
+    () => ({
+      managed: true,
+      closing: liveDialog === null && closing,
+      registerDialog,
+      onExitComplete,
+    }),
+    [liveDialog, closing, registerDialog, onExitComplete],
+  );
+
+  // Synchronous unmount path when no CSS animations exist (jsdom / instant close):
+  if (liveDialog === null && !closing && !canAnimateOverlay(dialogElRef.current)) {
+    return null;
+  }
+
+  const d = liveDialog ?? rendered;
   if (d === null) return null;
+
+  let content: React.ReactNode;
   switch (d.kind) {
     case "open":
-      return <OpenDialog flows={flows} />;
+      content = <OpenDialog flows={flows} />;
+      break;
     case "new":
-      return (
+      content = (
         <NewDialog
           flows={flows}
           {...(d.template === undefined ? {} : { initialTemplate: d.template })}
           {...(d.preset === undefined ? {} : { initialPreset: d.preset })}
         />
       );
+      break;
     case "import":
-      return (
+      content = (
         <ImportDialog
           flows={flows}
           view={view}
@@ -55,8 +106,9 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
           {...(d.confirmLabel !== undefined ? { confirmLabel: d.confirmLabel } : {})}
         />
       );
+      break;
     case "dropPdf":
-      return (
+      content = (
         <DropPdfDialog
           flows={flows}
           selection={selection}
@@ -66,8 +118,10 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
           {...(d.center === undefined ? {} : { center: d.center })}
         />
       );
+      break;
     case "export":
-      return <ExportDialog flows={flows} />;
+      content = <ExportDialog flows={flows} />;
+      break;
     case "saveAs": {
       const snap = flows.store.getSnapshot();
       const path = snap.path;
@@ -75,7 +129,7 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
       const dir = d.dir ?? (persisted ? dirName(path) : flows.lastDir);
       const name = d.name ?? (persisted ? stem(baseName(path)) : (snap.document?.name ?? "sin-titulo"));
       // A new key per request: coming back from "Ya existe" starts over with the name typed.
-      return (
+      content = (
         <SaveAsDialog
           key={`${d.asTemplate ? "tpl" : "doc"}/${d.afterSave ?? ""}/${dir}/${name}`}
           flows={flows}
@@ -85,11 +139,13 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
           {...(d.afterSave ? { afterSave: d.afterSave } : {})}
         />
       );
+      break;
     }
     case "fileChanged":
-      return <FileChangedDialog flows={flows} path={d.path} />;
+      content = <FileChangedDialog flows={flows} path={d.path} />;
+      break;
     case "fileExists":
-      return (
+      content = (
         <FileExistsDialog
           flows={flows}
           target={d.target}
@@ -97,39 +153,59 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
           {...(d.afterSave ? { afterSave: d.afterSave } : {})}
         />
       );
+      break;
     case "recovery":
-      return <RecoveryDialog key={d.path} flows={flows} path={d.path} />;
+      content = <RecoveryDialog key={d.path} flows={flows} path={d.path} />;
+      break;
     case "unsaved":
-      return <UnsavedCloseDialog flows={flows} path={d.path} name={d.name} persisted={d.persisted} />;
+      content = <UnsavedCloseDialog flows={flows} path={d.path} name={d.name} persisted={d.persisted} />;
+      break;
     case "colorMode":
-      return <ColorModeDialog flows={flows} mode={d.mode} />;
+      content = <ColorModeDialog flows={flows} mode={d.mode} />;
+      break;
     case "document":
-      return <DocumentDialog flows={flows} view={view} {...(measure ? { measure } : {})} />;
+      content = <DocumentDialog flows={flows} view={view} {...(measure ? { measure } : {})} />;
+      break;
     case "canvasSize":
-      return <CanvasSizeDialog flows={flows} view={view} />;
+      content = <CanvasSizeDialog flows={flows} view={view} />;
+      break;
     case "imageSize":
-      return <ImageSizeDialog flows={flows} selection={selection} />;
+      content = <ImageSizeDialog flows={flows} selection={selection} />;
+      break;
     case "removeBackground":
-      return <RemoveBackgroundDialog flows={flows} selection={selection} />;
+      content = <RemoveBackgroundDialog flows={flows} selection={selection} />;
+      break;
     case "imageTrace":
-      return <ImageTraceDialog flows={flows} selection={selection} />;
+      content = <ImageTraceDialog flows={flows} selection={selection} />;
+      break;
     case "effects":
-      return <EffectsDialog key={d.tab} flows={flows} selection={selection} initialTab={d.tab} />;
+      content = <EffectsDialog key={d.tab} flows={flows} selection={selection} initialTab={d.tab} />;
+      break;
     case "preferences":
-      return <PreferencesDialog key={d.tab ?? "editor"} flows={flows} view={view} {...(d.tab ? { initialTab: d.tab } : {})} />;
+      content = <PreferencesDialog key={d.tab ?? "editor"} flows={flows} view={view} {...(d.tab ? { initialTab: d.tab } : {})} />;
+      break;
     case "server":
-      return <ServerDialog flows={flows} />;
+      content = <ServerDialog flows={flows} />;
+      break;
     case "cloud":
-      return <CloudConfigDialog flows={flows} />;
+      content = <CloudConfigDialog flows={flows} />;
+      break;
     case "cloudConflict":
-      return <CloudConflictDialog flows={flows} item={d.item} />;
+      content = <CloudConflictDialog flows={flows} item={d.item} />;
+      break;
     case "cloudDelete":
-      return <CloudDeleteDialog flows={flows} item={d.item} reopen={d.reopen === "open"} />;
+      content = <CloudDeleteDialog flows={flows} item={d.item} reopen={d.reopen === "open"} />;
+      break;
     case "claude":
-      return <ClaudeDialog flows={flows} />;
+      content = <ClaudeDialog flows={flows} />;
+      break;
     case "shortcuts":
-      return <ShortcutsDialog flows={flows} registry={registry} />;
+      content = <ShortcutsDialog flows={flows} registry={registry} />;
+      break;
     case "about":
-      return <AboutDialog flows={flows} />;
+      content = <AboutDialog flows={flows} />;
+      break;
   }
+
+  return <DialogPresenceContext.Provider value={presenceValue}>{content}</DialogPresenceContext.Provider>;
 }

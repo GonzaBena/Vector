@@ -1,9 +1,15 @@
-import { useEffect, useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { canAnimateOverlay, useDialogPresence, waitForExitAnimations } from "../motion";
 
 /** Stack of currently open modal dialogs (topmost last): while non-empty, editor shortcuts ignore keys. */
 const modalStack: HTMLDialogElement[] = [];
 export const modalOpen = (): boolean => modalStack.length > 0;
+
+function removeFromModalStack(el: HTMLDialogElement): void {
+  const idx = modalStack.lastIndexOf(el);
+  if (idx >= 0) modalStack.splice(idx, 1);
+}
 
 type Props = {
   title: string;
@@ -33,9 +39,8 @@ function isOutsideRect(e: PointerEvent, el: HTMLElement): boolean {
  * A modal dialog (`<dialog>` with `showModal()` where the browser has it: the rest of the page is
  * inert). Portaled to `document.body` so nested modals (such as ColorPicker opened from a Variable
  * or Effects dialog) are DOM siblings and never bubble pointer/click events into a parent dialog.
- * Focus moves in (to `[data-autofocus]` or the first body/footer control), Tab stays inside,
- * Esc and optional backdrop light-dismiss cancel, Enter runs the default action (except on a button
- * or textarea), and focus goes back where it was when the dialog goes away.
+ * Supports smooth entry (`@starting-style`) and exit (`[data-closing]` + `getAnimations()`)
+ * transitions across browsers, releasing keyboard/input lock immediately when exit begins.
  */
 export function Dialog({
   title,
@@ -53,12 +58,67 @@ export function Dialog({
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
   const unmountingRef = useRef(false);
+  const presence = useDialogPresence();
+  const [localClosing, setLocalClosing] = useState(false);
+  const isClosing = presence.closing || localClosing;
+
+  const requestCancel = useCallback(() => {
+    if (isClosing) return;
+    const el = ref.current;
+    // Managed dialogs (inside FileDialogs) let the host animate exit so button-driven closes
+    // (flows.dismiss()) and cancel closes share a single exit animation.
+    if (presence.managed || !canAnimateOverlay(el)) {
+      cancelRef.current();
+      return;
+    }
+    if (el) removeFromModalStack(el);
+    setLocalClosing(true);
+  }, [isClosing, presence.managed]);
+
+  const requestCancelRef = useRef(requestCancel);
+  requestCancelRef.current = requestCancel;
+
+  // Standalone animated exit (e.g. ColorPicker, LayerOptions, VariableEditor).
+  useEffect(() => {
+    if (!localClosing) return;
+    let cancelled = false;
+    const el = ref.current;
+    const raf = requestAnimationFrame(() => {
+      if (cancelled) return;
+      void waitForExitAnimations(el, 260).then(() => {
+        if (!cancelled) cancelRef.current();
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+    };
+  }, [localClosing]);
+
+  // Managed animated exit (inside FileDialogs): release modalStack immediately, await CSS exit, then finish unmount.
+  useEffect(() => {
+    if (!presence.managed || !presence.closing) return;
+    const el = ref.current;
+    if (el) removeFromModalStack(el);
+    let cancelled = false;
+    const raf = requestAnimationFrame(() => {
+      if (cancelled) return;
+      void waitForExitAnimations(el, 260).then(() => {
+        if (!cancelled) presence.onExitComplete();
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+    };
+  }, [presence]);
 
   useLayoutEffect(() => {
     const el = ref.current!;
     const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     unmountingRef.current = false;
     modalStack.push(el);
+    if (presence.managed) presence.registerDialog(el);
     el.setAttribute("closedby", lightDismiss ? "any" : "closerequest");
     if (typeof el.showModal === "function") el.showModal();
     else {
@@ -73,20 +133,21 @@ export function Dialog({
     first?.focus();
     return () => {
       unmountingRef.current = true;
-      const idx = modalStack.lastIndexOf(el);
-      if (idx >= 0) modalStack.splice(idx, 1);
+      removeFromModalStack(el);
+      if (presence.managed) presence.registerDialog(null);
       if (typeof el.close === "function" && el.open) el.close();
       if (back?.isConnected) back.focus();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- registerDialog is stable
   }, [lightDismiss]);
 
-  // Native cancel (Esc or `closedby="any"` light-dismiss) routes through React's onCancel.
+  // Native cancel (Esc or `closedby="any"` light-dismiss) routes through requestCancel so exit animates cleanly.
   useEffect(() => {
     const el = ref.current!;
     const isTopmost = () => modalStack[modalStack.length - 1] === el;
     const onNativeCancel = (e: Event) => {
       e.preventDefault();
-      if (isTopmost()) cancelRef.current();
+      if (isTopmost()) requestCancelRef.current();
     };
     const onNativeClose = () => {
       if (!unmountingRef.current && isTopmost()) cancelRef.current();
@@ -106,7 +167,7 @@ export function Dialog({
       pressedOutside = e.target === el && isOutsideRect(e, el);
     };
     const onPointerUp = (e: PointerEvent) => {
-      if (pressedOutside && isTopmost() && e.target === el && isOutsideRect(e, el)) cancelRef.current();
+      if (pressedOutside && isTopmost() && e.target === el && isOutsideRect(e, el)) requestCancelRef.current();
       pressedOutside = false;
     };
     if (useFallback) {
@@ -124,11 +185,11 @@ export function Dialog({
   }, [lightDismiss]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
-    if (modalStack[modalStack.length - 1] !== ref.current) return;
+    if (isClosing || modalStack[modalStack.length - 1] !== ref.current) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      onCancel();
+      requestCancel();
     } else if (e.key === "Enter") {
       e.stopPropagation();
       const t = e.target as HTMLElement;
@@ -152,7 +213,15 @@ export function Dialog({
   };
 
   const node = (
-    <dialog ref={ref} className={className ? `dlg ${className}` : "dlg"} aria-labelledby={titleId} onKeyDown={onKeyDown}>
+    <dialog
+      ref={ref}
+      className={className ? `dlg ${className}` : "dlg"}
+      aria-labelledby={titleId}
+      data-closing={isClosing ? "" : undefined}
+      aria-hidden={isClosing || undefined}
+      inert={isClosing || undefined}
+      onKeyDown={onKeyDown}
+    >
       <div className="dh">
         <div className="dh-titles">
           <h1 className="dh-title" id={titleId}>
@@ -160,7 +229,7 @@ export function Dialog({
           </h1>
           {subtitle && <span className="dh-sub">{subtitle}</span>}
         </div>
-        <button type="button" className="dh-close" aria-label="Salir del diálogo" title="Cerrar (Esc)" onClick={onCancel}>
+        <button type="button" className="dh-close" aria-label="Salir del diálogo" title="Cerrar (Esc)" onClick={requestCancel}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
             <path d="M4 4l8 8M12 4l-8 8" />
           </svg>

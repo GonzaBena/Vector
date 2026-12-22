@@ -138,7 +138,7 @@ export type CloudMcpHandler = (req: IncomingMessage, res: ServerResponse) => Pro
  */
 export function createCloudMcpHandler(opts: { workspace: Workspace; storage: CloudStorage; version?: string }): CloudMcpHandler {
   const cloud = cloudStorageBridge(opts.storage);
-  const version = opts.version ?? "0.1.0";
+  const version = opts.version ?? "1.0.0";
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const backend = new SandboxedCloudBackend(opts.workspace, opts.storage);

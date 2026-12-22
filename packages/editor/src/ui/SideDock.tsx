@@ -15,6 +15,7 @@ import {
   type SectionId,
 } from "../view/layout-state";
 import { PanelSection, SectionIcon } from "./PanelSection";
+import { useAnimatedPresence } from "./motion";
 import { useSectionDrag } from "./use-section-drag";
 
 type Props = {
@@ -50,6 +51,7 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
   // Clear flyout when the secondary column expands or the active section leaves the secondary rail.
   const activeFlyout =
     !layoutSnap.secondaryExpanded && flyout !== null && secondaryVisible.includes(flyout) ? flyout : null;
+  const flyoutPresence = useAnimatedPresence<SectionId, HTMLElement>(activeFlyout);
 
   useEffect(() => {
     if (activeFlyout === null) return;
@@ -246,24 +248,29 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
             </div>
           )}
 
-          {activeFlyout !== null && (
+          {flyoutPresence.present !== null && (
             <section
+              ref={flyoutPresence.ref}
               className="dock-flyout"
-              aria-label={SECTION_LABELS[activeFlyout]}
+              aria-label={SECTION_LABELS[flyoutPresence.present]}
+              data-closing={flyoutPresence.closing ? "" : undefined}
+              aria-hidden={flyoutPresence.closing || undefined}
+              inert={flyoutPresence.closing || undefined}
               style={{ width: flyoutWidth }}
             >
               <div className="dock-flyout-head">
                 <span className="section-icon" aria-hidden="true">
-                  <SectionIcon id={activeFlyout} size={13} />
+                  <SectionIcon id={flyoutPresence.present} size={13} />
                 </span>
-                <span className="dock-flyout-title">{SECTION_LABELS[activeFlyout]}</span>
+                <span className="dock-flyout-title">{SECTION_LABELS[flyoutPresence.present]}</span>
                 <button
                   type="button"
                   className="dock-flyout-action"
-                  aria-label={`Mover ${SECTION_LABELS[activeFlyout]} al panel principal`}
+                  aria-label={`Mover ${SECTION_LABELS[flyoutPresence.present]} al panel principal`}
                   title="Mover al panel principal"
                   onClick={() => {
-                    const id = activeFlyout;
+                    const id = flyoutPresence.present;
+                    if (!id) return;
                     setFlyout(null);
                     layout.moveToOtherColumn(id);
                   }}
@@ -283,7 +290,7 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
                   ×
                 </button>
               </div>
-              <div className="dock-flyout-body">{renderSection(activeFlyout)}</div>
+              <div className="dock-flyout-body">{renderSection(flyoutPresence.present)}</div>
             </section>
           )}
         </div>

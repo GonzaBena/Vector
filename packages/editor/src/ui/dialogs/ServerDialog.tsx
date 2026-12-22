@@ -10,11 +10,18 @@ const CONN_LABEL = {
   closed: "Sin conexión (reintentando…)",
 } as const;
 
-/** Configuración › Servidor…: connection state, port, version, discovery file and open documents. */
+const CONN_TONE = {
+  open: "ok",
+  connecting: "warn",
+  closed: "err",
+} as const;
+
+/** Configuración › Servidor…: wide studio view of server health, port, version, hub file and open documents. */
 export function ServerDialog({ flows }: { flows: FileFlows }) {
   const { connection, path: activePath } = useDocSnapshot();
   const [info, setInfo] = useState<ServerInfo | null>(null);
   const [failed, setFailed] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -28,9 +35,23 @@ export function ServerDialog({ flows }: { flows: FileFlows }) {
     };
   }, [flows]);
 
+  const addr = info ? `http://127.0.0.1:${info.port}` : location.origin;
+
+  const copyAddr = () => {
+    void navigator.clipboard?.writeText(addr).then(
+      () => {
+        setCopiedUrl(true);
+        setTimeout(() => setCopiedUrl(false), 1800);
+      },
+      () => {},
+    );
+  };
+
   return (
     <Dialog
       title="Servidor"
+      subtitle={info ? `127.0.0.1:${info.port}` : undefined}
+      className="wide server-dlg"
       onCancel={() => flows.dismiss()}
       onDefault={() => flows.dismiss()}
       footer={
@@ -39,20 +60,46 @@ export function ServerDialog({ flows }: { flows: FileFlows }) {
         </button>
       }
     >
-      <dl className="info-dl">
-        <dt>Estado</dt>
-        <dd>{CONN_LABEL[connection]}</dd>
-        <dt>Dirección</dt>
-        <dd>
-          <code>{info ? `http://127.0.0.1:${info.port}` : location.origin}</code>
-        </dd>
-        <dt>Versión</dt>
-        <dd>{failed ? "No disponible" : (info?.version ?? "…")}</dd>
-        {info && (
-          <>
-            <dt>Proceso (PID)</dt>
-            <dd>{info.pid}</dd>
-            {info.hubFile && (
+      <div className="dlg-cols equal">
+        <div className="dlg-card">
+          <div className="dlg-card-head-row">
+            <div className="dlg-card-title">Estado y conexión</div>
+            <span className={`status-pop-badge tone-${CONN_TONE[connection]}`}>{CONN_LABEL[connection]}</span>
+          </div>
+          <dl className="info-dl">
+            <dt>Dirección</dt>
+            <dd className="info-dd-copy">
+              <code>{addr}</code>
+              <button type="button" className="btn info-copy-btn" onClick={copyAddr}>
+                {copiedUrl ? "Copiado" : "Copiar"}
+              </button>
+            </dd>
+            <dt>Versión</dt>
+            <dd>{failed ? "No disponible" : (info?.version ?? "…")}</dd>
+            {info && (
+              <>
+                <dt>Proceso (PID)</dt>
+                <dd>{info.pid}</dd>
+              </>
+            )}
+          </dl>
+        </div>
+
+        <div className="dlg-card">
+          <div className="dlg-card-title">Clientes y descubrimiento</div>
+          <dl className="info-dl">
+            <dt>Clientes conectados</dt>
+            <dd>
+              {info ? (
+                <>
+                  {info.editorClients} editor · {info.mcpClients} MCP
+                  {info.mcpClientNames && info.mcpClientNames.length > 0 ? ` (${info.mcpClientNames.join(", ")})` : ""}
+                </>
+              ) : (
+                "…"
+              )}
+            </dd>
+            {info?.hubFile && (
               <>
                 <dt>Archivo del hub</dt>
                 <dd>
@@ -60,17 +107,16 @@ export function ServerDialog({ flows }: { flows: FileFlows }) {
                 </dd>
               </>
             )}
-            <dt>Clientes conectados</dt>
-            <dd>
-              {info.editorClients} editor · {info.mcpClients} MCP
-              {info.mcpClientNames && info.mcpClientNames.length > 0 ? ` (${info.mcpClientNames.join(", ")})` : ""}
-            </dd>
-          </>
-        )}
-      </dl>
+          </dl>
+          <p className="hint">El servidor escucha solo en loopback local para el editor y los agentes MCP.</p>
+        </div>
+      </div>
+
       {info && (
-        <div className="info-docs">
-          <div className="prefs-section">Documentos abiertos en el servidor ({info.openDocuments.length})</div>
+        <div className="dlg-card">
+          <div className="dlg-card-head-row">
+            <div className="dlg-card-title">Documentos abiertos en el servidor ({info.openDocuments.length})</div>
+          </div>
           {info.openDocuments.length === 0 ? (
             <p className="hint">No hay documentos abiertos.</p>
           ) : (

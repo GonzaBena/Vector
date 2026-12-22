@@ -23,6 +23,7 @@ import type { CustomMcpConfigStatus, DetectedAgent, TerminalApi, TerminalSession
 import type { MeasureText } from "../tools/types";
 import { inferKnownMcpAgent, type AgentPreferences, type CustomAgentProfile } from "../view/preferences";
 import { AgentTerminalView } from "./AgentTerminalView";
+import { useAnimatedOpen } from "./motion";
 
 type Props = {
   open: boolean;
@@ -88,6 +89,9 @@ export function AgentSidebar({
   const [viewMode, setViewMode] = useState<"list" | "conversation">("list");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [mentionOpen, setMentionOpen] = useState(false);
+  const sidebarPresence = useAnimatedOpen<HTMLElement>(open);
+  const pickerPresence = useAnimatedOpen(pickerOpen);
+  const mentionPresence = useAnimatedOpen(mentionOpen);
   const [mentionQuery, setMentionQuery] = useState("");
   const [capturingPreview, setCapturingPreview] = useState(false);
   const [contextStatus, setContextStatus] = useState<string | null>(null);
@@ -544,7 +548,7 @@ export function AgentSidebar({
     onWidthChange(clampSidebarWidth(width + step, windowWidth));
   };
 
-  if (!open) return null;
+  if (!sidebarPresence.mounted) return null;
 
   const installedAgents = agents.filter((a) => a.installed);
   const missingAgents = agents.filter((a) => !a.installed);
@@ -556,6 +560,7 @@ export function AgentSidebar({
 
   return (
     <aside
+      ref={sidebarPresence.ref}
       className={[
         "agent-sidebar",
         `side-${prefs.side}`,
@@ -564,6 +569,9 @@ export function AgentSidebar({
         .filter(Boolean)
         .join(" ")}
       aria-label="Agente / Terminal"
+      data-closing={sidebarPresence.closing ? "" : undefined}
+      aria-hidden={sidebarPresence.closing || undefined}
+      inert={sidebarPresence.closing || undefined}
       style={fullscreen ? undefined : { width }}
     >
       {!fullscreen && (
@@ -654,8 +662,16 @@ export function AgentSidebar({
                 <path d="M8 3v10M3 8h10" />
               </svg>
             </button>
-            {pickerOpen && (
-              <div className="agent-picker" role="menu" aria-label="Elegir agente">
+            {pickerPresence.mounted && (
+              <div
+                ref={pickerPresence.ref}
+                className="agent-picker"
+                role={pickerPresence.closing ? undefined : "menu"}
+                aria-label="Elegir agente"
+                data-closing={pickerPresence.closing ? "" : undefined}
+                aria-hidden={pickerPresence.closing || undefined}
+                inert={pickerPresence.closing || undefined}
+              >
                 <div className="agent-picker-head">Nueva conversación</div>
                 <button
                   type="button"
@@ -964,8 +980,16 @@ export function AgentSidebar({
                     <span>Mencionar</span>
                   </button>
 
-                  {mentionOpen && (
-                    <div className="agent-mention-popover" role="menu" aria-label="Mencionar capas, objetos o variables">
+                  {mentionPresence.mounted && (
+                    <div
+                      ref={mentionPresence.ref}
+                      className="agent-mention-popover"
+                      role={mentionPresence.closing ? undefined : "menu"}
+                      aria-label="Mencionar capas, objetos o variables"
+                      data-closing={mentionPresence.closing ? "" : undefined}
+                      aria-hidden={mentionPresence.closing || undefined}
+                      inert={mentionPresence.closing || undefined}
+                    >
                       <input
                         type="text"
                         className="vin agent-mention-search"

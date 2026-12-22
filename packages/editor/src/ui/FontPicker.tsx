@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { useAnimatedOpen } from "./motion";
 
 type Props = {
   /** The family shown; null when the selected texts differ ("mixto"). */
@@ -14,6 +15,7 @@ type Props = {
 /** The current font family; its button opens a searchable, keyboard-navigable list with user font upload. */
 export function FontPicker({ value, embedded, system, onPick, onUpload }: Props) {
   const [open, setOpen] = useState(false);
+  const pop = useAnimatedOpen(open);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [uploading, setUploading] = useState(false);
@@ -87,8 +89,14 @@ export function FontPicker({ value, embedded, system, onPick, onUpload }: Props)
       >
         {value ?? "mixto"}
       </button>
-      {open && (
-        <div className="font-pop">
+      {pop.mounted && (
+        <div
+          ref={pop.ref}
+          className="font-pop"
+          data-closing={pop.closing ? "" : undefined}
+          aria-hidden={pop.closing || undefined}
+          inert={pop.closing || undefined}
+        >
           <input
             className="vin"
             aria-label="Buscar fuente"

@@ -134,7 +134,7 @@ describe("HTTP", () => {
     const r = await fetch(`http://127.0.0.1:${server.port}/health`);
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toMatch(/^application\/json/);
-    expect(await r.json()).toEqual({ ok: true, name: "vector", version: "0.1.0" });
+    expect(await r.json()).toEqual({ ok: true, name: "vector", version: "1.0.0" });
     expect(server.url).toBe(`http://127.0.0.1:${server.port}`);
   });
 

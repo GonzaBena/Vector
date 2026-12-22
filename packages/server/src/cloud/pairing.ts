@@ -294,7 +294,7 @@ async function probeLanServers(opts: {
           host: rinfo.address,
           port: parsed.port,
           name: typeof parsed.name === "string" && parsed.name !== "" ? parsed.name : rinfo.address,
-          version: typeof parsed.version === "string" ? parsed.version : "0.1.0",
+          version: typeof parsed.version === "string" ? parsed.version : "1.0.0",
         });
       } catch {
         // ignore noise
@@ -338,7 +338,7 @@ async function probeCloudInfo(
     return {
       url,
       name: typeof body.name === "string" && body.name !== "" ? body.name : url,
-      version: typeof body.version === "string" ? body.version : "0.1.0",
+      version: typeof body.version === "string" ? body.version : "1.0.0",
       via,
       oneClick: via === "local" || (via === "tailscale-serve" && body.tailscaleAuth === true),
       pairingActive: body.pairingActive === true,

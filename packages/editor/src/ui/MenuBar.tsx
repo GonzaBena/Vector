@@ -15,6 +15,7 @@ import {
 } from "../actions/registry";
 import logoUrl from "../logo.png";
 import { modalOpen } from "./dialogs/Dialog";
+import { useAnimatedPresence } from "./motion";
 import type { LastAiEdit } from "./Toasts";
 
 /**
@@ -73,8 +74,10 @@ export function MenuBar({
   onToggleAgent,
 }: Props) {
   const [open, setOpen] = useState<ActionMenu | null>(null);
+  const menuPresence = useAnimatedPresence<ActionMenu, HTMLDivElement>(open);
   /** The action whose submenu is open. */
   const [sub, setSub] = useState<string | null>(null);
+  const subPresence = useAnimatedPresence<string, HTMLDivElement>(open !== null ? sub : null);
   /** What to focus once the open menu is drawn: its first item, or a submenu's. */
   const focusNext = useRef<"menu" | "sub" | null>(null);
   const navRef = useRef<HTMLElement>(null);
@@ -244,8 +247,18 @@ export function MenuBar({
             >
               <MenuLabel label={m.label} letter={m.key} />
             </button>
-            {open === m.id && (
-              <div className="menu" role="menu" aria-label={m.label} tabIndex={-1} onKeyDown={onMenuKey}>
+            {menuPresence.present === m.id && (
+              <div
+                ref={menuPresence.ref}
+                className="menu"
+                role={menuPresence.closing ? undefined : "menu"}
+                aria-label={m.label}
+                tabIndex={-1}
+                data-closing={menuPresence.closing ? "" : undefined}
+                aria-hidden={menuPresence.closing || undefined}
+                inert={menuPresence.closing || undefined}
+                onKeyDown={onMenuKey}
+              >
                 {registry.list(m.id).flatMap((a, idx) => {
                   const enabled = !a.later && a.enabled(state);
                   const items = a.submenu && enabled ? a.submenu(state) : null;
@@ -281,8 +294,17 @@ export function MenuBar({
                   out.push(
                     <div key={a.id} className="mi-wrap">
                       {item}
-                      {items !== null && sub === a.id && (
-                      <div className="menu submenu" role="menu" aria-label={a.label} tabIndex={-1}>
+                      {items !== null && subPresence.present === a.id && (
+                        <div
+                          ref={subPresence.ref}
+                          className="menu submenu"
+                          role={subPresence.closing ? undefined : "menu"}
+                          aria-label={a.label}
+                          tabIndex={-1}
+                          data-closing={subPresence.closing ? "" : undefined}
+                          aria-hidden={subPresence.closing || undefined}
+                          inert={subPresence.closing || undefined}
+                        >
                         {items.map((it) => (
                           <button
                             type="button"

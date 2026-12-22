@@ -107,4 +107,27 @@ describe("Preferences and Settings dialogs (Plan 3c Task 5)", () => {
     await waitFor(() => expect(mcp.textContent).toContain("Conectado"));
     expect(mcp.textContent).toContain("vector-mcp");
   });
+
+  it("ShortcutsDialog filters shortcuts by search query and category tabs", () => {
+    renderWithDoc();
+    fireEvent.click(screen.getByRole("button", { name: "Configuración" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Configuración" })).getByRole("menuitem", { name: /Atajos de teclado/ }));
+    const dlg = screen.getByRole("dialog", { name: "Atajos de teclado" });
+
+    // Filter by category tab "Herramientas"
+    fireEvent.click(within(dlg).getByRole("tab", { name: "Herramientas" }));
+    expect(within(dlg).getByText("Rectángulo")).toBeTruthy();
+    expect(within(dlg).queryByText("Guardar como…")).toBeNull();
+
+    // Back to "Todas" and filter by search query
+    fireEvent.click(within(dlg).getByRole("tab", { name: "Todas" }));
+    const search = within(dlg).getByLabelText("Buscar atajos");
+    fireEvent.change(search, { target: { value: "Pluma" } });
+    expect(within(dlg).getByText("Pluma")).toBeTruthy();
+    expect(within(dlg).queryByText("Guardar como…")).toBeNull();
+
+    // Non-matching query shows empty message
+    fireEvent.change(search, { target: { value: "zzzz-inexistente" } });
+    expect(dlg.textContent).toContain("No hay atajos que coincidan");
+  });
 });

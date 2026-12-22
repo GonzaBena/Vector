@@ -80,7 +80,7 @@ export type RunningServer = {
 };
 
 const DEFAULT_HOST = "127.0.0.1";
-const VERSION = "0.1.0";
+const VERSION = "1.0.0";
 const MAX_PAYLOAD = 64 * 1024 * 1024;
 
 export function isLoopbackHost(host: string): boolean {

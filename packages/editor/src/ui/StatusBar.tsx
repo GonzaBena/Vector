@@ -3,6 +3,7 @@ import { useDocSnapshot } from "../doc/store-context";
 import type { CloudIndexEntry, CloudSyncStatus, ServerInfo } from "../net/api";
 import { mm2, mmShort } from "../view/format";
 import { useCursor, useViewSnapshot } from "../view/view-state";
+import { useAnimatedOpen } from "./motion";
 
 type Props = {
   /** The hub's port (the server always listens on 127.0.0.1). */
@@ -42,6 +43,7 @@ export function StatusBar({
   const { zoom } = useViewSnapshot();
   const cursor = useCursor();
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const popover = useAnimatedOpen(popoverOpen);
   const [syncingClick, setSyncingClick] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -179,12 +181,16 @@ export function StatusBar({
           </svg>
         </button>
 
-        {popoverOpen && (
+        {popover.mounted && (
           <div
+            ref={popover.ref}
             id={popoverId}
             className="status-popover"
-            role="region"
+            role={popover.closing ? undefined : "region"}
             aria-label="Estado del servidor y la nube"
+            data-closing={popover.closing ? "" : undefined}
+            aria-hidden={popover.closing || undefined}
+            inert={popover.closing || undefined}
           >
             <section className="status-pop-section">
               <div className="status-pop-head">

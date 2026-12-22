@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notice } from "../doc/doc-store";
 import { HubError } from "../net/hub-client";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import { canAnimateOverlay, useAnimatedOpen, waitForExitAnimations } from "./motion";
 
 /** How long each kind stays on screen. */
 const LIFETIME_MS: Record<Notice["kind"], number> = {
@@ -98,7 +99,7 @@ export function useLastAiEdit(): LastAiEdit | null {
   return edit;
 }
 
-type Toast = { id: number; notice: Notice };
+type Toast = { id: number; notice: Notice; closing?: boolean };
 
 /** The store's notices at the top right of the canvas; a lost connection stays while it lasts. */
 export function Toasts() {
@@ -106,24 +107,58 @@ export function Toasts() {
   const { connection, history } = useDocSnapshot();
   const [toasts, setToasts] = useState<Toast[]>([]);
   const seq = useRef(0);
-  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const elMap = useRef(new Map<number, HTMLDivElement>());
+  const offlineAlert = useAnimatedOpen(connection === "closed");
 
-  const dismiss = (id: number) => setToasts((ts) => ts.filter((x) => x.id !== id));
+  const removeNow = useCallback((id: number) => {
+    const t = timers.current.get(id);
+    if (t !== undefined) {
+      clearTimeout(t);
+      timers.current.delete(id);
+    }
+    elMap.current.delete(id);
+    setToasts((ts) => ts.filter((x) => x.id !== id));
+  }, []);
+
+  const dismiss = useCallback(
+    (id: number) => {
+      const t = timers.current.get(id);
+      if (t !== undefined) {
+        clearTimeout(t);
+        timers.current.delete(id);
+      }
+      const el = elMap.current.get(id) ?? null;
+      if (!canAnimateOverlay(el)) {
+        removeNow(id);
+        return;
+      }
+      setToasts((ts) => ts.map((x) => (x.id === id ? { ...x, closing: true } : x)));
+      requestAnimationFrame(() => {
+        void waitForExitAnimations(el, 240).then(() => removeNow(id));
+      });
+    },
+    [removeNow],
+  );
+
+  const dismissRef = useRef(dismiss);
+  dismissRef.current = dismiss;
+
   const push = useRef((notice: Notice) => {
     const id = ++seq.current;
     setToasts((ts) => [...ts, { id, notice }].slice(-MAX_TOASTS));
     const t = setTimeout(() => {
-      timers.current.delete(t);
-      dismiss(id);
+      timers.current.delete(id);
+      dismissRef.current(id);
     }, LIFETIME_MS[notice.kind]);
-    timers.current.add(t);
+    timers.current.set(id, t);
   }).current;
 
   useEffect(() => store.onNotice(push), [store, push]);
   useEffect(() => {
     const pending = timers.current;
     return () => {
-      for (const t of pending) clearTimeout(t);
+      for (const t of pending.values()) clearTimeout(t);
       pending.clear();
     };
   }, []);
@@ -144,17 +179,33 @@ export function Toasts() {
     });
   };
 
-  const lastAiToastId = [...toasts].reverse().find((t) => t.notice.kind === "ai-edit")?.id;
+  const lastAiToastId = [...toasts].reverse().find((t) => !t.closing && t.notice.kind === "ai-edit")?.id;
 
   return (
     <div className="toasts">
-      {connection === "closed" && (
-        <div role="alert" className="toast bad">
+      {offlineAlert.mounted && (
+        <div
+          ref={offlineAlert.ref}
+          role={offlineAlert.closing ? undefined : "alert"}
+          className="toast bad"
+          data-closing={offlineAlert.closing ? "" : undefined}
+          aria-hidden={offlineAlert.closing || undefined}
+        >
           Se perdió la conexión con el servidor. Reintentando… (los cambios no se pierden: están en el autoguardado)
         </div>
       )}
-      {toasts.map(({ id, notice }) => (
-        <div key={id} role={TONE[notice.kind] === "bad" ? "alert" : "status"} className={`toast ${TONE[notice.kind]}`}>
+      {toasts.map(({ id, notice, closing }) => (
+        <div
+          key={id}
+          ref={(el) => {
+            if (el) elMap.current.set(id, el);
+            else elMap.current.delete(id);
+          }}
+          role={closing ? undefined : TONE[notice.kind] === "bad" ? "alert" : "status"}
+          className={`toast ${TONE[notice.kind]}`}
+          data-closing={closing ? "" : undefined}
+          aria-hidden={closing || undefined}
+        >
           {notice.kind === "ai-edit" && SPARK}
           {text(notice)}
           {notice.kind === "ai-edit" && (

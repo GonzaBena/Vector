@@ -5,6 +5,7 @@ import {
   type ActionRegistry,
   type EditorState,
 } from "../actions/registry";
+import { useAnimatedPresence } from "./motion";
 
 export type ContextMenuItem = {
   kind?: "item";
@@ -43,6 +44,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
   const [sub, setSub] = useState<string | null>(null);
+  const subPresence = useAnimatedPresence<string, HTMLDivElement>(sub);
   const focusSub = useRef(false);
 
   useLayoutEffect(() => {
@@ -185,8 +187,17 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
         return (
           <div key={entry.id} className="mi-wrap">
             {btn}
-            {sub === entry.id && (
-              <div className="menu submenu" role="menu" aria-label={entry.label} tabIndex={-1}>
+            {subPresence.present === entry.id && (
+              <div
+                ref={subPresence.ref}
+                className="menu submenu"
+                role={subPresence.closing ? undefined : "menu"}
+                aria-label={entry.label}
+                tabIndex={-1}
+                data-closing={subPresence.closing ? "" : undefined}
+                aria-hidden={subPresence.closing || undefined}
+                inert={subPresence.closing || undefined}
+              >
                 {entry.submenu!.map((s, sIdx) =>
                   s.kind === "separator" ? (
                     <div key={`ssep-${sIdx}`} className="sep" role="separator" />

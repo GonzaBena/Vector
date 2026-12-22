@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Binding, SceneNode, Variable, VectorDocument } from "@vector/core";
 import { pendingGuards } from "../actions/registry";
+import { useAnimatedOpen } from "./motion";
 
 type Property = Binding["property"];
 
@@ -81,6 +82,7 @@ type Props = {
 /** The link button of a property: a menu of the document's compatible variables and "Quitar vínculo". */
 export function BindButton({ doc, nodes, property, what, apply }: Props) {
   const [open, setOpen] = useState(false);
+  const menu = useAnimatedOpen<HTMLUListElement>(open);
   const root = useRef<HTMLSpanElement>(null);
   const state = bindState(nodes, property);
   const type = TYPE_FOR[property];
@@ -117,8 +119,16 @@ export function BindButton({ doc, nodes, property, what, apply }: Props) {
           <path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />
         </svg>
       </button>
-      {open && (
-        <ul role="menu" aria-label={`Variables para ${what}`} className="bind-menu">
+      {menu.mounted && (
+        <ul
+          ref={menu.ref}
+          role={menu.closing ? undefined : "menu"}
+          aria-label={`Variables para ${what}`}
+          className="bind-menu"
+          data-closing={menu.closing ? "" : undefined}
+          aria-hidden={menu.closing || undefined}
+          inert={menu.closing || undefined}
+        >
           {variables.length === 0 && (
             <li role="none" className="bind-empty">No hay variables de este tipo</li>
           )}
