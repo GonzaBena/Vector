@@ -24,7 +24,7 @@ import {
 } from "@vector/core";
 import { placeImages } from "../actions/clipboard";
 import type { FileFlows } from "../actions/file";
-import { dropPdfFile } from "../actions/import-export";
+import { dropPdfFile, dropSvgFile } from "../actions/import-export";
 import { actionGuards, inTextField, pendingGuards, type ActionRegistry } from "../actions/registry";
 import { imageMime } from "../edit/clipboard";
 import { hasVariableDrag, placeVariable, VARIABLE_DRAG_MIME } from "../edit/place-variable";
@@ -854,11 +854,13 @@ function mountSurface(m: Mount): () => void {
     const r = scene.getBoundingClientRect();
     const at = vp.toPage({ x: e.clientX - r.left, y: e.clientY - r.top });
     const images = files.filter((f) => imageMime(f) !== null);
+    const svgs = files.filter((f) => imageMime(f) === null && (f.type === "image/svg+xml" || /\.svg$/i.test(f.name)));
     const pdfs = files.filter((f) => imageMime(f) === null && (f.type === "application/pdf" || /\.pdf$/i.test(f.name)));
-    if (images.length === 0 && pdfs.length === 0) return;
+    if (images.length === 0 && svgs.length === 0 && pdfs.length === 0) return;
     const actx = { store, view, selection: m.selection };
     const run = async () => {
       if (images.length > 0) await placeImages(actx, images, "Importar", at);
+      for (const svg of svgs) await dropSvgFile(store, m.selection, svg, at);
       for (const pdf of pdfs) await dropPdfFile(store, m.selection, pdf, at, m.flows);
     };
     const pending = pendingGuards();

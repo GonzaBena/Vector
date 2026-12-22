@@ -3,6 +3,8 @@ import type {
   BlurEffect,
   ColorAdjustEffect,
   DropShadowEffect,
+  EffectPreset,
+  EffectPresetLibrary,
   NodeEffects,
   OuterGlowEffect,
   OutlineEffect,
@@ -59,6 +61,127 @@ export function cleanEffects(effects: NodeEffects | null | undefined): NodeEffec
   if (effects.outerGlow !== undefined) out.outerGlow = effects.outerGlow;
   if (effects.colorAdjust !== undefined) out.colorAdjust = effects.colorAdjust;
   return Object.keys(out).length > 0 ? out : null;
+}
+
+/** Converts all colors inside `effects` to `mode` (preserving alpha and structure). */
+export function convertEffectsColorMode(effects: NodeEffects, mode: ColorMode): NodeEffects {
+  const out: NodeEffects = {};
+  if (effects.outline !== undefined) {
+    out.outline = {
+      ...effects.outline,
+      color: convertColor(effects.outline.color, mode),
+      fill: effects.outline.fill ? convertColor(effects.outline.fill, mode) : null,
+    };
+  }
+  if (effects.blur !== undefined) {
+    out.blur = { ...effects.blur };
+  }
+  if (effects.dropShadow !== undefined) {
+    out.dropShadow = {
+      ...effects.dropShadow,
+      color: convertColor(effects.dropShadow.color, mode),
+    };
+  }
+  if (effects.outerGlow !== undefined) {
+    out.outerGlow = {
+      ...effects.outerGlow,
+      color: convertColor(effects.outerGlow.color, mode),
+    };
+  }
+  if (effects.colorAdjust !== undefined) {
+    out.colorAdjust = { ...effects.colorAdjust };
+  }
+  return out;
+}
+
+/** Concise human-readable summary of the active effects inside a preset. */
+export function effectPresetSummary(effects: NodeEffects): string {
+  const parts: string[] = [];
+  if (isOutlineActive(effects.outline)) {
+    const o = effects.outline;
+    parts.push(o.distance > 0 ? `Borde ${o.width.toFixed(1)}+${o.distance.toFixed(1)} mm` : `Borde ${o.width.toFixed(1)} mm`);
+  }
+  if (isBlurActive(effects.blur)) {
+    parts.push(`Desenfoque ${effects.blur.radius.toFixed(1)} mm`);
+  }
+  if (isDropShadowActive(effects.dropShadow)) {
+    parts.push("Sombra");
+  }
+  if (isOuterGlowActive(effects.outerGlow)) {
+    parts.push("Resplandor");
+  }
+  if (isColorAdjustActive(effects.colorAdjust)) {
+    parts.push("Color");
+  }
+  return parts.length > 0 ? parts.join(" · ") : "Sin efectos activos";
+}
+
+function stableLibraryJson(lib: EffectPresetLibrary): string {
+  const sortedPresets = [...lib.presets].sort((a, b) => a.id.localeCompare(b.id));
+  const delEntries = Object.entries(lib.deleted ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify({
+    version: 1,
+    presets: sortedPresets,
+    deleted: Object.fromEntries(delEntries),
+  });
+}
+
+/**
+ * Last-write-wins merge of two effect preset libraries (`local` and `remote`), honoring
+ * deletion tombstones so edits and deletes reconcile cleanly across offline/multi-PC devices.
+ */
+export function mergeEffectPresetLibraries(
+  local: EffectPresetLibrary,
+  remote: EffectPresetLibrary,
+): { merged: EffectPresetLibrary; changedLocal: boolean; changedRemote: boolean } {
+  const localById = new Map<string, EffectPreset>(local.presets.map((p) => [p.id, p]));
+  const remoteById = new Map<string, EffectPreset>(remote.presets.map((p) => [p.id, p]));
+  const localDel = local.deleted ?? {};
+  const remoteDel = remote.deleted ?? {};
+
+  const ids = new Set<string>([
+    ...localById.keys(),
+    ...remoteById.keys(),
+    ...Object.keys(localDel),
+    ...Object.keys(remoteDel),
+  ]);
+
+  const mergedPresets: EffectPreset[] = [];
+  const mergedDeleted: Record<string, number> = {};
+
+  for (const id of ids) {
+    const lp = localById.get(id);
+    const rp = remoteById.get(id);
+    const ld = localDel[id];
+    const rd = remoteDel[id];
+    const maxDel = Math.max(ld ?? -1, rd ?? -1);
+
+    let winner: EffectPreset | undefined;
+    if (lp && rp) {
+      winner = rp.updatedAt > lp.updatedAt ? rp : lp;
+    } else {
+      winner = lp ?? rp;
+    }
+
+    if (winner && winner.updatedAt >= maxDel) {
+      mergedPresets.push(winner);
+    } else if (maxDel >= 0) {
+      mergedDeleted[id] = maxDel;
+    }
+  }
+
+  mergedPresets.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name, "es"));
+  const merged: EffectPresetLibrary =
+    Object.keys(mergedDeleted).length > 0
+      ? { version: 1, presets: mergedPresets, deleted: mergedDeleted }
+      : { version: 1, presets: mergedPresets };
+
+  const mergedKey = stableLibraryJson(merged);
+  return {
+    merged,
+    changedLocal: stableLibraryJson(local) !== mergedKey,
+    changedRemote: stableLibraryJson(remote) !== mergedKey,
+  };
 }
 
 export function isOutlineActive(e: OutlineEffect | undefined): e is OutlineEffect {

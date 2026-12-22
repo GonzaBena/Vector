@@ -1,4 +1,5 @@
 import { convertColor, type ColorMode } from "../color";
+import { convertGradientColorMode } from "../render/gradient";
 import { applyToPoint, fromTransform, multiply, type Matrix } from "../geometry/matrix";
 import { createGroup } from "../model/factory";
 import { findNode, walkNodes, type Found } from "../model/tree";
@@ -203,11 +204,15 @@ export function colorModeCommands(doc: VectorDocument, mode: ColorMode): Command
   const commands: Command[] = [];
   walkNodes(doc, (node) => {
     const patch: Record<string, unknown> = {};
-    const { fill, stroke } = node.style;
+    const { fill, fillGradient, stroke } = node.style;
     const style: Record<string, unknown> = {};
     if (fill) {
       const next = convertColor(fill, mode);
       if (next !== fill) style.fill = next;
+    }
+    if (fillGradient) {
+      const nextGrad = convertGradientColorMode(fillGradient, mode);
+      if (JSON.stringify(nextGrad) !== JSON.stringify(fillGradient)) style.fillGradient = nextGrad;
     }
     if (stroke) {
       const next = convertColor(stroke.color, mode);

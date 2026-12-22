@@ -13,11 +13,12 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 | **Plan 3a — Editor visual, base** (`@vector/editor`) | Editor en el navegador servido por `vector serve`: abrir/crear/guardar, rectángulo, elipse, línea, seleccionar/mover/escalar/rotar, propiedades, capas, atajos, ediciones de Claude en vivo y deshacibles | ✅ Terminado (2026-12-14) |
 | **Plan 3b — Editor visual, resto** | Cuadrícula y snapping, entrar a grupos y máscaras de recorte, Nodos y Pluma, Texto, importar/exportar desde la UI, panel de Variables, cortar/copiar/pegar y soltar imágenes | ✅ Terminado (2026-12-15) |
 | **Plan 3c — Editor visual, lo que falta** | Preferencias, menús contextuales, reordenar capas arrastrando, pluma continua, soltar PDF, fuentes de usuario, lock entre procesos y pulido | ✅ Terminado (2026-12-15) |
-| **Plan 4 — Pulido de UI 2** | Paneles colapsables y redimensionables, menú Ventana, Alinear, color y miniatura de capas, menú Imagen, guías, texto escalable al escribir, inputs con rueda y arrastre | ✅ Hecho (`docs/superpowers/plans/2026-12-16-editor-ui-polish-2.md`); queda Pathfinder (necesita booleanas de trazados) |
+| **Plan 4 — Pulido de UI 2** | Paneles colapsables y redimensionables, menú Ventana, Alinear, color y miniatura de capas, menú Imagen, guías, texto escalable al escribir, inputs con rueda y arrastre, Pathfinder / Buscatrazos | ✅ Terminado (`docs/superpowers/plans/2026-12-16-editor-ui-polish-2.md`) |
 | **Vector Cloud — Multi-PC + Plantillas globales** | Soporte nativo macOS (escaneo de fuentes con caché + `⌘`), plantillas `.vctt`, servidor nube en Linux (`--cloud-dir`, `--cloud-token`, aislamiento de red), caché offline, sincronización automática de plantillas/fuentes y UI Mi Nube + conflictos | ✅ Terminado (2026-12-16, `docs/superpowers/specs/2026-12-16-vector-cloud-design.md`) |
 | **Sidebar de Agente / Terminal integrado** | Panel lateral PTY local (`@xterm/xterm` + `/ws/terminal` loopback-only), múltiples conversaciones (listado, renombrar, cerrar, pantalla completa), detección de CLIs (`claude`, `agy`, `opencode`, `codex`, `pi`, `aider`, shell), agentes personalizados con nombre propio, instalador MCP en 1 clic y `Preferencias › Agente / Terminal` | ✅ Terminado (2026-12-21) |
 | **Sinergia IA ↔ Lienzo** | Sincronización en vivo de documento activo y selección entre editor, hub y MCP (`get_active_document`, `get_selection`, `set_selection` con medidas combinadas en mm), barra de contexto rápido en la sidebar (`Doc`, `Selección`, `Vista PNG`, `@ Mencionar` + drag & drop desde Capas y Variables), panel visual de Historial con salto a cualquier paso y "Deshacer turno de IA" en 1 clic | ✅ Terminado (2026-12-21) |
-| **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; booleanas; app de escritorio (Tauri); importar SVG/AI | Sin plan |
+| **Biblioteca de efectos + Edición vectorial** | Biblioteca de estilos/presets de efectos guardados (local + Vector Cloud), Pathfinder (Unir, Restar, Intersecar, Excluir), importar `.svg` como objetos vectoriales editables, degradados (lineales y radiales) + opciones avanzadas de trazo (`dash`, `dashOffset`, `miterLimit`), y Nodos en elipses, trazados (esquinas) y rectángulos con enlaces | ✅ Terminado (2026-12-21) |
+| **Después del MVP** | PDF importado → objetos editables; perfiles ICC (FOGRA39); sangrado y marcas de corte; exportación por lotes; app de escritorio (Tauri); importar AI | Sin plan |
 
 ## Plan 2 — qué entregó
 
@@ -63,12 +64,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
   máscaras de recorte con doble clic; crear (Ctrl+7) y soltar (Ctrl+Alt+7) máscaras de recorte.
 - **Trazados:** herramienta Nodos (A: mover puntos y manijas, agregar, borrar, cambiar tipo),
   Convertir a trayecto (Ctrl+Shift+O) y Pluma (P) para dibujar trazados con curvas.
-- **Después de 3b — rectángulos en Nodos:** la herramienta Nodos (A) edita los rectángulos sin
-  enlaces de tamaño directamente (se convierten a trayecto con el primer cambio) y redondea sus
-  esquinas arrastrando los tiradores circulares (solo las esquinas con nodo seleccionado, o las
-  cuatro).
-  - Pendientes: tiradores de esquina en trazados (opción B), en elipses, y convertir rectángulos
-    con enlaces de tamaño.
+- **Después de 3b — rectángulos en Nodos:** la herramienta Nodos (A) edita rectángulos (incluyendo los que tienen enlaces de tamaño, descartando los enlaces de tamaño al convertir), elipses y trazados directamente, y redondea esquinas con tiradores circulares tanto en rectángulos (radio vivo) como en vértices agudos de trazados (opción B: arco Bézier cúbico).
 - **Texto:** herramienta Texto (T) con edición en el lienzo, sección de propiedades de texto con
   selector de fuente (`/api/fonts`, `/api/fonts/file`) y variables `{{nombre}}` dentro del texto.
 - **Archivos:** Importar (Ctrl+I: PNG/JPG, o una página de PDF como referencia) y Exportar
@@ -118,7 +114,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 - **Menú Imagen:** Tamaño del lienzo (con ancla) y Tamaño de imagen.
 - **Guías:** `guides` opcional en el documento (`edit/guides.ts`), se arrastran desde las reglas, imantan, se muestran y bloquean desde Ver; no se exportan.
 - **Texto:** escalar la caja mientras se escribe ya existía.
-- Pendiente: Pathfinder.
+- **Pathfinder / Buscatrazos:** operaciones booleanas (`unite`, `subtract`, `intersect`, `exclude`) en `@vector/core` (`edit/boolean.ts`), botones en `Alinear` y submenú `Objeto › Buscatrazos`.
 
 ## Vector Cloud — qué entregó
 
@@ -129,7 +125,7 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 
 ## Para retomar
 
-- **Estado actual:** MVP completo + Plan 4 + Vector Cloud (Linux + MacBook, nube personal offline-first y plantillas globales `.vctt`) + PDF/X-4:2008 con ICC CMYK + Calco de imagen + Quitar fondo híbrido (IA local ONNX/WASM + por color) + Efectos no destructivos (Borde/Contorno EDT, Desenfoque, Sombra paralela, Resplandor exterior, Ajustes de color y Expandir contorno a trazado vectorial) + Variables con chips atómicos y drag & drop + Smart guides y soporte WebP + Sidebar de Terminal / Agente IA integrado + **Sinergia IA ↔ Lienzo** (selección/documento activo sincronizados en MCP, barra de contexto rápido + drag & drop/menciones a la terminal, panel visual de Historial y Deshacer turno de IA en 1 clic).
+- **Estado actual:** MVP completo + Plan 4 + Vector Cloud (Linux + MacBook, nube personal offline-first y plantillas globales `.vctt`) + PDF/X-4:2008 con ICC CMYK + Calco de imagen + Quitar fondo híbrido (IA local ONNX/WASM + por color) + Efectos no destructivos + **Biblioteca de estilos de efectos guardados** (local + Vector Cloud) + Variables con chips atómicos y drag & drop + Smart guides y soporte WebP + Sidebar de Terminal / Agente IA integrado + Sinergia IA ↔ Lienzo + **Edición vectorial avanzada** (Pathfinder booleano, importar `.svg` editable, degradados lineales/radiales con Shading nativo en PDF, opciones avanzadas de trazo y Nodos en trazados/elipses/rectángulos enlazados).
 - **Lista priorizada de próximas mejoras (en orden):**
   1. **Sidebar de Terminal / Agente IA integrado (PTY local):** ✅ Implementado (2026-12-21)
      - Panel lateral a la izquierda por defecto estilo VS Code (redimensionable, colapsable con `Ctrl/⌘+J` o botón `Agente`), terminal real embebida (`@xterm/xterm` + PTY local en `/ws/terminal` y `/api/terminal/*`, estrictamente loopback `127.0.0.1`).
@@ -141,16 +137,19 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
      - **Sincronización de documento activo y selección con el hub y MCP:** el editor publica su documento activo y selección en vivo al hub (`editorState`) y recibe selecciones remotas (`selection`); `@vector/mcp` expone `get_active_document`, `get_selection` y `set_selection` con IDs, detalle de cada objeto y medidas combinadas (`x`, `y`, `width`, `height`, `rotation` en mm).
      - **Barra de contexto rápido en la sidebar:** barra en 1 clic (`Doc`, `Selección`, `Vista PNG` renderizada en archivo temporal, y popover `@ Mencionar` con filtro de capas, objetos y variables), más soporte para arrastrar capas/objetos y variables (o usar "Mencionar en Agente" en el menú contextual) directamente hacia la terminal.
      - **Historial visual / "Deshacer turno de IA":** `@vector/core` registra metadatos por paso (`source`, `clientName`, `label`, `timestamp`), salto directo (`historyJump`) y agrupación de turnos consecutivos de IA (`undoAiTurn`); nuevo panel `Historial` en el dock lateral + botones de 1 clic `Deshacer turno (N)` en Historial, toasts y barra superior.
-  3. **Otras mejoras de alto impacto:**
-     - **Biblioteca de efectos guardados (prioritaria dentro de este bloque — estilos/presets reutilizables):** guardar configuraciones y combinaciones de efectos (ej. borde/contorno habitual + sombra + resplandor) con nombre en una biblioteca persistente (local y sincronizada en Vector Cloud) para aplicar el mismo estilo en 1 clic desde `Efectos` y `Propiedades`, con soporte para renombrar, actualizar y eliminar.
+  3. **Biblioteca de efectos guardados (estilos/presets reutilizables):** ✅ Implementado (2026-12-21)
+     - Almacenamiento local persistente (`EffectPresetStore` en `~/.local/share/vector/effect-presets.json`) + sincronización bidireccional LWW con tombstones en Vector Cloud (`/api/cloud/presets/effects` y `CloudSyncManager`).
+     - UI en `Efectos` y `Propiedades` (`EffectPresetsBar`): aplicar en 1 clic con conversión automática RGB↔CMYK, guardar nuevo estilo, actualizar desde los efectos actuales, renombrar y eliminar.
+  4. **Edición vectorial avanzada:** ✅ Implementado (2026-12-21)
+     - **Pathfinder / Operaciones booleanas** (`booleanSubpaths` / `divideSubpaths` / `booleanCommands` en `@vector/core` con ajuste de curvas Bézier): Unir, Restar (Menos frente), Intersecar, Excluir y Dividir (genera un grupo con cada región como figura independiente), accesible desde `Objeto › Buscatrazos` y el panel `Alinear`.
+     - **Importar `.svg` como objetos vectoriales editables** (`importSvgToNodes` + operación `importSvg` + soporte en `Importar…` y drag & drop al lienzo), preservando formas, grupos, estilos, trazos punteados y degradados.
+     - **Degradados (lineales y radiales) y opciones avanzadas de trazo:** `Style.fillGradient` (Canvas 2D, SVG `<linearGradient>`/`<radialGradient>`, PDF Shading nativo Axial/Radial, conversión RGB↔CMYK, editor inline en `Propiedades`) y controles de patrón de guiones (`dash`), desfase (`dashOffset`) y límite de inglete (`miterLimit`).
+     - **Nodos:** tiradores de esquina en vértices agudos de trazados (opción B con arco Bézier cúbico exacto), edición directa de nodos en elipses y conversión automática en rectángulos con enlaces de tamaño.
+  5. **Otras mejoras de alto impacto pendientes:**
      - **Packaging y preimpresión:**
        - **Exportación por lotes (Batch Export) con Variables (CSV / JSON):** generar múltiples variantes de PDF/PNG en un solo clic a partir de una tabla de valores.
-       - **Preimpresión avanzada:** sangrado configurable (`bleedMm`), marcas de corte/registro en exportación PDF/X-4, trazos punteados (`dashArray`) y capas marcables como "no imprimible / guía de troquel".
-     - **Edición vectorial:**
-       - **Importar `.svg` como objetos vectoriales editables** (reutilizando `svgparse`) y, a futuro, PDF → objetos editables.
-       - **Pathfinder / Operaciones booleanas** (unir, restar, intersecar, excluir) — único pendiente de `docs/detalles.md`.
-       - **Degradados (lineales y radiales)** y opciones avanzadas de trazo.
-       - **Nodos:** tiradores de esquina en trazados (opción B), en elipses, y convertir rectángulos con enlaces de tamaño.
+       - **Preimpresión avanzada:** sangrado configurable (`bleedMm`), marcas de corte/registro en exportación PDF/X-4 y capas marcables como "no imprimible / guía de troquel".
+     - **Importar PDF → objetos editables** (a futuro).
      - **Experiencia tipo app nativa:**
        - **PWA instalable (`manifest.json`):** paso previo rápido para abrir Vector en ventana propia sin barra de navegador ni choques de atajos (`Ctrl+W`, `Ctrl+N`, `Ctrl+T`), antes de evaluar Tauri.
 - **Forma de trabajo:** cada tarea arranca solo cuando el usuario lo dice. Paquetes siempre con **pnpm**.

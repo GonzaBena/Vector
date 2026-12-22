@@ -4,18 +4,21 @@ import {
   cleanEffects,
   colorModeCommands,
   computeSquaredDistanceField,
+  convertEffectsColorMode,
   createDocument,
   createRect,
   defaultBlurEffect,
   defaultDropShadowEffect,
   defaultOuterGlowEffect,
   defaultOutlineEffect,
+  effectPresetSummary,
   exportPdf,
   exportSvg,
   findNode,
   hasActiveEffects,
   History,
   maxEffectMarginMm,
+  mergeEffectPresetLibraries,
   paintContourBuffer,
   readVct,
   rgb,
@@ -79,6 +82,47 @@ describe("NodeEffects model, commands, and colorMode", () => {
   it("cleanEffects returns null when empty", () => {
     expect(cleanEffects({})).toBeNull();
     expect(cleanEffects(undefined)).toBeNull();
+  });
+
+  it("converts preset colors between RGB and CMYK and formats summaries", () => {
+    const fx = {
+      outline: { enabled: true, width: 2.5, color: rgb(255, 255, 255), distance: 1.2, fill: rgb(0, 0, 0) },
+      dropShadow: { enabled: true, offsetX: 2, offsetY: 2, blur: 3, color: { space: "rgb" as const, r: 0, g: 0, b: 0, a: 0.4 } },
+    };
+    const cmykFx = convertEffectsColorMode(fx, "cmyk");
+    expect(cmykFx.outline?.color.space).toBe("cmyk");
+    expect(cmykFx.outline?.fill?.space).toBe("cmyk");
+    expect(cmykFx.dropShadow?.color.space).toBe("cmyk");
+    expect(cmykFx.dropShadow?.color.a).toBe(0.4);
+    expect(effectPresetSummary(fx)).toBe("Borde 2.5+1.2 mm · Sombra");
+  });
+
+  it("merges effect preset libraries using LWW timestamps and deletion tombstones", () => {
+    const base = {
+      outline: defaultOutlineEffect("rgb"),
+    };
+    const local = {
+      version: 1 as const,
+      presets: [
+        { id: "p1", name: "Local newer", effects: base, createdAt: 100, updatedAt: 300 },
+        { id: "p2", name: "Only local", effects: base, createdAt: 100, updatedAt: 150 },
+      ],
+      deleted: { p3: 400 },
+    };
+    const remote = {
+      version: 1 as const,
+      presets: [
+        { id: "p1", name: "Remote older", effects: base, createdAt: 100, updatedAt: 200 },
+        { id: "p3", name: "Deleted locally", effects: base, createdAt: 100, updatedAt: 250 },
+        { id: "p4", name: "Only remote", effects: base, createdAt: 100, updatedAt: 260 },
+      ],
+    };
+    const { merged, changedLocal, changedRemote } = mergeEffectPresetLibraries(local, remote);
+    expect(changedLocal).toBe(true);
+    expect(changedRemote).toBe(true);
+    expect(merged.presets.map((p) => p.id)).toEqual(["p1", "p4", "p2"]);
+    expect(merged.presets.find((p) => p.id === "p1")?.name).toBe("Local newer");
+    expect(merged.deleted?.p3).toBe(400);
   });
 });
 

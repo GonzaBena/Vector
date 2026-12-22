@@ -30,9 +30,20 @@ export interface Render2DContext {
   lineCap: string;
   lineJoin: string;
   miterLimit: number;
+  lineDashOffset?: number;
   setLineDash(segments: number[]): void;
   globalAlpha: number;
   filter?: string;
+
+  createLinearGradient?(x0: number, y0: number, x1: number, y1: number): { addColorStop(offset: number, color: string): void };
+  createRadialGradient?(
+    x0: number,
+    y0: number,
+    r0: number,
+    x1: number,
+    y1: number,
+    r1: number,
+  ): { addColorStop(offset: number, color: string): void };
 
   drawImage(image: unknown, dx: number, dy: number, dw: number, dh: number): void;
   getImageData?(sx: number, sy: number, sw: number, sh: number): { data: Uint8ClampedArray; width: number; height: number };

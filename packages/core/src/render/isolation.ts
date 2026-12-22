@@ -2,8 +2,12 @@ import type { SceneNode, Style } from "../model/types";
 import { hasActiveEffects } from "./effects";
 
 /** A fill and a stroke that both show: they overlap along the inner half of the stroke. */
+const hasVisibleFill = (style: Style): boolean =>
+  (!!style.fillGradient && style.fillGradient.stops.some((s) => s.color.a > 0)) ||
+  (!!style.fill && style.fill.a > 0);
+
 const paintsTwice = (style: Style): boolean =>
-  !!style.fill && style.fill.a > 0 && !!style.stroke && style.stroke.width > 0 && style.stroke.color.a > 0;
+  hasVisibleFill(style) && !!style.stroke && style.stroke.width > 0 && style.stroke.color.a > 0;
 
 const drawn = (node: SceneNode, includeReferences: boolean): boolean =>
   node.visible && (node.type !== "reference" || includeReferences);

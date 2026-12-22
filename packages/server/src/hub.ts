@@ -9,6 +9,7 @@ import { handleCloudApi } from "./cloud/api";
 import { CloudPairingManager, isTrustedTailscaleUser, startLanBeacon, type LanBeacon } from "./cloud/pairing";
 import type { CloudStorage } from "./cloud/storage";
 import type { CloudSyncManager } from "./cloud/sync";
+import { EffectPresetStore } from "./effect-presets";
 import { canonicalPath, isDocPath, isUntitledPath } from "./paths";
 import { parseOperation, toVectorError, type Operation } from "./protocol";
 import { TerminalManager } from "./terminal/manager";
@@ -65,6 +66,8 @@ export type StartServerOptions = {
   cloudSync?: CloudSyncManager;
   /** Optional local PTY terminal manager (loopback-only `/api/terminal/*` and `/ws/terminal`). */
   terminal?: TerminalManager;
+  /** Optional local saved effect presets library (loopback-only `/api/effect-presets*`). */
+  effectPresets?: EffectPresetStore;
   workspace: Workspace;
 };
 
@@ -158,6 +161,7 @@ function errorPayload(e: unknown): ErrorPayload {
 export async function startServer(opts: StartServerOptions): Promise<RunningServer> {
   const { workspace } = opts;
   const terminal = opts.terminal ?? new TerminalManager({ port: opts.port });
+  const effectPresets = opts.effectPresets ?? new EffectPresetStore();
   const editorDir = opts.editorDir === undefined ? undefined : resolve(opts.editorDir);
 
   const clients = new Map<WebSocket, ClientState>();
@@ -683,6 +687,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
         req,
         serverInfo,
         terminal,
+        effectPresets,
         ...(opts.cloudSync !== undefined ? { cloudSync: opts.cloudSync } : {}),
         ...(localCloud !== undefined ? { localCloud } : {}),
       });

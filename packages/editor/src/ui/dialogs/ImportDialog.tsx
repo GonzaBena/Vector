@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { joinPath, type FileFlows } from "../../actions/file";
-import { IMPORT_DIR_KEY, importImageAsset, importImageFile, importPdfPage, operationError } from "../../actions/import-export";
+import { IMPORT_DIR_KEY, importImageAsset, importImageFile, importPdfPage, importSvgFile, operationError } from "../../actions/import-export";
 import type { Selection } from "../../edit/selection";
 import type { DirEntry, PdfInfo } from "../../net/api";
 import type { ViewState } from "../../view/view-state";
@@ -32,7 +32,7 @@ export function ImportDialog({
   confirmLabel?: string;
 }) {
   const folder = useFolder(flows, flows.getItem(IMPORT_DIR_KEY) ?? undefined, {
-    kinds: pickImage ? ["image"] : ["image", "pdf"],
+    kinds: pickImage ? ["image"] : ["image", "svg", "pdf"],
     remember: (d) => flows.setItem(IMPORT_DIR_KEY, d),
   });
   const [selected, setSelected] = useState<string | null>(null);
@@ -67,6 +67,9 @@ export function ImportDialog({
       }
       if (e.kind === "image") {
         return importImageFile(flows.store, selection, view.viewport, path);
+      }
+      if (e.kind === "svg") {
+        return importSvgFile(flows.store, selection, view.viewport, path);
       }
       const info = await flows.api.pdfInfo(path);
       if (info.pageCount <= 1) {
@@ -127,7 +130,7 @@ export function ImportDialog({
             onSelect={(e) => setSelected(e.kind === "dir" ? null : e.name)}
             onActivate={importEntry}
           />
-          <div className="hint">{pickImage ? "Imágenes (PNG, JPG, WebP)." : "Imágenes (PNG, JPG, WebP) y PDF. Un PDF entra como referencia."}</div>
+          <div className="hint">{pickImage ? "Imágenes (PNG, JPG, WebP)." : "Imágenes (PNG, JPG, WebP), SVG (objetos editables) y PDF (referencia)."}</div>
         </>
       ) : (
         <>

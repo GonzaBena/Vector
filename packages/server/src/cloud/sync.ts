@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
-import { readVct, type ColorMode } from "@vector/core";
+import {
+  EffectPresetLibrarySchema,
+  mergeEffectPresetLibraries,
+  readVct,
+  type ColorMode,
+} from "@vector/core";
+import type { EffectPresetStore } from "../effect-presets";
 import type { SystemFonts } from "../fonts/system";
 import { isEnoent, nodeFsFacade, uniqueTmp, writeAtomic } from "../fs";
 import { renderPreviewPng } from "../render/png";
@@ -64,6 +70,7 @@ export type CloudSyncOptions = {
   configFile?: string;
   cacheDir?: string;
   systemFonts?: SystemFonts;
+  effectPresets?: EffectPresetStore;
   /** Periodic background sync interval in ms (0 disables the timer; default 30_000). */
   pollIntervalMs?: number;
   /** Per-request timeout in ms (default 15_000). */
@@ -132,6 +139,7 @@ export class CloudSyncManager {
   readonly cacheDir: string;
   private readonly indexFile: string;
   private readonly systemFonts: SystemFonts | undefined;
+  private readonly effectPresets: EffectPresetStore | undefined;
   private readonly timeoutMs: number;
   private readonly pollIntervalMs: number;
   private readonly fetchFn: typeof fetch;
@@ -153,9 +161,17 @@ export class CloudSyncManager {
     this.cacheDir = resolve(opts.cacheDir ?? defaultCloudCacheDir());
     this.indexFile = join(this.cacheDir, "index.json");
     this.systemFonts = opts.systemFonts;
+    this.effectPresets = opts.effectPresets;
     this.timeoutMs = opts.timeoutMs ?? 15_000;
     this.pollIntervalMs = opts.pollIntervalMs ?? 30_000;
     this.fetchFn = opts.fetchImpl ?? globalThis.fetch;
+    if (this.effectPresets) {
+      this.effectPresets.setOnMutated(() => {
+        if (this.config.enabled && this.config.url !== "") {
+          void this.syncEffectPresetsOnly().catch(() => undefined);
+        }
+      });
+    }
   }
 
   /** Loads `cloud.json` and `cloud-cache/index.json` from disk. Safe to call repeatedly. */
@@ -838,6 +854,7 @@ export class CloudSyncManager {
         await this.syncKind("project", false);
         await this.syncKind("template", true);
         await this.syncFonts();
+        await this.syncEffectPresets();
 
         this.lastSyncAt = Date.now();
         await this.saveIndex();
@@ -989,6 +1006,59 @@ export class CloudSyncManager {
         });
       } catch {
         // best-effort font upload
+      }
+    }
+  }
+
+  private async syncEffectPresetsOnly(): Promise<void> {
+    await this.init();
+    if (!this.config.enabled || this.config.url === "" || this.effectPresets === undefined) return;
+    const next = this.syncChain.then(
+      () => this.syncEffectPresets(),
+      () => this.syncEffectPresets(),
+    );
+    this.syncChain = next.catch(() => undefined);
+    await next;
+  }
+
+  private async syncEffectPresets(): Promise<void> {
+    if (this.effectPresets === undefined) return;
+    let res: Response;
+    try {
+      res = await this.remoteFetch("/api/cloud/presets/effects", { method: "GET" });
+    } catch {
+      return;
+    }
+    if (!res.ok) return;
+    let parsedRemote;
+    try {
+      parsedRemote = EffectPresetLibrarySchema.safeParse(await res.json());
+    } catch {
+      return;
+    }
+    if (!parsedRemote.success) return;
+
+    const local = await this.effectPresets.readLibrary();
+    const { merged, changedLocal, changedRemote } = mergeEffectPresetLibraries(local, parsedRemote.data);
+    if (changedLocal) {
+      await this.effectPresets.saveLibrary(merged);
+    }
+    if (changedRemote) {
+      try {
+        const putRes = await this.remoteFetch("/api/cloud/presets/effects", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(merged),
+        });
+        if (putRes.ok) {
+          const serverMerged = EffectPresetLibrarySchema.safeParse(await putRes.json());
+          if (serverMerged.success) {
+            const after = mergeEffectPresetLibraries(merged, serverMerged.data);
+            if (after.changedLocal) await this.effectPresets.saveLibrary(after.merged);
+          }
+        }
+      } catch {
+        // best-effort preset upload; will reconcile on next sync
       }
     }
   }

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { cmykToRgb, defaultStyle, findNode, toCssColor, type Color, type VectorDocument } from "@vector/core";
+import { cmykToRgb, defaultStyle, findNode, gradientToCss, toCssColor, type Color, type Gradient, type VectorDocument } from "@vector/core";
 import type { ToolId } from "../tools/types";
 import { common } from "./ColorField";
 
@@ -19,8 +19,9 @@ export function selectionSwatches(
       ? []
       : ids
           .map((id) => findNode(doc, id)?.node)
-          .filter((n): n is NonNullable<typeof n> & { style: { fill: Color | null; stroke: { color: Color } | null } } =>
-            n !== undefined && "style" in n,
+          .filter(
+            (n): n is NonNullable<typeof n> & { style: { fill: Color | null; fillGradient?: Gradient | null; stroke: { color: Color } | null } } =>
+              n !== undefined && "style" in n,
           );
   if (styled.length === 0) {
     const def = defaultStyle("shape", doc?.colorMode ?? "rgb");
@@ -29,7 +30,9 @@ export function selectionSwatches(
       stroke: def.stroke ? { kind: "color", css: cssOf(def.stroke.color) } : { kind: "none" },
     };
   }
-  const commonFill = common(styled.map((n) => (n.style.fill ? cssOf(n.style.fill) : null)));
+  const commonFill = common(
+    styled.map((n) => (n.style.fillGradient ? gradientToCss(n.style.fillGradient) : n.style.fill ? cssOf(n.style.fill) : null)),
+  );
   const commonStroke = common(styled.map((n) => (n.style.stroke ? cssOf(n.style.stroke.color) : null)));
   const toSwatch = (v: string | null | undefined): SwatchValue =>
     v === undefined ? { kind: "mixed" } : v === null ? { kind: "none" } : { kind: "color", css: v };

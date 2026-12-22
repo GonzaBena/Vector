@@ -1,14 +1,17 @@
 import {
   cleanEffects,
+  convertEffectsColorMode,
   isOutlineActive,
   type EffectKind,
+  type EffectPreset,
   type NodeEffects,
   type SceneNode,
 } from "@vector/core";
 import { useState } from "react";
 import type { FileFlows } from "../actions/file";
-import { useDocStore } from "../doc/store-context";
+import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import type { Selection } from "../edit/selection";
+import { EffectPresetsBar } from "./EffectPresetsBar";
 
 type Props = {
   nodes: SceneNode[];
@@ -61,14 +64,23 @@ const EFFECT_META: { kind: EffectKind; label: string; summary: (fx: NodeEffects)
  */
 export function EffectsSection({ nodes, selection, flows, apply }: Props) {
   const store = useDocStore();
+  const { document: doc } = useDocSnapshot();
   const [menuOpen, setMenuOpen] = useState(false);
   const [expanding, setExpanding] = useState(false);
   const targets = nodes.filter((n) => n.type !== "reference");
   if (targets.length === 0) return null;
 
   const first = targets[0]!;
+  const mode = doc?.colorMode ?? "rgb";
   const present = EFFECT_META.filter((m) => targets.some((n) => n.effects?.[m.kind] !== undefined));
   const canExpand = targets.length === 1 && isOutlineActive(first.effects?.outline);
+  const currentEffects = cleanEffects(first.effects);
+
+  const applyPreset = (preset: EffectPreset) => {
+    const converted = cleanEffects(convertEffectsColorMode(preset.effects, mode));
+    if (!converted) return;
+    void apply(`Aplicar estilo: ${preset.name}`, () => ({ effects: converted }));
+  };
 
   const expandOutline = async () => {
     if (!canExpand || expanding) return;
@@ -188,6 +200,8 @@ export function EffectsSection({ nodes, selection, flows, apply }: Props) {
           )}
         </div>
       )}
+
+      <EffectPresetsBar currentEffects={currentEffects} onApply={applyPreset} compact />
     </div>
   );
 }

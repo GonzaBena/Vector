@@ -20,7 +20,7 @@ function outlineOf(doc: VectorDocument, id: string, placed: Placed[]): Subpath[]
   const subs = new Map<number, Placed[]>();
   for (const n of placed) subs.set(n.ref.subpath, [...(subs.get(n.ref.subpath) ?? []), n]);
   return [...subs].map(([i, pts]) => {
-    const closed = node?.type === "rect" || (node?.type === "path" && node.subpaths[i]?.closed === true);
+    const closed = node?.type === "rect" || node?.type === "ellipse" || (node?.type === "path" && node.subpaths[i]?.closed === true);
     const out: Subpath = [{ type: "M", x: pts[0]!.p.x, y: pts[0]!.p.y }];
     for (let k = 1; k < pts.length; k++) out.push(segment(pts[k - 1]!, pts[k]!));
     if (closed && pts.length > 1) out.push(segment(pts[pts.length - 1]!, pts[0]!), { type: "Z" });

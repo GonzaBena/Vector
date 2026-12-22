@@ -33,16 +33,46 @@ export const TransformSchema = z.object({
   scaleY: z.number(),
 });
 
+export const GradientStopSchema = z.object({
+  offset: unit,
+  color: ColorSchema,
+});
+
+export const LinearGradientSchema = z.object({
+  type: z.literal("linear"),
+  /** Direction angle in degrees (0 = left→right, 90 = top→bottom). */
+  angle: z.number(),
+  stops: z.array(GradientStopSchema).min(2),
+});
+
+export const RadialGradientSchema = z.object({
+  type: z.literal("radial"),
+  /** Center X in object bounding box coordinates (0..1). */
+  cx: unit,
+  /** Center Y in object bounding box coordinates (0..1). */
+  cy: unit,
+  /** Radius in object bounding box coordinates (>0, typically 0.5). */
+  r: z.number().positive(),
+  stops: z.array(GradientStopSchema).min(2),
+});
+
+export const GradientSchema = z.discriminatedUnion("type", [LinearGradientSchema, RadialGradientSchema]);
+
 export const StrokeSchema = z.object({
   color: ColorSchema,
   width: nonNeg,
   cap: z.enum(["butt", "round", "square"]),
   join: z.enum(["miter", "round", "bevel"]),
   dash: z.array(nonNeg),
+  /** Optional dash phase offset in mm (default 0). */
+  dashOffset: z.number().optional(),
+  /** Optional miter limit for miter joins (default 10). */
+  miterLimit: z.number().positive().optional(),
 });
 
 export const StyleSchema = z.object({
   fill: ColorSchema.nullable(),
+  fillGradient: GradientSchema.nullable().optional(),
   stroke: StrokeSchema.nullable(),
 });
 
@@ -102,6 +132,21 @@ export const NodeEffectsSchema = z.object({
   dropShadow: DropShadowEffectSchema.optional(),
   outerGlow: OuterGlowEffectSchema.optional(),
   colorAdjust: ColorAdjustEffectSchema.optional(),
+});
+
+export const EffectPresetSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().min(1).max(80),
+  effects: NodeEffectsSchema,
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+
+export const EffectPresetLibrarySchema = z.object({
+  version: z.literal(1),
+  presets: z.array(EffectPresetSchema),
+  /** Tombstones for deleted preset ids (`id -> deletedAt` ms) to reconcile offline/multi-PC sync. */
+  deleted: z.record(z.string(), z.number()).optional(),
 });
 
 export const BindingPropertySchema = z.enum([

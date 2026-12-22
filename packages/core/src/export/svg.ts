@@ -3,7 +3,8 @@ import type { Box } from "../geometry/bounds";
 import { fromTransform, IDENTITY, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, type Subpath } from "../geometry/shapes";
 import { toSvgPathData } from "../geometry/svgpath";
-import type { GroupNode, NodeEffects, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
+import type { Gradient, GroupNode, NodeEffects, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
+import { linearGradientSvgCoords, sortedStops } from "../render/gradient";
 import {
   hasActiveEffects,
   isBlurActive,
@@ -82,16 +83,50 @@ export const isDashed = (dash: readonly number[]): boolean => dash.some((v) => v
 export const MITER_LIMIT = 10;
 
 function strokeAttrs(s: Stroke): string {
+  const miter = s.miterLimit ?? MITER_LIMIT;
   let out =
     ` stroke="${esc(toCssColor(s.color))}" stroke-width="${num(s.width)}"` +
     ` stroke-linecap="${s.cap}" stroke-linejoin="${s.join}"`;
-  if (s.join === "miter") out += ` stroke-miterlimit="${MITER_LIMIT}"`;
-  if (isDashed(s.dash)) out += ` stroke-dasharray="${s.dash.map(num).join(" ")}"`;
+  if (s.join === "miter") out += ` stroke-miterlimit="${num(miter)}"`;
+  if (isDashed(s.dash)) {
+    out += ` stroke-dasharray="${s.dash.map(num).join(" ")}"`;
+    if (s.dashOffset !== undefined && s.dashOffset !== 0) {
+      out += ` stroke-dashoffset="${num(s.dashOffset)}"`;
+    }
+  }
   return out;
 }
 
-function styleAttrs(style: Style): string {
-  const fill = style.fill ? esc(toCssColor(style.fill)) : "none";
+function pushSvgGradient(nodeId: string, grad: Gradient, ctx: Ctx): string {
+  const id = `grad-${esc(nodeId)}`;
+  const stopsXml = sortedStops(grad.stops)
+    .map((s) => {
+      const { hex, alpha } = hexAndAlpha(s.color);
+      const op = alpha < 1 ? ` stop-opacity="${num(alpha)}"` : "";
+      return `<stop offset="${num(s.offset * 100)}%" stop-color="${hex}"${op}/>`;
+    })
+    .join("");
+  if (grad.type === "linear") {
+    const { x1, y1, x2, y2 } = linearGradientSvgCoords(grad.angle);
+    ctx.defs.push(
+      `<linearGradient id="${id}" x1="${num(x1)}" y1="${num(y1)}" x2="${num(x2)}" y2="${num(y2)}">${stopsXml}</linearGradient>`,
+    );
+  } else {
+    ctx.defs.push(
+      `<radialGradient id="${id}" cx="${num(grad.cx)}" cy="${num(grad.cy)}" r="${num(grad.r)}">${stopsXml}</radialGradient>`,
+    );
+  }
+  return id;
+}
+
+function styleAttrs(style: Style, nodeId: string, ctx: Ctx): string {
+  let fill: string;
+  if (style.fillGradient) {
+    const gid = pushSvgGradient(nodeId, style.fillGradient, ctx);
+    fill = `url(#${gid})`;
+  } else {
+    fill = style.fill ? esc(toCssColor(style.fill)) : "none";
+  }
   return ` fill="${fill}"` + (style.stroke ? strokeAttrs(style.stroke) : "");
 }
 
@@ -256,9 +291,9 @@ function renderNodeBody(node: SceneNode, ctx: Ctx): string {
       if (node.type === "text" && node.mode === "box") {
         const id = `clip-text-${esc(node.id)}`;
         ctx.defs.push(`<clipPath id="${id}"><rect width="${num(node.width)}" height="${num(node.height)}"/></clipPath>`);
-        return `<g${xformAttrs(node)} clip-path="url(#${id})"><path d="${toSvgPathData(outline)}"${styleAttrs(node.style)}/></g>`;
+        return `<g${xformAttrs(node)} clip-path="url(#${id})"><path d="${toSvgPathData(outline)}"${styleAttrs(node.style, node.id, ctx)}/></g>`;
       }
-      return `<path d="${toSvgPathData(outline)}"${styleAttrs(node.style)}${xformAttrs(node)}/>`;
+      return `<path d="${toSvgPathData(outline)}"${styleAttrs(node.style, node.id, ctx)}${xformAttrs(node)}/>`;
     }
   }
 }

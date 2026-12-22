@@ -285,16 +285,28 @@ describe("nodes tool: objects", () => {
     expect(o.outline![0]![0]).toEqual({ type: "M", x: 0, y: 0 });
   });
 
-  it("with an ellipse, or a rect with a width binding, selected it shows the convert hint", () => {
-    const { fake, selection, tool, ctx } = setup();
-    const ellipse = createEllipse({ name: "e" });
-    const bound = createRect({ name: "b", bindings: [{ property: "width", variable: "w" }] });
+  it("with an ellipse or a rect with a width binding selected, shows their nodes directly (no convert hint)", async () => {
+    const { fake, selection, tool, ctx, drag } = setup();
+    const ellipse = createEllipse({ name: "e", width: 40, height: 20, transform: { x: 10, y: 10, rotation: 0, scaleX: 1, scaleY: 1 } });
+    const bound = createRect({ name: "b", width: 40, height: 20, transform: { x: 60, y: 10, rotation: 0, scaleX: 1, scaleY: 1 }, bindings: [{ property: "width", variable: "w" }] });
     fake.doc.layers[0]!.children.push(ellipse, bound);
     fake.setDocument(fake.doc);
+
     selection.set([ellipse.id]);
-    expect(tool.overlay!(ctx)!.hint).toBe(CONVERT_HINT);
+    const eo = tool.overlay!(ctx)!;
+    expect(eo.hint).toBeUndefined();
+    expect(eo.nodes).toHaveLength(4);
+
+    // Dragging a node on a bound rect converts it to a path and strips size bindings
     selection.set([bound.id]);
-    expect(tool.overlay!(ctx)!.hint).toBe(CONVERT_HINT);
+    const bo = tool.overlay!(ctx)!;
+    expect(bo.hint).toBeUndefined();
+    expect(bo.nodes).toHaveLength(4);
+    drag({ x: 60, y: 10 }, { x: 65, y: 10 });
+    await tick();
+    const afterBound = findNode(fake.doc, bound.id)!.node;
+    expect(afterBound.type).toBe("path");
+    expect(afterBound.bindings).toEqual([]);
   });
 
   it("Esc deselects the nodes; a second Esc returns to Seleccionar", () => {
@@ -722,12 +734,15 @@ describe("nodes tool: a selected group shows what it holds", () => {
     expect(selection.ids).toEqual([g.id]);
   });
 
-  it("an ellipse inside the selected group shows the convert hint", async () => {
+  it("an ellipse inside the selected group shows its 4 editable nodes", async () => {
     const { fake, tool, ctx, g } = await grouped();
+    const before = tool.overlay!(ctx)!.nodes!.length;
     const e = createEllipse({ name: "e" });
     (findNode(fake.doc, g.id)!.node as { children: unknown[] }).children.push(e);
     fake.setDocument(fake.doc);
-    expect(tool.overlay!(ctx)!.hint).toBe(CONVERT_HINT);
+    const o = tool.overlay!(ctx)!;
+    expect(o.hint).toBeUndefined();
+    expect(o.nodes).toHaveLength(before + 4);
   });
 
   it("a locked rect inside the group shows nothing", async () => {
@@ -1091,7 +1106,7 @@ describe("nodes tool: non-path objects (text, ellipse, bound rect) can be select
     expect(edited).toEqual([txt.id]);
   });
 
-  it("clicking an ellipse selects it with both a selection frame and the convert hint, and dragging moves it", async () => {
+  it("clicking an ellipse selects it with 4 editable nodes, dragging its body moves it, and dragging a node converts it to a path", async () => {
     const s = setup();
     const ellipse = createEllipse({
       name: "circulo",
@@ -1105,12 +1120,51 @@ describe("nodes tool: non-path objects (text, ellipse, bound rect) can be select
     s.click({ x: 20, y: 20 });
     expect(s.selection.ids).toEqual([ellipse.id]);
     const o = s.tool.overlay!(s.ctx)!;
-    expect(o.selection).toBeDefined();
-    expect(o.hint).toBe(CONVERT_HINT);
+    expect(o.nodes).toHaveLength(4);
+    expect(o.hint).toBeUndefined();
 
+    // Dragging the body moves the ellipse whole
     s.drag({ x: 20, y: 20 }, { x: 30, y: 25 });
     await tick();
     expect(s.fake.execs.map((e) => e.label)).toEqual(["Mover"]);
     expect(findNode(s.fake.doc, ellipse.id)!.node.transform).toMatchObject({ x: 20, y: 15 });
+
+    // Dragging the rightmost node (at x=40, y=25) converts to path in 1 step
+    s.drag({ x: 40, y: 25 }, { x: 45, y: 25 });
+    await tick();
+    expect(findNode(s.fake.doc, ellipse.id)!.node.type).toBe("path");
+  });
+
+  it("shows corner widgets on sharp straight vertices of a PathNode and dragging rounds them", async () => {
+    const s = setup();
+    const square = createPath({
+      name: "cuadro",
+      transform: { x: 10, y: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+      subpaths: [
+        {
+          closed: true,
+          points: [
+            { x: 0, y: 0, in: null, out: null, kind: "corner" },
+            { x: 40, y: 0, in: null, out: null, kind: "corner" },
+            { x: 40, y: 40, in: null, out: null, kind: "corner" },
+            { x: 0, y: 40, in: null, out: null, kind: "corner" },
+          ],
+        },
+      ],
+    });
+    s.fake.doc.layers[0]!.children = [square];
+    s.fake.setDocument(s.fake.doc);
+    s.selection.set([square.id]);
+
+    const o = s.tool.overlay!(s.ctx)!;
+    expect(o.corners).toHaveLength(4);
+    const w0 = o.corners![0]!;
+    s.drag(w0, { x: w0.x + 5, y: w0.y + 5 });
+    await tick();
+    expect(s.fake.execs.at(-1)!.label).toBe("Redondear esquinas");
+    const updated = findNode(s.fake.doc, square.id)!.node as PathNode;
+    // All 4 sharp corners replaced with 2 tangent points each => 8 points with curved handles
+    expect(updated.subpaths[0]!.points).toHaveLength(8);
+    expect(updated.subpaths[0]!.points.some((p) => p.out !== null)).toBe(true);
   });
 });

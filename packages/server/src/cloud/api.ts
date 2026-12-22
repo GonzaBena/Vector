@@ -26,7 +26,7 @@ export type CloudApiOptions = {
   mcpHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 };
 
-const MAX_JSON_BYTES = 64 * 1024;
+const MAX_JSON_BYTES = 1024 * 1024;
 
 const hashToken = (s: string): Buffer => createHash("sha256").update(s, "utf8").digest();
 
@@ -330,6 +330,22 @@ export async function handleCloudApi(
         return sendJson(res, 200, { ok: true, name });
       }
       res.writeHead(405, { allow: "GET, PUT, DELETE" });
+      res.end();
+      return;
+    }
+
+    if (pathname === "/api/cloud/presets/effects") {
+      if (method === "GET") {
+        const { library, hash } = await storage.getEffectPresets();
+        if (normalizeEtag(headerStr(req, "if-none-match")) === hash) return sendNotModified(res, hash);
+        return sendJson(res, 200, library, { etag: `"${hash}"` });
+      }
+      if (method === "PUT") {
+        const body = await readJsonBody(req);
+        const { library, hash } = await storage.putEffectPresets(body);
+        return sendJson(res, 200, library, { etag: `"${hash}"` });
+      }
+      res.writeHead(405, { allow: "GET, PUT" });
       res.end();
       return;
     }

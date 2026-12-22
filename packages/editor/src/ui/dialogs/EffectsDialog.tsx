@@ -1,6 +1,7 @@
 import {
   cleanEffects,
   convertColor,
+  convertEffectsColorMode,
   defaultBlurEffect,
   defaultColorAdjustEffect,
   defaultDropShadowEffect,
@@ -17,6 +18,7 @@ import {
   type Command,
   type DropShadowEffect,
   type EffectKind,
+  type EffectPreset,
   type NodeEffects,
   type OuterGlowEffect,
   type OutlineEffect,
@@ -28,6 +30,7 @@ import { useDocSnapshot, useDocStore } from "../../doc/store-context";
 import { execGuardedEdit } from "../../edit/run-edit";
 import type { Selection } from "../../edit/selection";
 import { ColorField, type ColorUpdate } from "../ColorField";
+import { EffectPresetsBar } from "../EffectPresetsBar";
 import { Dialog } from "./Dialog";
 
 type Props = {
@@ -282,6 +285,28 @@ export function EffectsDialog({ flows, selection, initialTab }: Props) {
     else setColorAdj(defaultColorAdjustEffect());
   };
 
+  const applySavedPreset = (preset: EffectPreset) => {
+    const fx = convertEffectsColorMode(preset.effects, mode);
+    const present: Record<EffectKind, boolean> = {
+      outline: fx.outline !== undefined,
+      blur: fx.blur !== undefined,
+      dropShadow: fx.dropShadow !== undefined,
+      outerGlow: fx.outerGlow !== undefined,
+      colorAdjust: fx.colorAdjust !== undefined,
+    };
+    setDraft({
+      outline: fx.outline ? { ...fx.outline } : { ...defaultOutlineEffect(mode), enabled: false },
+      blur: fx.blur ? { ...fx.blur } : { ...defaultBlurEffect(), enabled: false },
+      dropShadow: fx.dropShadow ? { ...fx.dropShadow } : { ...defaultDropShadowEffect(mode), enabled: false },
+      outerGlow: fx.outerGlow ? { ...fx.outerGlow } : { ...defaultOuterGlowEffect(mode), enabled: false },
+      colorAdjust: fx.colorAdjust ? { ...fx.colorAdjust } : { ...defaultColorAdjustEffect(), enabled: false },
+      present,
+    });
+    const firstActive = TABS.find((t) => fx[t.id]?.enabled)?.id ?? TABS.find((t) => present[t.id])?.id;
+    if (firstActive) setTab(firstActive);
+  };
+
+  const currentEffects = useMemo(() => draftToEffects(draft), [draft]);
   const tabActive = (k: EffectKind) => draft.present[k] && draft[k].enabled;
 
   return (
@@ -312,6 +337,7 @@ export function EffectsDialog({ flows, selection, initialTab }: Props) {
         <div className="trace-empty">Seleccioná un objeto para aplicar efectos.</div>
       ) : (
         <div className="fx-body">
+          <EffectPresetsBar currentEffects={currentEffects} onApply={applySavedPreset} />
           <div className="fx-tabs" role="tablist" aria-label="Tipo de efecto">
             {TABS.map((t) => (
               <button

@@ -22,6 +22,8 @@ export { CloudPairingManager, detectTailscaleUser, discoverCloudServers, formatP
 export type { ActivePairing, DiscoveredCloudServer, LanBeacon } from "./cloud/pairing";
 export { CloudSyncManager, defaultCloudCacheDir, defaultCloudConfigPath } from "./cloud/sync";
 export type { CloudConfig, CloudIndexEntry, CloudSyncOptions, CloudSyncState, CloudSyncStatus, ConflictStrategy } from "./cloud/sync";
+export { defaultEffectPresetsPath, EffectPresetError, EffectPresetStore } from "./effect-presets";
+export type { EffectPresetStoreOptions } from "./effect-presets";
 export { canonicalPath } from "./paths";
 export { hubDiscoveryPath, readHubDiscovery, removeHubDiscovery, writeHubDiscovery } from "./discovery";
 export { injectSidebarSkillArgs, TerminalManager } from "./terminal/manager";

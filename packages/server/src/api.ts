@@ -7,6 +7,7 @@ import { canonicalPath, isDocPath, isUntitledPath } from "./paths";
 import { discoverCloudServers, type CloudPairingManager } from "./cloud/pairing";
 import { CloudError, normalizeEtag, type CloudItemKind } from "./cloud/storage";
 import type { CloudSyncManager, ConflictStrategy } from "./cloud/sync";
+import { EffectPresetError, type EffectPresetStore } from "./effect-presets";
 import type { SystemFonts } from "./fonts/system";
 import { isEnoent } from "./fs";
 import { pdfInfo, rasterizePdfPage } from "./pdf/pdf";
@@ -412,6 +413,7 @@ export async function handleApi(
     cloudSync?: CloudSyncManager;
     localCloud?: LocalCloudBridge;
     terminal?: TerminalManager;
+    effectPresets?: EffectPresetStore;
   } = {},
 ): Promise<void> {
   const params = url.searchParams;
@@ -419,6 +421,10 @@ export async function handleApi(
   const requireTerminal = (): TerminalManager => {
     if (!opts.terminal) throw new ApiError(404, "NOT_FOUND", "terminal local no inicializada");
     return opts.terminal;
+  };
+  const requireEffectPresets = (): EffectPresetStore => {
+    if (!opts.effectPresets) throw new ApiError(404, "NOT_FOUND", "biblioteca de efectos no inicializada");
+    return opts.effectPresets;
   };
   const requireCloudSync = (): CloudSyncManager => {
     if (!opts.cloudSync) throw new ApiError(404, "NOT_FOUND", "sincronización en nube no inicializada");
@@ -678,6 +684,29 @@ export async function handleApi(
             .catch(() => undefined);
           return sendJson(res, 200, { pngPath, width: rendered.width, height: rendered.height, dpi: rendered.dpi });
         }
+        case "/api/effect-presets/create": {
+          const store = requireEffectPresets();
+          const body = await readJsonBody(opts.req!, 256 * 1024);
+          return sendJson(res, 200, await store.create(body.name, body.effects));
+        }
+        case "/api/effect-presets/update": {
+          const store = requireEffectPresets();
+          const body = await readJsonBody(opts.req!, 256 * 1024);
+          return sendJson(
+            res,
+            200,
+            await store.update(body.id, {
+              ...(body.name !== undefined ? { name: body.name } : {}),
+              ...(body.effects !== undefined ? { effects: body.effects } : {}),
+            }),
+          );
+        }
+        case "/api/effect-presets/delete": {
+          const store = requireEffectPresets();
+          const body = await readJsonBody(opts.req!, 16 * 1024);
+          const { presets } = await store.remove(body.id);
+          return sendJson(res, 200, { ok: true, presets });
+        }
         case "/api/cloud-sync/resolve": {
           const cs = requireCloudSync();
           const body = await readJsonBody(opts.req!, 64 * 1024);
@@ -699,6 +728,10 @@ export async function handleApi(
       case "/api/server/info": {
         if (!opts.serverInfo) throw new ApiError(404, "NOT_FOUND", url.pathname);
         return sendJson(res, 200, opts.serverInfo());
+      }
+      case "/api/effect-presets": {
+        const presets = await requireEffectPresets().list();
+        return sendJson(res, 200, { presets });
       }
       case "/api/terminal/agents": {
         const agents = await requireTerminal().listAgents();
@@ -793,6 +826,9 @@ export async function handleApi(
     }
   } catch (e) {
     if (e instanceof ApiError) {
+      return sendJson(res, e.status, e.detail === undefined ? { code: e.code } : { code: e.code, detail: e.detail });
+    }
+    if (e instanceof EffectPresetError) {
       return sendJson(res, e.status, e.detail === undefined ? { code: e.code } : { code: e.code, detail: e.detail });
     }
     if (e instanceof CloudError) {

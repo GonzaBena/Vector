@@ -434,16 +434,24 @@ describe("rects edited as paths", () => {
     doc.layers[0]!.children = [createRect({ name: "before" }), rect];
     return { doc, rect };
   };
-  it("editsAsPath: rect yes, rect with width/height/radius binding no, ellipse no", () => {
+  it("editsAsPath: rect (even with size bindings) and ellipse are directly node-editable", () => {
     const { doc, rect } = setup();
     expect(editsAsPath(doc, rect.id)).toBe(true);
     for (const property of ["width", "height", "radius"] as const) {
-      const b = setup([{ property, variable: "v" }]);
-      expect(editsAsPath(b.doc, b.rect.id)).toBe(false);
+      const b = setup([{ property, variable: "v" }, { property: "style.fill", variable: "c" }]);
+      expect(editsAsPath(b.doc, b.rect.id)).toBe(true);
+      const after = run(b.doc, moveNodesCommands(b.doc, b.rect.id, [{ subpath: 0, point: 0 }], 5, 0));
+      const converted = findNode(after, b.rect.id)!.node;
+      expect(converted.type).toBe("path");
+      // Size bindings are dropped on conversion, non-size bindings survive
+      expect(converted.bindings).toEqual([{ property: "style.fill", variable: "c" }]);
     }
-    const e = createEllipse({});
+    const e = createEllipse({ width: 40, height: 20, transform: tr({ x: 10, y: 10 }) });
     doc.layers[0]!.children.push(e);
-    expect(editsAsPath(doc, e.id)).toBe(false);
+    expect(editsAsPath(doc, e.id)).toBe(true);
+    expect(nodePositions(doc, e.id)).toHaveLength(4);
+    const afterEllipse = run(doc, moveNodesCommands(doc, e.id, [{ subpath: 0, point: 0 }], 5, 0));
+    expect(findNode(afterEllipse, e.id)!.node.type).toBe("path");
   });
   it("nodePositions of a square-cornered rect: four corners tl,tr,br,bl in page mm", () => {
     const { doc, rect } = setup();

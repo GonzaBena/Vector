@@ -5329,6 +5329,285 @@ dialog.dlg.color-dlg[open]::backdrop {
   margin-top: 4px;
 }
 
+/* Saved Effect Presets Library */
+.fx-lib {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+}
+.fx-lib.is-compact {
+  margin-top: 8px;
+  padding: 6px;
+  gap: 5px;
+}
+.fx-lib-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.fx-lib-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-soft);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.btn.fx-lib-save-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.fx-lib-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.fx-lib-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+.btn.fx-lib-mini-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.fx-lib-empty {
+  font-size: 11px;
+  color: var(--text-2);
+}
+.fx-lib-error {
+  font-size: 11px;
+  color: var(--danger, #ff6b6b);
+}
+.fx-lib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.fx-lib-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+}
+.fx-lib-item:hover {
+  border-color: var(--accent);
+}
+.fx-lib-apply {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 1px 2px;
+  text-align: left;
+  cursor: pointer;
+}
+.fx-lib-name {
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.fx-lib-summary {
+  font-size: 10.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.fx-lib-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.fx-lib-act {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.fx-lib-act:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+.fx-lib-act.is-danger:hover {
+  color: var(--danger, #ff6b6b);
+}
+
+/* Fill Mode Switch + Gradient Editor + Advanced Stroke */
+.fill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.fill-head .prop-title {
+  margin-bottom: 0;
+}
+.fill-mode-seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 6px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+}
+.fill-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.fill-mode-btn:hover {
+  color: var(--text);
+}
+.fill-mode-btn.is-active {
+  background: var(--panel-bg);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+.grad-ed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.grad-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.grad-bar {
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+}
+.grad-stops-track {
+  position: relative;
+  height: 14px;
+  margin: 0 6px;
+}
+.grad-stop-pin {
+  position: absolute;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  border-radius: 50%;
+  border: 2px solid var(--text-2);
+  background: var(--panel-bg);
+  cursor: pointer;
+  padding: 0;
+}
+.grad-stop-pin.is-active {
+  border-color: var(--accent);
+  background: var(--accent);
+  transform: scale(1.15);
+}
+.grad-ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.grad-inline-field {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.grad-inline-field input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+.vin.grad-num {
+  width: 50px;
+  text-align: right;
+  padding: 0 5px;
+}
+.btn.grad-icon-btn {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.grad-radial-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.grad-stop-ed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+}
+.grad-stop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.grad-stop-btns {
+  display: inline-flex;
+  gap: 4px;
+}
+.btn.grad-mini-btn {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 10.5px;
+}
+.stroke-adv {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.stroke-adv-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
 /* ---------- Agent / Terminal sidebar ---------- */
 
 .agent-toggle-pill {

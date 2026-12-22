@@ -139,7 +139,7 @@ describe("MCP Cloud tools & remote Streamable HTTP (/api/cloud/mcp)", () => {
     cleanups.push(() => client.close());
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(31);
+    expect(tools).toHaveLength(34);
 
     // Create a cloud project from a global template over remote HTTP MCP
     const created = json(

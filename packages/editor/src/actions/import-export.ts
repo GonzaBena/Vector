@@ -92,6 +92,60 @@ export async function importImageAsset(store: DocStore, imagePath: string): Prom
 
 /** Maximum size of a PDF dropped onto the canvas (matches server's 45 MB cap). */
 export const MAX_DROP_PDF_BYTES = 45 * 1024 * 1024;
+/** Maximum size of an SVG dropped onto the canvas. */
+export const MAX_DROP_SVG_BYTES = 20 * 1024 * 1024;
+
+/** Imports an SVG file on disk as editable vector objects centered in the view. */
+export async function importSvgFile(store: DocStore, selection: Selection, vp: Viewport, svgPath: string): Promise<boolean> {
+  const { document: doc, path } = store.getSnapshot();
+  const parentId = doc === null ? undefined : importLayer(doc, selection);
+  const r = await store.op<EditResult>({
+    op: "importSvg",
+    label: "Importar SVG",
+    svgPath,
+    center: viewCenter(vp),
+    ...(doc === null ? {} : { maxWidth: doc.page.width }),
+    ...(parentId === undefined ? {} : { parentId }),
+  });
+  if (store.getSnapshot().path !== path) return false;
+  if (r.ids !== undefined && r.ids.length > 0) selection.set(r.ids);
+  return true;
+}
+
+/** Handles an `.svg` file dropped on the canvas, importing its vector objects at `center`. */
+export async function dropSvgFile(
+  store: DocStore,
+  selection: Selection,
+  file: File,
+  center?: Point,
+): Promise<void> {
+  if (file.size > MAX_DROP_SVG_BYTES) {
+    store.report({ kind: "error", code: "INVALID_SVG", message: `«${file.name}» supera el límite de 20 MB` });
+    return;
+  }
+  const { document: doc, path: docPath } = store.getSnapshot();
+  if (docPath === null) return;
+  try {
+    const bytes = await readFileBytes(file);
+    const svgData = toBase64(bytes);
+    if (store.getSnapshot().path !== docPath) return;
+    const parentId = doc === null ? undefined : importLayer(doc, selection);
+    const r = await store.op<EditResult>({
+      op: "importSvg",
+      label: "Importar SVG",
+      svgData,
+      fileName: file.name,
+      ...(center === undefined ? {} : { center }),
+      ...(doc === null ? {} : { maxWidth: doc.page.width }),
+      ...(parentId === undefined ? {} : { parentId }),
+    });
+    if (store.getSnapshot().path !== docPath) return;
+    if (r.ids !== undefined && r.ids.length > 0) selection.set(r.ids);
+  } catch (e) {
+    const code = e instanceof ApiError || e instanceof HubError ? e.code : "INVALID_SVG";
+    store.report({ kind: "error", code, message: operationError(e) });
+  }
+}
 
 /** Imports page `page` (1-based) of the PDF at `pdfPath` as a reference and selects it (false: the document changed meanwhile). */
 export async function importPdfPage(store: DocStore, selection: Selection, pdfPath: string, page: number): Promise<boolean> {
@@ -172,6 +226,7 @@ const ERROR_TEXT: Record<string, string> = {
   EXPORT_FAILED: "No se pudo exportar",
   INVALID_IMAGE: "No se pudo leer la imagen",
   INVALID_PDF: "El archivo no es un PDF válido",
+  INVALID_SVG: "El archivo no es un SVG válido",
   PAGE_OUT_OF_RANGE: "Esa página no existe en el PDF",
   FILE_NOT_FOUND: "No se encontró el archivo",
   INVALID_PATH: "La ruta no es válida",

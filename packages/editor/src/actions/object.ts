@@ -1,5 +1,7 @@
 import {
   applyCommand,
+  booleanCommands,
+  canBoolean,
   canUngroup,
   clipCommands,
   findNode,
@@ -9,6 +11,7 @@ import {
   releaseClipCommands,
   toPathCommands,
   ungroupCommands,
+  type BooleanOp,
   type Command,
   type GroupNode,
   type VectorDocument,
@@ -55,6 +58,14 @@ const ORDER: [id: string, label: string, shortcut: string, where: Order][] = [
   ["object.backward", "Enviar atrás", "Ctrl+[", "backward"],
   ["object.front", "Al frente", "Ctrl+Shift+]", "front"],
   ["object.back", "Al fondo", "Ctrl+Shift+[", "back"],
+];
+
+const PATHFINDER: [op: BooleanOp, label: string][] = [
+  ["unite", "Unir"],
+  ["subtract", "Restar (Menos frente)"],
+  ["intersect", "Intersecar"],
+  ["exclude", "Excluir"],
+  ["divide", "Dividir"],
 ];
 
 /** The Objeto menu: group, ungroup, stacking order, lock, hide and show, over the selection. */
@@ -217,6 +228,35 @@ export function registerObjectActions(r: ActionRegistry): void {
       },
       run: ({ store, selection }) =>
         execEdit(store, (doc) => toPathCommands(doc, live(doc, selection.ids)), "Convertir a trayecto").then(() => undefined),
+    },
+    {
+      id: "object.pathfinder",
+      label: "Buscatrazos",
+      menu: "objeto",
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && canBoolean(x.doc, x.ids);
+      },
+      submenu: () =>
+        PATHFINDER.map(([op, label]) => ({
+          id: `object.pathfinder.${op}`,
+          label,
+          run: ({ store, selection }) => {
+            let resultId: string | null = null;
+            void execEdit(
+              store,
+              (doc) => {
+                const res = booleanCommands(doc, live(doc, selection.ids), op);
+                resultId = res.resultId;
+                return res.commands;
+              },
+              `Buscatrazos: ${label}`,
+            ).then((done) => {
+              if (done && resultId !== null) selection.set([resultId]);
+            });
+          },
+        })),
+      run: () => {},
     },
     ...ORDER.map(
       ([id, label, shortcut, where]): Action => ({

@@ -1,4 +1,4 @@
-import type { TraceOptions, TracePreviewResult } from "@vector/core";
+import type { EffectPreset, NodeEffects, TraceOptions, TracePreviewResult } from "@vector/core";
 
 /** The server's HTTP API (`/api/…`, same origin). The editor never touches the disk itself. */
 
@@ -433,6 +433,34 @@ export const terminalApi: TerminalApi = {
   },
 };
 
+export type EffectPresetsApi = {
+  list(): Promise<EffectPreset[]>;
+  create(name: string, effects: NodeEffects): Promise<{ preset: EffectPreset; presets: EffectPreset[] }>;
+  update(id: string, patch: { name?: string; effects?: NodeEffects }): Promise<{ preset: EffectPreset; presets: EffectPreset[] }>;
+  delete(id: string): Promise<EffectPreset[]>;
+};
+
+export const effectPresetsApi: EffectPresetsApi = {
+  list: async () => {
+    const body = (await (await get("/api/effect-presets", {})).json()) as { presets?: EffectPreset[] };
+    return Array.isArray(body?.presets) ? body.presets : [];
+  },
+  create: async (name, effects) =>
+    (await (await post("/api/effect-presets/create", { name, effects })).json()) as {
+      preset: EffectPreset;
+      presets: EffectPreset[];
+    },
+  update: async (id, patch) =>
+    (await (await post("/api/effect-presets/update", { id, ...patch })).json()) as {
+      preset: EffectPreset;
+      presets: EffectPreset[];
+    },
+  delete: async (id) => {
+    const body = (await (await post("/api/effect-presets/delete", { id })).json()) as { presets?: EffectPreset[] };
+    return Array.isArray(body?.presets) ? body.presets : [];
+  },
+};
+
 /** What the file dialogs ask the server (tests pass a fake). */
 export type FileApi = {
   listDir: typeof listDir;
@@ -444,6 +472,7 @@ export type FileApi = {
   filePreviewUrl?: typeof filePreviewUrl;
   cloud?: CloudApi;
   terminal?: TerminalApi;
+  effectPresets?: EffectPresetsApi;
 };
 export const serverApi: FileApi = {
   listDir,
@@ -455,4 +484,5 @@ export const serverApi: FileApi = {
   filePreviewUrl,
   cloud: cloudApi,
   terminal: terminalApi,
+  effectPresets: effectPresetsApi,
 };

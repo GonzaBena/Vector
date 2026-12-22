@@ -9,6 +9,7 @@ import { detectTailscaleUser } from "./cloud/pairing";
 import { CloudStorage } from "./cloud/storage";
 import { CloudSyncManager } from "./cloud/sync";
 import { hubDiscoveryPath, removeHubDiscovery, writeHubDiscovery } from "./discovery";
+import { EffectPresetStore } from "./effect-presets";
 import { SystemFonts } from "./fonts/system";
 import { isLoopbackHost, startServer } from "./hub";
 import { Workspace } from "./workspace";
@@ -189,7 +190,8 @@ export async function main(argv: string[]): Promise<void> {
     fail(`no se pudieron leer las fuentes del sistema: ${message(e)}`);
   }
   const workspace = new Workspace({ systemFonts });
-  const cloudSync = new CloudSyncManager({ systemFonts });
+  const effectPresets = new EffectPresetStore();
+  const cloudSync = new CloudSyncManager({ systemFonts, effectPresets });
   let cloud:
     | {
         storage: CloudStorage;
@@ -218,6 +220,7 @@ export async function main(argv: string[]): Promise<void> {
       allowedHosts: args.allowedHosts,
       workspace,
       cloudSync,
+      effectPresets,
       hubFile,
       ...(editorDir === undefined ? {} : { editorDir }),
       ...(cloud === undefined ? {} : { cloud }),

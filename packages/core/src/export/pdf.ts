@@ -33,11 +33,13 @@ import {
   type PDFRef,
 } from "pdf-lib";
 import { cmykToRgb, rgbToCmyk, type Color } from "../color";
+import { subpathsBounds } from "../geometry/bounds";
 import { applyToPoint, fromTransform, IDENTITY, invert, multiply, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
-import type { GroupNode, ImageNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
+import type { Gradient, GroupNode, ImageNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import type { TextLayout } from "../text/layout";
 import { hasActiveEffects } from "../render/effects";
+import { linearGradientCoords, radialGradientCoords, sortedStops } from "../render/gradient";
 import { needsIsolation } from "../render/isolation";
 import { resolveDocument } from "../variables/resolve";
 import {
@@ -107,6 +109,8 @@ type Ctx = {
   gstates: Map<string, PDFName>;
   /** XObject resource name per asset id. */
   images: Map<string, PDFName>;
+  /** Counter for unique Shading resource names (`SH1`, `SH2`, ...). */
+  shadingCount?: number;
   /** Present when exporting PDF/X-4:2008. */
   pdfX4?: PdfX4State;
 };
@@ -257,16 +261,126 @@ function pushStrokeState(s: Stroke, ctx: Ctx): void {
   pushColor(s.color, true, ctx);
   ctx.ops.push(setLineWidth(s.width), setLineCap(CAP[s.cap]), setLineJoin(JOIN[s.join]));
   // 10 is already the PDF default; set explicitly so parity with SVG doesn't rely on it.
-  if (s.join === "miter") ctx.ops.push(PDFOperator.of(PDFOperatorNames.SetLineMiterLimit, [PDFNumber.of(MITER_LIMIT)]));
+  if (s.join === "miter") {
+    ctx.ops.push(PDFOperator.of(PDFOperatorNames.SetLineMiterLimit, [PDFNumber.of(s.miterLimit ?? MITER_LIMIT)]));
+  }
   // ISO 32000 forbids an all-zero dash array; such a dash is drawn solid, as in SVG.
-  if (isDashed(s.dash)) ctx.ops.push(setDashPattern(s.dash, 0));
+  if (isDashed(s.dash)) ctx.ops.push(setDashPattern(s.dash, s.dashOffset ?? 0));
+}
+
+function colorComponentsForPdf(c: Color, targetCmyk: boolean): number[] {
+  if (targetCmyk) {
+    const k = c.space === "cmyk" ? c : rgbToCmyk(c);
+    return [k.c / 100, k.m / 100, k.y / 100, k.k / 100];
+  }
+  const r = c.space === "rgb" ? c : cmykToRgb(c);
+  return [r.r / 255, r.g / 255, r.b / 255];
+}
+
+function registerPdfShading(grad: Gradient, outline: Subpath[], ctx: Ctx): PDFName | null {
+  const box = subpathsBounds(outline);
+  if (!box) return null;
+  const stops = sortedStops(grad.stops);
+  if (stops.length < 2) return null;
+
+  const targetCmyk = ctx.pdfX4 ? ctx.pdfX4.targetSpace === "cmyk" : ctx.doc.colorMode === "cmyk";
+  const colorSpace = PDFName.of(targetCmyk ? "DeviceCMYK" : "DeviceRGB");
+
+  // Clamp stop offsets into [0, 1] and ensure endpoints at 0 and 1 for clean PDF stitching
+  const fullStops = [...stops];
+  if (fullStops[0]!.offset > 0) fullStops.unshift({ offset: 0, color: fullStops[0]!.color });
+  if (fullStops[fullStops.length - 1]!.offset < 1) fullStops.push({ offset: 1, color: fullStops[fullStops.length - 1]!.color });
+
+  const makeSegmentFn = (c0: Color, c1: Color) =>
+    ctx.pdf.context.obj({
+      FunctionType: 2,
+      Domain: [0, 1],
+      C0: colorComponentsForPdf(c0, targetCmyk),
+      C1: colorComponentsForPdf(c1, targetCmyk),
+      N: 1,
+    });
+
+  let fnObj;
+  if (fullStops.length === 2) {
+    fnObj = makeSegmentFn(fullStops[0]!.color, fullStops[1]!.color);
+  } else {
+    const fns = [];
+    const bounds: number[] = [];
+    const encode: number[] = [];
+    for (let i = 0; i < fullStops.length - 1; i++) {
+      fns.push(makeSegmentFn(fullStops[i]!.color, fullStops[i + 1]!.color));
+      if (i > 0) bounds.push(fullStops[i]!.offset);
+      encode.push(0, 1);
+    }
+    fnObj = ctx.pdf.context.obj({
+      FunctionType: 3,
+      Domain: [0, 1],
+      Functions: fns,
+      Bounds: bounds,
+      Encode: encode,
+    });
+  }
+
+  let shadingDict;
+  if (grad.type === "linear") {
+    const { x0, y0, x1, y1 } = linearGradientCoords(grad.angle, box);
+    shadingDict = ctx.pdf.context.obj({
+      ShadingType: 2,
+      ColorSpace: colorSpace,
+      Coords: [x0, y0, x1, y1],
+      Function: fnObj,
+      Extend: [true, true],
+    });
+  } else {
+    const { cx, cy, r } = radialGradientCoords(grad, box);
+    shadingDict = ctx.pdf.context.obj({
+      ShadingType: 3,
+      ColorSpace: colorSpace,
+      Coords: [cx, cy, 0, cx, cy, Math.max(r, 1e-6)],
+      Function: fnObj,
+      Extend: [true, true],
+    });
+  }
+
+  const shadingRef = ctx.pdf.context.register(shadingDict);
+  const res = ctx.page.node.normalizedEntries().Resources;
+  let shDict = res.lookupMaybe(PDFName.of("Shading"), PDFDict);
+  if (!shDict) {
+    shDict = ctx.pdf.context.obj({});
+    res.set(PDFName.of("Shading"), shDict);
+  }
+  ctx.shadingCount = (ctx.shadingCount ?? 0) + 1;
+  const name = PDFName.of(`SH${ctx.shadingCount}`);
+  shDict.set(name, shadingRef);
+  return name;
 }
 
 /** Paints an outline in the current (node-local) space. Nonzero winding. */
 function paintOutline(outline: Subpath[], style: Style, opacity: number, ctx: Ctx): void {
+  const fillGrad = style.fillGradient ?? null;
   const fillColor = style.fill;
   const strokeStyle = style.stroke && style.stroke.width > 0 ? style.stroke : null;
-  if ((!fillColor && !strokeStyle) || !hasSegments(outline)) return;
+  if ((!fillGrad && !fillColor && !strokeStyle) || !hasSegments(outline)) return;
+
+  if (fillGrad) {
+    const shName = registerPdfShading(fillGrad, outline, ctx);
+    if (shName) {
+      const avgAlpha =
+        fillGrad.stops.reduce((acc, s) => acc + s.color.a, 0) / Math.max(1, fillGrad.stops.length);
+      ctx.ops.push(pushGraphicsState());
+      pushOpacity(opacity * avgAlpha, opacity * avgAlpha, ctx);
+      pushPath(outline, ctx);
+      ctx.ops.push(clip(), endPath(), PDFOperator.of("sh" as PDFOperatorNames, [shName]), popGraphicsState());
+    }
+    if (strokeStyle) {
+      pushOpacity(opacity, opacity * strokeStyle.color.a, ctx);
+      pushStrokeState(strokeStyle, ctx);
+      pushPath(outline, ctx);
+      ctx.ops.push(stroke());
+    }
+    return;
+  }
+
   pushOpacity(opacity * (fillColor?.a ?? 1), opacity * (strokeStyle?.color.a ?? 1), ctx);
   if (fillColor) pushColor(fillColor, false, ctx);
   if (strokeStyle) pushStrokeState(strokeStyle, ctx);

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
+  defaultLinearGradient,
+  defaultRadialGradient,
   defaultStyle,
   findNode,
   fitPageToContentCommands,
@@ -9,6 +11,7 @@ import {
   type Color,
   type ColorMode,
   type Command,
+  type Gradient,
   type ImageNode,
   type PageAnchor,
   type RectNode,
@@ -30,6 +33,7 @@ import { BindButton, bindState, BoundChip } from "./BindButton";
 import { ColorField, common, type ColorUpdate } from "./ColorField";
 import { EffectsSection } from "./EffectsSection";
 import { Field } from "./Field";
+import { GradientEditor } from "./GradientEditor";
 import { ImageSection, replaceImagePatch } from "./ImageSection";
 import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
 import { previewDimensions } from "./dialogs/PagePreview";
@@ -196,26 +200,7 @@ function SelectionProps({ doc, nodes, ids, selection, edit, measure, fonts, flow
         <TextSection doc={doc} texts={texts} measure={measure} fonts={fonts} apply={edit.apply} />
       )}
       {rects.length > 0 && <RadiusGroup doc={doc} rects={rects} edit={edit} />}
-      {filled.length > 0 && (
-        <div className="prop-group" role="group" aria-label="Relleno">
-          <div className="prop-title">Relleno</div>
-          <div className="bindable">
-            {fillBound.kind === "free" ? (
-              <ColorField
-                mode={doc.colorMode}
-                colors={filled.map((n) => n.style.fill)}
-                what="relleno"
-                noneLabel="Sin relleno"
-                onChange={(update) => void edit.apply("Relleno", fillPatch(update))}
-                onPreview={(update) => edit.preview(update && fillPatch(update))}
-              />
-            ) : (
-              <BoundChip state={fillBound} what="Relleno" />
-            )}
-            <BindButton doc={doc} nodes={filled} property="style.fill" what="relleno" apply={edit.apply} />
-          </div>
-        </div>
-      )}
+      {filled.length > 0 && <FillGroup doc={doc} filled={filled} fillBound={fillBound} edit={edit} />}
       {stroked.length > 0 && <StrokeGroup doc={doc} nodes={stroked} edit={edit} />}
       <EffectsSection nodes={nodes} selection={selection} {...(flows ? { flows } : {})} apply={edit.apply} />
       <OpacityRow doc={doc} nodes={nodes} edit={edit} />
@@ -227,8 +212,111 @@ function fillPatch(update: ColorUpdate): PatchFor {
   return (node) => {
     if (!FILLED.has(node.type)) return null;
     const next = update(node.style.fill);
-    return sameColor(next, node.style.fill) ? null : { style: { fill: next } };
+    if (sameColor(next, node.style.fill) && !node.style.fillGradient) return null;
+    return { style: node.style.fillGradient ? { fill: next, fillGradient: null } : { fill: next } };
   };
+}
+
+function gradientPatch(next: Gradient | null): PatchFor {
+  return (node) => {
+    if (!FILLED.has(node.type)) return null;
+    if (JSON.stringify(node.style.fillGradient ?? null) === JSON.stringify(next)) return null;
+    return { style: { fillGradient: next } };
+  };
+}
+
+function FillGroup({
+  doc,
+  filled,
+  fillBound,
+  edit,
+}: {
+  doc: VectorDocument;
+  filled: SceneNode[];
+  fillBound: ReturnType<typeof bindState>;
+  edit: Edits;
+}) {
+  const grads = filled.map((n) => n.style.fillGradient ?? null);
+  const firstGrad = grads.find((g): g is Gradient => g !== null) ?? null;
+  const fillMode: "solid" | "linear" | "radial" = firstGrad ? firstGrad.type : "solid";
+
+  const switchMode = (target: "solid" | "linear" | "radial") => {
+    if (target === "solid") {
+      void edit.apply("Relleno sólido", gradientPatch(null));
+      return;
+    }
+    const baseColor = filled[0]?.style.fill ?? firstGrad?.stops[0]?.color ?? null;
+    const nextGrad: Gradient =
+      target === "linear"
+        ? firstGrad
+          ? { type: "linear", angle: firstGrad.type === "linear" ? firstGrad.angle : 0, stops: firstGrad.stops }
+          : defaultLinearGradient(doc.colorMode, baseColor)
+        : firstGrad
+          ? {
+              type: "radial",
+              cx: firstGrad.type === "radial" ? firstGrad.cx : 0.5,
+              cy: firstGrad.type === "radial" ? firstGrad.cy : 0.5,
+              r: firstGrad.type === "radial" ? firstGrad.r : 0.5,
+              stops: firstGrad.stops,
+            }
+          : defaultRadialGradient(doc.colorMode, baseColor);
+    void edit.apply(target === "linear" ? "Degradado lineal" : "Degradado radial", gradientPatch(nextGrad));
+  };
+
+  return (
+    <div className="prop-group" role="group" aria-label="Relleno">
+      <div className="fill-head">
+        <div className="prop-title">Relleno</div>
+        {fillBound.kind === "free" && (
+          <div className="fill-mode-seg" role="group" aria-label="Tipo de relleno">
+            {(
+              [
+                ["solid", "Sólido"],
+                ["linear", "Lineal"],
+                ["radial", "Radial"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                className={`fill-mode-btn${fillMode === k ? " is-active" : ""}`}
+                aria-pressed={fillMode === k}
+                onClick={() => switchMode(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {fillBound.kind !== "free" ? (
+        <div className="bindable">
+          <BoundChip state={fillBound} what="Relleno" />
+          <BindButton doc={doc} nodes={filled} property="style.fill" what="relleno" apply={edit.apply} />
+        </div>
+      ) : fillMode === "solid" ? (
+        <div className="bindable">
+          <ColorField
+            mode={doc.colorMode}
+            colors={filled.map((n) => n.style.fill)}
+            what="relleno"
+            noneLabel="Sin relleno"
+            onChange={(update) => void edit.apply("Relleno", fillPatch(update))}
+            onPreview={(update) => edit.preview(update && fillPatch(update))}
+          />
+          <BindButton doc={doc} nodes={filled} property="style.fill" what="relleno" apply={edit.apply} />
+        </div>
+      ) : (
+        <GradientEditor
+          mode={doc.colorMode}
+          gradient={firstGrad!}
+          onChange={(next) => void edit.apply("Degradado", gradientPatch(next))}
+          onPreview={(next) => edit.preview(next ? gradientPatch(next) : null)}
+        />
+      )}
+    </div>
+  );
 }
 
 /** A stroke edit: objects without a stroke get the default one first (unless `change` removes it). */
@@ -281,6 +369,36 @@ function RadiusGroup({ doc, rects, edit }: { doc: VectorDocument; rects: RectNod
   );
 }
 
+const DASH_PRESETS: { id: string; label: string; dash: number[] }[] = [
+  { id: "solid", label: "Continuo", dash: [] },
+  { id: "dashed", label: "Guiones", dash: [4, 2] },
+  { id: "dotted", label: "Punteado", dash: [0.5, 1.5] },
+  { id: "dashdot", label: "Guion-punto", dash: [4, 1.5, 0.8, 1.5] },
+];
+
+function dashPresetId(dash: readonly number[] | null | ""): string {
+  if (dash === null || dash === "") return "solid";
+  if (dash.length === 0 || !dash.some((v) => v > 0)) return "solid";
+  const key = dash.join(",");
+  for (const p of DASH_PRESETS) {
+    if (p.dash.join(",") === key) return p.id;
+  }
+  return "custom";
+}
+
+function parseDashText(raw: string): number[] | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return [];
+  const parts = trimmed.split(/[\s,]+/).filter(Boolean);
+  const nums: number[] = [];
+  for (const p of parts) {
+    const n = Number(p.replace(",", "."));
+    if (!Number.isFinite(n) || n < 0) return null;
+    nums.push(Math.round(n * 1000) / 1000);
+  }
+  return nums;
+}
+
 function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNode[]; edit: Edits }) {
   const mode = doc.colorMode;
   const bound = bindState(nodes, "style.stroke.color");
@@ -293,6 +411,15 @@ function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNo
     return common(strokes.map((s) => get(s!))) ?? null;
   };
   const width = shared((s) => s.width);
+  const joinVal = shared((s) => s.join);
+  const dashKey = shared((s) => s.dash.join(","));
+  const sharedDash: number[] | "" | null =
+    dashKey === "" || dashKey === null ? dashKey : dashKey === "" ? [] : dashKey.split(",").map(Number);
+  const presetId = dashPresetId(sharedDash);
+  const isDashedStroke = Array.isArray(sharedDash) && sharedDash.some((v) => v > 0);
+  const dashOffset = shared((s) => s.dashOffset ?? 0);
+  const miterLimit = shared((s) => s.miterLimit ?? 10);
+  const [customDashDraft, setCustomDashDraft] = useState<string | null>(null);
   const select = (label: string, options: [string, string][], value: string | null, key: "cap" | "join") => (
     <select
       className="vin"
@@ -354,9 +481,111 @@ function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNo
         </div>
         <div className="prop-field">
           <span className="prop-sub">Unión</span>
-          {select("Unión", JOINS, shared((s) => s.join), "join")}
+          {select("Unión", JOINS, joinVal, "join")}
         </div>
       </div>
+
+      {!allNone && (
+        <div className="stroke-adv">
+          <div className="stroke-adv-row">
+            <div className="prop-field" style={{ flex: 1 }}>
+              <span className="prop-sub">Estilo de línea</span>
+              <select
+                className="vin"
+                aria-label="Estilo de línea"
+                value={presetId}
+                onChange={(e) => {
+                  const v = e.currentTarget.value;
+                  if (v === "custom") {
+                    setCustomDashDraft(Array.isArray(sharedDash) && sharedDash.length > 0 ? sharedDash.join(" ") : "3 2");
+                    return;
+                  }
+                  setCustomDashDraft(null);
+                  const found = DASH_PRESETS.find((p) => p.id === v);
+                  if (found) {
+                    void edit.apply("Trazo", strokePatch((s) => ({ ...s, dash: [...found.dash] })));
+                  }
+                }}
+              >
+                {DASH_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+                <option value="custom">Personalizado…</option>
+              </select>
+            </div>
+            {joinVal === "miter" && (
+              <div className="prop-field" style={{ width: 76 }}>
+                <span className="prop-sub">Inglete</span>
+                <Field
+                  label="Límite de inglete"
+                  number={size}
+                  value={miterLimit === "" || miterLimit === null ? miterLimit : size.format(miterLimit)}
+                  onCommit={(text) => {
+                    const n = size.parse(text);
+                    if (n === null || n <= 0) return false;
+                    void edit.apply("Trazo", strokePatch((s) => ({ ...s, miterLimit: Math.max(1, n) })));
+                    return true;
+                  }}
+                />
+              </div>
+            )}
+          </div>
+
+          {(isDashedStroke || customDashDraft !== null) && (
+            <div className="stroke-adv-row">
+              <div className="prop-field" style={{ flex: 1 }}>
+                <span className="prop-sub">Guiones (mm)</span>
+                <input
+                  type="text"
+                  className="vin"
+                  aria-label="Patrón de guiones"
+                  placeholder="4 2"
+                  value={
+                    customDashDraft ??
+                    (Array.isArray(sharedDash) ? sharedDash.join(" ") : "")
+                  }
+                  onChange={(e) => setCustomDashDraft(e.currentTarget.value)}
+                  onBlur={() => {
+                    if (customDashDraft === null) return;
+                    const parsed = parseDashText(customDashDraft);
+                    setCustomDashDraft(null);
+                    if (parsed !== null) {
+                      void edit.apply("Trazo", strokePatch((s) => ({ ...s, dash: parsed })));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      const parsed = parseDashText(e.currentTarget.value);
+                      setCustomDashDraft(null);
+                      if (parsed !== null) {
+                        void edit.apply("Trazo", strokePatch((s) => ({ ...s, dash: parsed })));
+                      }
+                    } else if (e.key === "Escape") {
+                      setCustomDashDraft(null);
+                    }
+                  }}
+                />
+              </div>
+              <div className="prop-field" style={{ width: 76 }}>
+                <span className="prop-sub">Desfase</span>
+                <Field
+                  label="Desfase de guiones"
+                  number={size}
+                  value={dashOffset === "" || dashOffset === null ? dashOffset : size.format(dashOffset)}
+                  onCommit={(text) => {
+                    const n = size.parse(text);
+                    if (n === null) return false;
+                    void edit.apply("Trazo", strokePatch((s) => ({ ...s, dashOffset: n })));
+                    return true;
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

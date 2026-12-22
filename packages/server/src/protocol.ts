@@ -32,6 +32,7 @@ export type VectorErrorCode =
   | "INVALID_VCT"
   | "INVALID_IMAGE"
   | "INVALID_PDF"
+  | "INVALID_SVG"
   | "PAGE_OUT_OF_RANGE"
   | "FONT_NOT_FOUND"
   | "NOTHING_TO_UNDO"
@@ -109,7 +110,7 @@ export function toVectorError(e: unknown): VectorError {
 
 // ---------- operations ----------
 
-const PATH_KEYS = new Set(["path", "templatePath", "saveAs", "outPath", "imagePath", "pdfPath"]);
+const PATH_KEYS = new Set(["path", "templatePath", "saveAs", "outPath", "imagePath", "pdfPath", "svgPath"]);
 const PATH_ISSUE = "must be an absolute path";
 
 const absolutePath = z.string().refine((p) => isAbsolute(p), { message: PATH_ISSUE });
@@ -253,6 +254,15 @@ export const EditOperationSchema = [
     center: PointSchema.optional(),
     label: z.string().min(1).max(80).optional(),
   }),
+  op("importSvg", {
+    svgPath: absolutePath.optional(),
+    svgData: z.string().min(1).optional(),
+    fileName: z.string().min(1).optional(),
+    parentId: id.optional(),
+    center: PointSchema.optional(),
+    maxWidth: z.number().positive().optional(),
+    label: z.string().min(1).max(80).optional(),
+  }),
   op("traceImage", {
     nodeId: id,
     options: TraceOptionsSchema.optional(),
@@ -329,6 +339,9 @@ export function parseOperation(input: unknown): Operation {
     }
     if (parsed.op === "importPdf" && (parsed.pdfPath === undefined) === (parsed.pdfData === undefined)) {
       throwError("INVALID_OPERATION", "importPdf requires exactly one of pdfPath or pdfData");
+    }
+    if (parsed.op === "importSvg" && (parsed.svgPath === undefined) === (parsed.svgData === undefined)) {
+      throwError("INVALID_OPERATION", "importSvg requires exactly one of svgPath or svgData");
     }
     return parsed;
   }
@@ -487,6 +500,7 @@ export type OperationResultMap = {
   undoAiTurn: UndoAiTurnResult;
   importImage: EditResult;
   importPdf: EditResult;
+  importSvg: EditResult;
   traceImage: TraceImageResult;
   replaceImageAsset: EditResult;
   expandOutline: ExpandOutlineResult;

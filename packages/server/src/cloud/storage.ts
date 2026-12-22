@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, rename, rmdir, stat, unlink } from "node:fs/promises";
 import { basename, dirname, extname, join, posix, resolve, sep } from "node:path";
-import { FontLibrary, readVct, VctError, type ColorMode } from "@vector/core";
+import {
+  EffectPresetLibrarySchema,
+  FontLibrary,
+  mergeEffectPresetLibraries,
+  readVct,
+  VctError,
+  type ColorMode,
+  type EffectPresetLibrary,
+} from "@vector/core";
 import { isEnoent, nodeFsFacade, uniqueTmp, writeAtomic } from "../fs";
 import { renderPreviewPng } from "../render/png";
 
@@ -142,7 +150,7 @@ export class CloudStorage {
     return this.resolvedRoot;
   }
 
-  private async bucketDir(bucket: "projects" | "templates" | "fonts"): Promise<string> {
+  private async bucketDir(bucket: "projects" | "templates" | "fonts" | "presets"): Promise<string> {
     const root = await this.ensureRoot();
     const dir = join(root, bucket);
     await mkdir(dir, { recursive: true });
@@ -598,5 +606,48 @@ export class CloudStorage {
       throw e;
     }
     this.fontCache.delete(absPath);
+  }
+
+  // ---------- shared effect presets library ----------
+
+  private async effectPresetsPath(): Promise<string> {
+    const bucketRoot = await this.bucketDir("presets");
+    const absPath = resolve(bucketRoot, "effect-presets.json");
+    if (!isInside(bucketRoot, absPath)) throw new CloudError(403, "INVALID_PATH", "ruta fuera del directorio de nube");
+    return absPath;
+  }
+
+  async getEffectPresets(): Promise<{ library: EffectPresetLibrary; hash: string }> {
+    const absPath = await this.effectPresetsPath();
+    try {
+      const rawBytes = new Uint8Array(await readFile(absPath));
+      const parsed = EffectPresetLibrarySchema.safeParse(JSON.parse(Buffer.from(rawBytes).toString("utf8")));
+      if (parsed.success) {
+        return { library: parsed.data, hash: sha256(rawBytes) };
+      }
+    } catch (e) {
+      if (!isEnoent(e)) {
+        // corrupt file falls back to empty library
+      }
+    }
+    const empty: EffectPresetLibrary = { version: 1, presets: [] };
+    return { library: empty, hash: sha256(Buffer.from(JSON.stringify(empty), "utf8")) };
+  }
+
+  async putEffectPresets(incomingRaw: unknown): Promise<{ library: EffectPresetLibrary; hash: string }> {
+    const parsed = EffectPresetLibrarySchema.safeParse(incomingRaw);
+    if (!parsed.success) {
+      throw new CloudError(
+        400,
+        "INVALID_OPERATION",
+        parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
+      );
+    }
+    const { library: current } = await this.getEffectPresets();
+    const { merged } = mergeEffectPresetLibraries(current, parsed.data);
+    const absPath = await this.effectPresetsPath();
+    const bytes = new Uint8Array(Buffer.from(JSON.stringify(merged, null, 2) + "\n", "utf8"));
+    await writeAtomic(nodeFsFacade, absPath, bytes, uniqueTmp(absPath));
+    return { library: merged, hash: sha256(bytes) };
   }
 }

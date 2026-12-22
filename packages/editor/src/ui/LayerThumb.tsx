@@ -25,7 +25,7 @@ export function thumbBoxes(doc: VectorDocument, item: Layer | SceneNode): ThumbB
       }
       const b = nodeBounds(doc, n.id, () => ({ x: 0, y: 0, width: 0, height: 0 }));
       if (!b) continue;
-      const paint = n.style.fill ?? n.style.stroke?.color ?? null;
+      const paint = n.style.fillGradient?.stops[0]?.color ?? n.style.fill ?? n.style.stroke?.color ?? null;
       out.push({ x: b.x, y: b.y, width: b.width, height: b.height, color: paint ? toCssColor(paint) : GREY });
     }
   };

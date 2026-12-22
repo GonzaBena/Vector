@@ -8,18 +8,8 @@ import type { TextLayout } from "../text/layout";
 import { resolveDocument } from "../variables/resolve";
 import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT } from "../export/svg";
 import type { Render2DContext } from "./context";
-import {
-  buildCssFilterString,
-  computeSquaredDistanceField,
-  hasActiveEffects,
-  isBlurActive,
-  isDropShadowActive,
-  isOuterGlowActive,
-  isOutlineActive,
-  nodeEffectMarginMm,
-  paintContourBuffer,
-  paintExpandedSilhouette,
-} from "./effects";
+import { hasActiveEffects, isBlurActive, isDropShadowActive, isOuterGlowActive, isOutlineActive, nodeEffectMarginMm, paintContourBuffer, paintExpandedSilhouette, buildCssFilterString, computeSquaredDistanceField } from "./effects";
+import { linearGradientCoords, radialGradientCoords, sortedStops } from "./gradient";
 import { needsIsolation } from "./isolation";
 
 /** An offscreen surface with the target's pixel size, for drawing a node as one piece. */
@@ -134,10 +124,37 @@ const drawnStroke = (style: Style): Stroke | null => (style.stroke && style.stro
 
 /** Paints an outline in the current (node-local) space: fill then stroke, nonzero winding. */
 function paintOutline(outline: Subpath[], style: Style, opacity: number, g: Render2DContext): void {
+  const fillGrad = style.fillGradient ?? null;
   const fillColor = style.fill;
   const strokeStyle = drawnStroke(style);
   tracePath(outline, g);
-  if (fillColor) {
+  if (fillGrad) {
+    const stops = sortedStops(fillGrad.stops);
+    const box = subpathsBounds(outline);
+    let painted: unknown = null;
+    if (box) {
+      if (fillGrad.type === "linear" && typeof g.createLinearGradient === "function") {
+        const { x0, y0, x1, y1 } = linearGradientCoords(fillGrad.angle, box);
+        const cg = g.createLinearGradient(x0, y0, x1, y1);
+        for (const s of stops) cg.addColorStop(s.offset, toCssColor(s.color));
+        painted = cg;
+      } else if (fillGrad.type === "radial" && typeof g.createRadialGradient === "function") {
+        const { cx, cy, r } = radialGradientCoords(fillGrad, box);
+        const cg = g.createRadialGradient(cx, cy, 0, cx, cy, Math.max(r, 1e-6));
+        for (const s of stops) cg.addColorStop(s.offset, toCssColor(s.color));
+        painted = cg;
+      }
+    }
+    if (painted !== null) {
+      g.globalAlpha = opacity;
+      g.fillStyle = painted;
+      g.fill("nonzero");
+    } else if (stops[0]) {
+      g.globalAlpha = opacity * stops[0].color.a;
+      g.fillStyle = opaqueCss(stops[0].color);
+      g.fill("nonzero");
+    }
+  } else if (fillColor) {
     g.globalAlpha = opacity * fillColor.a;
     g.fillStyle = opaqueCss(fillColor);
     g.fill("nonzero");
@@ -148,8 +165,9 @@ function paintOutline(outline: Subpath[], style: Style, opacity: number, g: Rend
     g.lineWidth = strokeStyle.width;
     g.lineCap = strokeStyle.cap; // butt | round | square map 1:1 to canvas
     g.lineJoin = strokeStyle.join; // miter | round | bevel map 1:1 to canvas
-    g.miterLimit = MITER_LIMIT;
+    g.miterLimit = strokeStyle.miterLimit ?? MITER_LIMIT;
     g.setLineDash(isDashed(strokeStyle.dash) ? [...strokeStyle.dash] : []);
+    if (g.lineDashOffset !== undefined) g.lineDashOffset = strokeStyle.dashOffset ?? 0;
     g.stroke();
   }
 }
@@ -565,7 +583,7 @@ function drawNode(node: SceneNode, ctx: Ctx, own: number): void {
   const outline = node.type === "reference" ? nodeToSubpaths(node) : outlineOf(node, ctx);
   if (!outline || !hasSegments(outline)) return;
   const style: Style = node.type === "reference" ? { fill: null, stroke: REFERENCE_STROKE } : node.style;
-  if (!style.fill && !drawnStroke(style)) return;
+  if (!style.fill && !style.fillGradient && !drawnStroke(style)) return;
   save(ctx);
   applyMatrix(fromTransform(node.transform), g);
   if (node.type === "text" && node.mode === "box") {

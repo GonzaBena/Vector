@@ -88,24 +88,23 @@ export function toPathCommands(doc: VectorDocument, ids: string[]): Command[] {
   return out;
 }
 
-/** Rects (without width/height/radius bindings) are node-edited as their path form; paths and lines always are. */
+/** Paths, lines, rects (including size-bound ones) and ellipses are all node-edited directly as paths. */
 export function editsAsPath(doc: VectorDocument, id: string): boolean {
   const f = findNode(doc, id);
   if (!f) return false;
-  if (f.node.type === "path" || f.node.type === "line") return true;
-  return f.node.type === "rect" && !f.node.bindings.some((b) => SIZE_BINDINGS.has(b.property));
+  return f.node.type === "path" || f.node.type === "line" || f.node.type === "rect" || f.node.type === "ellipse";
 }
 
-/** The editable view of a path, line or rect node: its path form, and how to write subpaths back. */
+/** The editable view of a path, line, rect or ellipse node: its path form, and how to write subpaths back. */
 function editable(doc: VectorDocument, id: string) {
   const f = findNode(doc, id);
   if (!f || !editsAsPath(doc, id)) return null;
-  const node = f.node as PathNode | LineNode | RectNode;
+  const node = f.node as PathNode | LineNode | RectNode | EllipseNode;
   const isLine = node.type === "line";
   const path = node.type === "path" ? node : toPathNode(node);
   const world = nodeWorldMatrix(doc, id);
   const write = (subpaths: Sub[]): Command[] => {
-    if (node.type === "rect") {
+    if (node.type === "rect" || node.type === "ellipse") {
       return [
         { type: "deleteNode", id },
         { type: "createNode", parentId: f.parent.id, index: f.index, node: { ...path, subpaths } },

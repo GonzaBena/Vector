@@ -21,6 +21,7 @@ import {
   groupCommands,
   validateCommand,
   History,
+  importSvgToNodes,
   newId,
   nodeBounds,
   resizePageAnchorCommands,
@@ -100,6 +101,7 @@ const SESSION_OPS = new Set<string>([
   "undoAiTurn",
   "importImage",
   "importPdf",
+  "importSvg",
   "traceImage",
   "replaceImageAsset",
   "expandOutline",
@@ -443,6 +445,8 @@ export class DocumentSession {
         return this.importImage(op);
       case "importPdf":
         return this.importPdf(op);
+      case "importSvg":
+        return this.importSvg(op);
       case "traceImage":
         return this.traceImage(op);
       case "replaceImageAsset":
@@ -794,6 +798,27 @@ export class DocumentSession {
       [...pre, { type: "addAsset", asset }, { type: "createNode", parentId, node }],
       { bytes: new Map([[id, bytes]]), ids: [node.id] },
     );
+  }
+
+  private async importSvg(op: Of<"importSvg">): Promise<EditResult> {
+    const rawBytes =
+      op.svgData !== undefined ? new Uint8Array(Buffer.from(op.svgData, "base64")) : await this.read(op.svgPath!);
+    const name = basename(op.svgData !== undefined ? (op.fileName ?? "grafico.svg") : op.svgPath!).replace(/\.svg$/i, "");
+    const svgText = Buffer.from(rawBytes).toString("utf8");
+    const imported = importSvgToNodes(svgText, {
+      colorMode: this.doc.colorMode,
+      name,
+      ...(op.center !== undefined ? { center: op.center } : {}),
+      ...(op.maxWidth !== undefined ? { maxWidth: op.maxWidth } : {}),
+    });
+    if (imported.nodes.length === 0) {
+      throw new VectorError("INVALID_SVG", "el archivo SVG no contiene objetos vectoriales reconocibles");
+    }
+    const { parentId, pre } = this.target(op.parentId);
+    const createCmds: Command[] = imported.nodes.map((node) => ({ type: "createNode", parentId, node }));
+    return this.edit(op.label ?? "Importar SVG", [...pre, ...createCmds], {
+      ids: imported.nodes.map((n) => n.id),
+    });
   }
 
   // ---------- render and export ----------

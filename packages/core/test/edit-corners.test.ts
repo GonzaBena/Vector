@@ -1,11 +1,20 @@
 import { describe, it, expect } from "vitest";
-import { createDocument, createEllipse, createGroup, createRect } from "../src/model/factory";
+import { createDocument, createEllipse, createGroup, createPath, createRect } from "../src/model/factory";
 import { findNode } from "../src/model/tree";
-import type { RectNode, VectorDocument } from "../src/model/types";
+import type { PathNode, RectNode, VectorDocument } from "../src/model/types";
+import { applyCommand } from "../src/commands/apply";
 import { nodeWorldMatrix } from "../src/geometry/bounds";
 import { applyToPoint } from "../src/geometry/matrix";
 import { toPathNode } from "../src/edit/path";
-import { cornerRadiusCommands, cornerWidgets, dragRadius, rectCornerOf } from "../src/edit/corners";
+import {
+  cornerRadiusCommands,
+  cornerWidgets,
+  dragPathCornerRadius,
+  dragRadius,
+  pathCornerWidgets,
+  rectCornerOf,
+  roundPathCornersCommands,
+} from "../src/edit/corners";
 
 type R4 = [number, number, number, number];
 function make(p: Partial<RectNode> = {}) {
@@ -88,5 +97,52 @@ describe("corners", () => {
     expect(cornerRadiusCommands(doc, id, [1], 0)).toEqual([]);
     const b = make({ bindings: [{ property: "radius", variable: "v" }] });
     expect(cornerRadiusCommands(b.doc, b.id, [0], 4)).toEqual([]);
+  });
+
+  it("pathCornerWidgets & roundPathCornersCommands round sharp straight vertices of a PathNode", () => {
+    const doc = createDocument();
+    const squarePath = createPath({
+      transform: { x: 10, y: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+      subpaths: [
+        {
+          closed: true,
+          points: [
+            { x: 0, y: 0, in: null, out: null, kind: "corner" },
+            { x: 40, y: 0, in: null, out: null, kind: "corner" },
+            { x: 40, y: 40, in: null, out: null, kind: "corner" },
+            { x: 0, y: 40, in: null, out: null, kind: "corner" },
+          ],
+        },
+      ],
+    });
+    doc.layers[0]!.children = [squarePath];
+
+    const widgets = pathCornerWidgets(doc, squarePath.id, 4);
+    expect(widgets).toHaveLength(4);
+    // Corner 0 is at page (10,10); inward bisector points (+1,+1)/sqrt(2), distance 4 mm
+    expect(widgets[0]!.p.x).toBeCloseTo(10 + 4 / Math.SQRT2, 3);
+    expect(widgets[0]!.p.y).toBeCloseTo(10 + 4 / Math.SQRT2, 3);
+
+    // Drag inward along bisector by (5, 5) => delta along bisector = 5*sqrt(2), r = 5*sqrt(2)*sin(45°) = 5 mm
+    const r = dragPathCornerRadius(doc, squarePath.id, { subpath: 0, point: 0 }, { x: 5, y: 5 });
+    expect(r).toBeCloseTo(5, 3);
+
+    // Round only corner 0 with radius 5 mm -> replaces 1 sharp vertex with 2 tangent points + cubic arc handles
+    const cmds = roundPathCornersCommands(doc, squarePath.id, [{ subpath: 0, point: 0 }], 5);
+    expect(cmds).toHaveLength(1);
+    const { doc: after } = applyCommand(doc, cmds[0]!);
+    const updated = findNode(after, squarePath.id)!.node as PathNode;
+    expect(updated.subpaths[0]!.points).toHaveLength(5);
+    const t1 = updated.subpaths[0]!.points[0]!;
+    const t2 = updated.subpaths[0]!.points[1]!;
+    expect(t1.x).toBeCloseTo(0, 4);
+    expect(t1.y).toBeCloseTo(5, 4);
+    expect(t2.x).toBeCloseTo(5, 4);
+    expect(t2.y).toBeCloseTo(0, 4);
+    expect(t1.out).not.toBeNull();
+    expect(t2.in).not.toBeNull();
+    // Exact circular-arc handle length K * 5 ≈ 2.7614
+    expect(t1.out!.y).toBeCloseTo(5 - 0.55228475 * 5, 3);
+    expect(t2.in!.x).toBeCloseTo(5 - 0.55228475 * 5, 3);
   });
 });

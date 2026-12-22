@@ -3,6 +3,7 @@ import {
   cornerRadiusCommands,
   cornerWidgets,
   deleteNodesCommands,
+  dragPathCornerRadius,
   dragRadius,
   effectiveRadius,
   editsAsPath,
@@ -14,8 +15,10 @@ import {
   nodePositions,
   nodeWorldMatrix,
   hitTest,
+  pathCornerWidgets,
   pathHit,
   rectCornerOf,
+  roundPathCornersCommands,
   selectionBox,
   setNodeKindCommands,
   type Box,
@@ -50,6 +53,7 @@ type Grab =
   | { kind: "handle"; id: string; ref: HandleRef; origin: Point }
   | { kind: "segment"; id: string; subpath: number; segment: number; t: number; move: string[] }
   | { kind: "corner"; id: string; grabbed: Corner; corners: Corner[]; start: number; selected: boolean }
+  | { kind: "pathCorner"; id: string; grabbed: NodeRef; refs: NodeRef[] }
   | { kind: "marquee"; base: Sel[] }
   /** A press on an object's body (or a segment, `move` there): a drag moves `ids` whole. */
   | { kind: "object"; ids: string[]; frame?: boolean }
@@ -278,6 +282,10 @@ export function nodesTool(options: NodesOptions = {}): Tool {
     if (g.kind === "corner") {
       return { commands: cornerRadiusCommands(doc, g.id, g.corners, dragRadius(doc, g.id, g.grabbed, g.start, delta)), guides: [] };
     }
+    if (g.kind === "pathCorner") {
+      const r = dragPathCornerRadius(doc, g.id, g.grabbed, delta);
+      return { commands: roundPathCornersCommands(doc, g.id, g.refs, r), guides: [] };
+    }
     return { commands: [], guides: [] };
   };
 
@@ -290,18 +298,38 @@ export function nodesTool(options: NodesOptions = {}): Tool {
   };
 
   /**
-   * The corner widgets of the selected rects, in page mm; none on a rect whose shorter side is
-   * under two widget distances on screen. During a widget drag its rect keeps the grabbed corners.
+   * The corner widgets of the selected rects and sharp path vertices, in page mm.
+   * During a widget drag its object keeps the grabbed corners.
    */
-  const widgets = (doc: VectorDocument, ctx: ToolContext) => {
+  const widgets = (doc: VectorDocument, ctx: ToolContext): Array<
+    { kind: "rect"; id: string; corner: Corner; p: Point } | { kind: "path"; id: string; ref: NodeRef; p: Point }
+  > => {
+    type Widget =
+      | { kind: "rect"; id: string; corner: Corner; p: Point }
+      | { kind: "path"; id: string; ref: NodeRef; p: Point };
     const k = ctx.viewport.pxPerMm();
-    return targets(doc, ctx).flatMap((id) => {
-      const rect = findNode(doc, id)?.node;
-      if (!rect || rect.type !== "rect") return [];
-      const [a, b, c, d] = nodeWorldMatrix(doc, id);
-      if (Math.min(rect.width * Math.hypot(a, b), rect.height * Math.hypot(c, d)) * k < 2 * WIDGET_MIN_PX) return [];
-      const corners = grab?.kind === "corner" && grab.id === id ? grab.corners : cornersOf(doc, id);
-      return cornerWidgets(doc, id, corners, WIDGET_MIN_PX / k).map((w) => ({ id, ...w }));
+    return targets(doc, ctx).flatMap((id): Widget[] => {
+      const node = findNode(doc, id)?.node;
+      if (!node) return [];
+      if (node.type === "rect") {
+        const [a, b, c, d] = nodeWorldMatrix(doc, id);
+        if (Math.min(node.width * Math.hypot(a, b), node.height * Math.hypot(c, d)) * k < 2 * WIDGET_MIN_PX) return [];
+        const corners = grab?.kind === "corner" && grab.id === id ? grab.corners : cornersOf(doc, id);
+        return cornerWidgets(doc, id, corners, WIDGET_MIN_PX / k).map((w) => ({ kind: "rect" as const, id, ...w }));
+      }
+      if (node.type === "path") {
+        const selectedRefs =
+          grab?.kind === "pathCorner" && grab.id === id
+            ? grab.refs
+            : nodes.filter((n) => n.id === id).map((n) => n.ref);
+        return pathCornerWidgets(doc, id, WIDGET_MIN_PX / k, selectedRefs.length > 0 ? selectedRefs : undefined).map((w) => ({
+          kind: "path" as const,
+          id,
+          ref: w.ref,
+          p: w.p,
+        }));
+      }
+      return [];
     });
   };
 
@@ -310,10 +338,15 @@ export function nodesTool(options: NodesOptions = {}): Tool {
    * as close), then handles of selected nodes, nodes, segments.
    */
   const grabAt = (doc: VectorDocument, p: Point, tol: number, ctx: ToolContext) => {
-    let widget: { id: string; corner: Corner; d: number } | null = null;
+    let widget:
+      | { kind: "rect"; id: string; corner: Corner; d: number }
+      | { kind: "path"; id: string; ref: NodeRef; d: number }
+      | null = null;
     for (const w of widgets(doc, ctx).reverse()) {
       const d = Math.hypot(w.p.x - p.x, w.p.y - p.y);
-      if (d <= tol && (!widget || d < widget.d)) widget = { id: w.id, corner: w.corner, d };
+      if (d <= tol && (!widget || d < widget.d)) {
+        widget = w.kind === "rect" ? { kind: "rect", id: w.id, corner: w.corner, d } : { kind: "path", id: w.id, ref: w.ref, d };
+      }
     }
     const objs = [...targets(doc, ctx)].reverse();
     let handle: { id: string; ref: HandleRef; at: Point; d: number } | null = null;
@@ -362,7 +395,7 @@ export function nodesTool(options: NodesOptions = {}): Tool {
       prune(ctx.store.getSnapshot().document, ctx);
       const convert = reach(doc, ctx.selection.ids).some((id) => {
         const t = findNode(doc, id)?.node.type;
-        return t === "ellipse" || (t === "rect" && !editsAsPath(doc, id));
+        return t === "rect" && !editsAsPath(doc, id);
       });
       const frameSel = objectFrame(doc, ctx);
       if (frameSel !== null) return { selection: frameSel, ...(convert ? { hint: CONVERT_HINT } : {}) };
@@ -406,14 +439,26 @@ export function nodesTool(options: NodesOptions = {}): Tool {
       const found = grabAt(doc, e.page, tol, ctx);
 
       if (found.widget) {
-        const { id, corner } = found.widget;
-        const rect = findNode(doc, id)?.node;
-        if (rect?.type !== "rect") {
-          reset();
+        if (found.widget.kind === "rect") {
+          const { id, corner } = found.widget;
+          const rect = findNode(doc, id)?.node;
+          if (rect?.type !== "rect") {
+            reset();
+            return;
+          }
+          const selected = nodes.some((n) => n.id === id);
+          grab = { kind: "corner", id, grabbed: corner, corners: cornersOf(doc, id), start: effectiveRadius(rect, corner), selected };
+          ids = [id];
+          watch(ctx);
           return;
         }
-        const selected = nodes.some((n) => n.id === id);
-        grab = { kind: "corner", id, grabbed: corner, corners: cornersOf(doc, id), start: effectiveRadius(rect, corner), selected };
+        const { id, ref } = found.widget;
+        const selectedRefs = nodes.filter((n) => n.id === id).map((n) => n.ref);
+        const allRefs =
+          selectedRefs.length > 0
+            ? selectedRefs
+            : pathCornerWidgets(doc, id, WIDGET_MIN_PX / ctx.viewport.pxPerMm()).map((w) => w.ref);
+        grab = { kind: "pathCorner", id, grabbed: ref, refs: allRefs.length > 0 ? allRefs : [ref] };
         ids = [id];
         watch(ctx);
         return;
@@ -652,9 +697,15 @@ export function nodesTool(options: NodesOptions = {}): Tool {
           if (lost !== undefined) report(ctx, now, lost);
           return commands;
         },
-        g.kind === "corner" ? "Radio" : "Nodos",
+        g.kind === "corner" ? "Radio" : g.kind === "pathCorner" ? "Redondear esquinas" : "Nodos",
       ).then((done) => {
-        if (!done || g.kind !== "corner" || !g.selected) return;
+        if (!done) return;
+        if (g.kind === "pathCorner") {
+          nodes = nodes.filter((n) => n.id !== g.id);
+          ctx.setOverlay(null);
+          return;
+        }
+        if (g.kind !== "corner" || !g.selected) return;
         // The radius changed the rect's nodes: select those of the corners it rounded.
         const now = ctx.store.getSnapshot().document;
         if (now === null) return;
