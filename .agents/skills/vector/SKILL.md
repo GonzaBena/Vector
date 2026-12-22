@@ -40,6 +40,7 @@ Cuando el usuario diga "esto", "lo seleccionado", "el documento actual", "cambi�
   - Si modificás `effects`, pasá el objeto completo de efectos que querés activos (leé antes con `get_node`), o `effects: null` para quitarlos todos.
 - **Verificación visual obligatoria:** Después de crear o modificar diseño/maquetación, llamá a `render_preview` para mirar el PNG renderizado y comprobar alineación, márgenes, contraste, recortes y desbordes de texto antes de dar la tarea por terminada.
 - **Historial seguro:** Cada edición aparece en vivo en el lienzo y se puede deshacer con `undo` / `redo`.
+- **Borrar y cerrar:** `delete_node` elimina un nodo (deshacible con `undo`); `close_document` cierra un documento abierto sin guardarlo, así que guardá antes con `save_document` si hay cambios.
 
 ## 3. Flujos de trabajo frecuentes
 
@@ -50,9 +51,19 @@ Cuando el usuario diga "esto", "lo seleccionado", "el documento actual", "cambi�
 4. **Máscara de recorte (`clip: true`):** Todos los `ids` pasados a `group_nodes` deben ser hermanos (mismo padre). Vector los ordena por su índice en el padre y **el primero (índice más bajo, más atrás) se convierte en la máscara de recorte** (no se dibuja, recorta a los demás). Si hace falta, usá `reorder_node` antes de agrupar para poner la forma máscara en la posición más baja.
 5. Usá `render_preview` (opcionalmente con `nodeId` para inspeccionar una zona específica) y corregí hasta que se vea limpio.
 
+### Mesas de trabajo (artboards) y sangrado
+- Un documento tiene una o más **mesas** que comparten el mismo lienzo y el mismo árbol de capas. La primera es la **página** (`page`): está fija en `(0, 0)` y las coordenadas de todos los nodos son absolutas del lienzo, no relativas a la mesa.
+- `list_artboards` devuelve `{ id, name, x, y, width, height }` (mm) de cada mesa; `get_document_summary` también las lista en `artboards`.
+- `create_artboard` agrega una mesa (por defecto a la derecha de las demás y del tamaño de la página; devuelve el id en `ids`). Para crear un documento con varias mesas iguales: `create_document` con `artboards: { count, columns?, gap? }`.
+- `update_artboard` renombra, redimensiona o mueve. **Mover lleva el arte cuyo centro cae dentro de la mesa**; con `withContent: false` se mueve solo la mesa. La primera mesa no se mueve (cambiar su tamaño equivale a `resize_page`).
+- `delete_artboard` quita la mesa pero **el arte queda en el lienzo**; no se puede borrar la única. Si borrás la primera, la siguiente pasa a ser la página.
+- Para ubicar arte en una mesa, sumá `x`/`y` de la mesa a la posición deseada dentro de ella.
+- **Sangrado:** `set_bleed` define `{ top, right, bottom, left }` en mm (o `null` para quitarlo); `create_document` acepta `bleed`. Se aplica a cada mesa al exportar con `includeBleed`.
+
 ### Plantillas parametrizables (`.vctt`) y variables
 - Creá variables con `add_variable` (`name` en minúsculas `^[a-z][a-z0-9_]*$`; `type`: `text` | `number` | `color` | `image`).
 - Para texto dinámico, insertá `{{nombre_variable}}` dentro de `content` de un nodo `text` (admite variables `text` y `number`). En `mode: "box"` con `overflow: "shrink"`, el tamaño de fuente se reduce automáticamente si el texto no entra en la caja.
+- `list_variables` muestra las variables del documento (nombre, tipo, valor) antes de editarlas.
 - Para propiedades dinámicas, usá `bind_variable` (`style.fill`, `style.stroke.color`, `asset`, `width`, `height`, `radius`, `opacity`, `transform.x`, `transform.y`, `transform.rotation`).
 - Para generar variantes rápidas desde una plantilla:
   - Local: `new_from_template`
@@ -84,4 +95,5 @@ Cuando el usuario diga "esto", "lo seleccionado", "el documento actual", "cambi�
 - **Imprenta (defecto):** `export` con `format: "pdf"`, `pdfStandard: "pdf-x4"` (PDF/X-4:2008), `colorProfile`: `"swop-v2"` (defecto), `"us-swop-v2"` o `"fogra39"` (Europa/ISO Coated v2 300 %), y `convertImagesToCmyk: true`.
 - **PDF digital / pantalla:** `format: "pdf"`, `pdfStandard: "standard"` o `colorProfile: "srgb"`.
 - **SVG / PNG:** `format: "svg"` o `format: "png"` (indicando `dpi`, p. ej. `300` para alta resolución o `150` para vista previa).
+- **Mesas y sangrado en `export`:** `artboards: [ids]` elige mesas. PDF: una página por mesa (todas por defecto, en orden del documento). SVG y PNG: **una sola mesa por archivo** (la primera por defecto), así que exportá cada mesa con su propio `outPath`. `includeBleed: true` (pdf/svg) amplía cada mesa con el sangrado del documento y `cropMarks: true` (solo pdf) agrega marcas de corte; PNG no incluye sangrado.
 - La extensión de `outPath` debe coincidir con `format` (`.pdf`, `.svg`, `.png`) y nunca puede apuntar a `.vct`/`.vctt`/`.autosave`/`.tmp`.

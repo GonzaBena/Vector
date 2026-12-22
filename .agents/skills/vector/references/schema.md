@@ -277,3 +277,17 @@ Para texto interpolado no hace falta `bind_variable`: escribí `{{nombre_variabl
 - `convertImagesToCmyk` (solo PDF): `boolean` (por defecto `true` en PDF/X-4 CMYK).
 - `dpi` (solo PNG): número `> 0`.
 - `includeReferences`: `boolean` (por defecto `false`, omite nodos `reference`).
+- `artboards`: `string[]` de ids de mesa (ver `list_artboards`). PDF: esas páginas en orden de documento (defecto: todas). SVG/PNG: un solo id (defecto: la primera mesa). Id inexistente → `ARTBOARD_NOT_FOUND`.
+- `includeBleed` (pdf, svg): `boolean`, amplía cada mesa con el sangrado del documento (`set_bleed`).
+- `cropMarks` (solo pdf, con `includeBleed`): `boolean`, marcas de corte fuera del sangrado.
+
+---
+
+## Mesas de trabajo y sangrado
+
+- Mesa: `{ id, name, x, y, width, height }` en mm. `artboards[0]` es la página, siempre en `(0, 0)` y con el tamaño de `page`.
+- `create_document.artboards`: `{ count: 1–64, columns?: entero, gap?: mm (defecto 20) }` — mesas iguales a la página, por filas.
+- `create_artboard`: `{ name?, x?, y?, width?, height? }`.
+- `update_artboard`: `{ id, name?, x?, y?, width?, height?, withContent? }` (mover arrastra el arte centrado en la mesa salvo `withContent: false`; la primera mesa no se mueve).
+- `delete_artboard`: `{ id }`.
+- `set_bleed`: `{ bleed: { top, right, bottom, left } | null }`, mm ≥ 0.
