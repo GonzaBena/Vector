@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isDiskVctPath, isDocPath, isUntitledPath } from "./paths";
 import {
   BindingPropertySchema,
+  BleedSchema,
   OutlineEffectSchema,
   PAGE_ANCHORS,
   PointSchema,
@@ -24,6 +25,7 @@ export type VectorErrorCode =
   | "INVALID_OPERATION"
   | "INVALID_COMMAND"
   | "NODE_NOT_FOUND"
+  | "ARTBOARD_NOT_FOUND"
   | "FILE_NOT_FOUND"
   | "FILE_EXISTS"
   | "FILE_CHANGED"
@@ -97,11 +99,13 @@ export function toVectorError(e: unknown): VectorError {
   if (e instanceof VectorError) return e;
   if (e instanceof CommandError) {
     if (e.code === "NODE_NOT_FOUND") return new VectorError("NODE_NOT_FOUND", e.detail);
+    if (e.code === "ARTBOARD_NOT_FOUND") return new VectorError("ARTBOARD_NOT_FOUND", e.detail);
     return new VectorError("INVALID_COMMAND", withCode(e.code, e.detail));
   }
   if (e instanceof VctError) return new VectorError("INVALID_VCT", withCode(e.code, e.detail));
   if (e instanceof ExportError) {
     if (e.code === "MISSING_FONT") return new VectorError("FONT_NOT_FOUND", e.detail);
+    if (e.code === "INVALID_ARTBOARD") return new VectorError("ARTBOARD_NOT_FOUND", e.detail);
     return new VectorError("EXPORT_FAILED", withCode(e.code, e.detail));
   }
   const message = e instanceof Error ? e.message : String(e);
@@ -147,6 +151,15 @@ export const FileOperationSchema = [
     width: z.number().positive(),
     height: z.number().positive(),
     colorMode: z.enum(ColorModeSchema.options),
+    bleed: BleedSchema.optional(),
+    /** Several equal artboards laid out in rows (default: one). */
+    artboards: z
+      .strictObject({
+        count: z.number().int().min(1).max(64),
+        columns: z.number().int().min(1).max(64).optional(),
+        gap: z.number().finite().min(0).optional(),
+      })
+      .optional(),
   }),
   /**
    * Opens a `.vct`. `recover` decides what happens to unsaved changes left by a crash (a
@@ -206,6 +219,27 @@ export const EditOperationSchema = [
     height: z.number().finite().positive(),
     anchor: z.enum(PAGE_ANCHORS).optional(),
   }),
+  /** Sets the document bleed (mm per side); `null` removes it. */
+  op("setBleed", { bleed: BleedSchema.nullable() }),
+  /** Adds an artboard (default: a page-sized one to the right of the rest). */
+  op("addArtboard", {
+    name: z.string().min(1).optional(),
+    x: z.number().finite().optional(),
+    y: z.number().finite().optional(),
+    width: z.number().finite().positive().optional(),
+    height: z.number().finite().positive().optional(),
+  }),
+  /** Renames, resizes or moves an artboard; a move carries the artwork centered on it unless `withContent` is false. */
+  op("updateArtboard", {
+    id,
+    name: z.string().min(1).optional(),
+    x: z.number().finite().optional(),
+    y: z.number().finite().optional(),
+    width: z.number().finite().positive().optional(),
+    height: z.number().finite().positive().optional(),
+    withContent: z.boolean().optional(),
+  }),
+  op("removeArtboard", { id }),
   op("addVariable", { variable: z.record(z.string(), z.unknown()) }),
   op("setVariable", {
     name: z.string(),
@@ -300,6 +334,15 @@ export const RenderOperationSchema = [
     pdfStandard: z.enum(["pdf-x4", "standard"]).optional(),
     colorProfile: z.enum(["swop-v2", "us-swop-v2", "fogra39", "srgb"]).optional(),
     convertImagesToCmyk: z.boolean().optional(),
+    /** pdf and svg: extend the output past the page by the document bleed (png exports the page only). */
+    includeBleed: z.boolean().optional(),
+    /** pdf only, with includeBleed: crop marks outside the bleed. */
+    cropMarks: z.boolean().optional(),
+    /**
+     * Artboards to export, by id. pdf: those pages in document order (default: all of them);
+     * svg and png: a single id (default: the first artboard, the page).
+     */
+    artboards: z.array(id).min(1).optional(),
   }),
 ] as const;
 
@@ -491,6 +534,10 @@ export type OperationResultMap = {
   groupNodes: EditResult;
   reorderNode: EditResult;
   resizePage: EditResult;
+  setBleed: EditResult;
+  addArtboard: EditResult;
+  updateArtboard: EditResult;
+  removeArtboard: EditResult;
   addVariable: EditResult;
   setVariable: EditResult;
   bindVariable: EditResult;

@@ -360,6 +360,34 @@ describe("render and export", () => {
     expect(png.readUInt32BE(16)).toBe(5906);
   });
 
+  it("exports one PDF page per artboard, or just the chosen ones; svg and png take one artboard", async () => {
+    const f = newFile();
+    f.document.artboards.push({ id: "lomo", name: "Lomo", x: 320, y: 0, width: 50, height: 80 });
+    const dir = await tmp();
+    const s = session(f);
+    const pdfPath = join(dir, "all.pdf");
+    await s.apply({ op: "export", path: P, format: "pdf", outPath: pdfPath });
+    expect((await PDFDocument.load(await readFile(pdfPath))).getPageCount()).toBe(2);
+
+    const onePath = join(dir, "one.pdf");
+    await s.apply({ op: "export", path: P, format: "pdf", outPath: onePath, artboards: ["lomo"] });
+    const one = (await PDFDocument.load(await readFile(onePath))).getPage(0);
+    expect(one.getWidth()).toBeCloseTo((50 * 72) / 25.4, 2);
+
+    const svgPath = join(dir, "lomo.svg");
+    await s.apply({ op: "export", path: P, format: "svg", outPath: svgPath, artboards: ["lomo"] });
+    expect(await readFile(svgPath, "utf8")).toContain('viewBox="320 0 50 80"');
+
+    const pngPath = join(dir, "lomo.png");
+    const r = await s.apply({ op: "export", path: P, format: "png", outPath: pngPath, artboards: ["lomo"], dpi: 254 });
+    const png = await readFile(pngPath);
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([500, 800]);
+    expect(r.dpi).toBe(254);
+
+    await rejects(s.apply({ op: "export", path: P, format: "png", outPath: join(dir, "x.png"), artboards: ["nope"] }), "ARTBOARD_NOT_FOUND");
+    await rejects(s.apply({ op: "export", path: P, format: "pdf", outPath: join(dir, "x.pdf"), artboards: ["nope"] }), "ARTBOARD_NOT_FOUND");
+  });
+
   it("PNG export beyond 16384 px → EXPORT_FAILED and no file", async () => {
     const f = newFile();
     f.document.page = { width: 2000, height: 100 };

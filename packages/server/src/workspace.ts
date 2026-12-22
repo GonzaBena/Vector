@@ -29,9 +29,7 @@ import {
   type SelectionResult,
   type SessionOperation,
 } from "./protocol";
-import { renderPreviewPng } from "./render/png";
 import { DocumentSession } from "./session";
-import { traceImageBytes } from "./trace/vtracer";
 
 export type WorkspaceDeps = {
   /** Loaded once per process by the caller and shared: the font scan is slow. */
@@ -438,6 +436,7 @@ export class Workspace {
         baseName: found.node.name ?? file.document.assets[found.node.asset]?.name,
       };
     });
+    const { traceImageBytes } = await import("./trace/vtracer");
     const built = await traceImageBytes(snap.bytes, snap.image, snap.colorMode, options, {
       ...(snap.baseName !== undefined ? { baseName: snap.baseName } : {}),
     });
@@ -734,7 +733,14 @@ export class Workspace {
   // ---------- create ----------
 
   private async create(op: Of<"create">): Promise<OpenResult> {
-    const document = createDocument({ name: op.name, width: op.width, height: op.height, colorMode: op.colorMode });
+    const document = createDocument({
+      name: op.name,
+      width: op.width,
+      height: op.height,
+      colorMode: op.colorMode,
+      ...(op.bleed ? { bleed: op.bleed } : {}),
+      ...(op.artboards ? { artboards: op.artboards } : {}),
+    });
     if (isUntitledPath(op.path)) return this.openInMemory(op.path, { document, assets: new Map() });
     await this.assertFree(op.path);
     return this.writeAndOpen(op.path, { document, assets: new Map() });
@@ -798,6 +804,7 @@ export class Workspace {
 
   /** Renders the 256 px preview (white background) and zips the file with it. */
   private async encode(file: VctFile): Promise<{ bytes: Uint8Array; preview: Uint8Array }> {
+    const { renderPreviewPng } = await import("./render/png");
     const png = await renderPreviewPng(file);
     return { bytes: writeVct({ document: file.document, assets: file.assets, preview: png }), preview: png };
   }

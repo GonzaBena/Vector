@@ -23,6 +23,8 @@ void _ctxCheck;
 export type RenderPngOptions = {
   dpi: number;
   nodeId?: string;
+  /** Render this artboard instead of the page (ignored with `nodeId`). */
+  artboardId?: string;
   includeReferences?: boolean;
   /** Default opaque white; null = transparent. */
   background?: Color | null;
@@ -166,6 +168,11 @@ export async function renderPng(
 
   // Region in page-space mm.
   let region = { x: 0, y: 0, width: doc.page.width, height: doc.page.height };
+  if (opts.artboardId !== undefined && opts.nodeId === undefined) {
+    const a = doc.artboards.find((x) => x.id === opts.artboardId);
+    if (!a) throw new VectorError("ARTBOARD_NOT_FOUND", opts.artboardId);
+    region = { x: a.x, y: a.y, width: a.width, height: a.height };
+  }
   if (opts.nodeId !== undefined) {
     const node = findSummary(summarizeDocument(doc, fonts).layers, opts.nodeId);
     if (!node || !node.bounds) throw new VectorError("NODE_NOT_FOUND", opts.nodeId);
@@ -246,6 +253,7 @@ export async function renderPng(
     references,
     ...(opts.includeReferences !== undefined ? { includeReferences: opts.includeReferences } : {}),
     background: opts.background === undefined ? WHITE : opts.background,
+    backgroundBox: region,
     maxEffectPx: maxPx,
     layer: () => makeLayer(width, height),
     scratchLayer: (w, h) => makeLayer(w, h),

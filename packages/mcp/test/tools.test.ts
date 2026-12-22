@@ -13,7 +13,7 @@ const TOOLS = [
   "create_document", "open_document", "save_document", "new_from_template", "close_document",
   "get_active_document", "get_selection", "set_selection",
   "get_document_summary", "get_node",
-  "create_node", "update_node", "delete_node", "prune_assets", "group_nodes", "reorder_node", "resize_page",
+  "create_node", "update_node", "delete_node", "prune_assets", "group_nodes", "reorder_node", "resize_page", "set_bleed", "list_artboards", "create_artboard", "update_artboard", "delete_artboard",
   "list_variables", "add_variable", "set_variable", "bind_variable",
   "undo", "redo", "render_preview", "export", "import_image", "import_pdf", "trace_image", "expand_outline",
   "list_global_templates", "list_cloud_projects", "open_cloud_project", "new_from_global_template", "save_global_template",
@@ -32,11 +32,11 @@ async function setup() {
 const rect = { type: "rect", width: 20, height: 20, transform: { x: 10, y: 10 } };
 
 describe("tools (local backend)", () => {
-  it("lists the 28 tools with Spanish descriptions mentioning mm", async () => {
+  it("lists the 39 tools with Spanish descriptions mentioning mm", async () => {
     const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts() })));
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS].sort());
-    expect(tools).toHaveLength(34);
+    expect(tools).toHaveLength(39);
     const create = tools.find((t) => t.name === "create_node")!;
     expect(create.description).toMatch(/mm/);
     expect(create.description).toMatch(/absolut/);
@@ -537,6 +537,77 @@ describe("plan 3c MCP tools", () => {
     const bad = await call(client, "resize_page", { path, width: -10, height: 50 });
     expect(bad.isError).toBe(true);
     expect(bad.text).toMatch(/INVALID_OPERATION/);
+  });
+});
+
+describe("bleed", () => {
+  it("set_bleed sets, undoes and clears the bleed; create_document takes one; export accepts includeBleed", async () => {
+    const { path, client, dir } = await setup();
+    const bleed = { top: 3, right: 3, bottom: 3, left: 3 };
+    const set = await call(client, "set_bleed", { path, bleed });
+    expect(set.isError).toBe(false);
+    expect(json(set).summary.bleed).toEqual(bleed);
+    expect(json(await call(client, "undo", { path })).summary.bleed).toBeUndefined();
+    expect(json(await call(client, "set_bleed", { path, bleed })).summary.bleed).toEqual(bleed);
+    expect(json(await call(client, "set_bleed", { path, bleed: null })).summary.bleed).toBeUndefined();
+    const bad = await call(client, "set_bleed", { path, bleed: { ...bleed, top: -1 } });
+    expect(bad.isError).toBe(true);
+
+    const p2 = join(dir, "b.vct");
+    const created = await call(client, "create_document", { path: p2, name: "b", width: 50, height: 40, colorMode: "cmyk", bleed });
+    expect(created.isError).toBe(false);
+    expect(json(await call(client, "get_document_summary", { path: p2 })).summary.bleed).toEqual(bleed);
+
+    const out = join(dir, "b.svg");
+    const exp = await call(client, "export", { path: p2, format: "svg", outPath: out, includeBleed: true });
+    expect(exp.isError).toBe(false);
+    expect(await readFile(out, "utf8")).toContain('width="56mm" height="46mm" viewBox="-3 -3 56 46"');
+  });
+});
+
+describe("artboards", () => {
+  it("lists, creates, updates (move carries the artwork) and deletes artboards; export validates ids", async () => {
+    const { path, client, dir } = await setup();
+    const list = async () => json(await call(client, "list_artboards", { path })).artboards as { id: string; name: string; x: number; y: number; width: number; height: number }[];
+    const first = (await list())[0]!;
+    expect(first).toMatchObject({ x: 0, y: 0 });
+
+    const created = await call(client, "create_artboard", { path, name: "Lomo", width: 40, height: 30 });
+    expect(created.isError).toBe(false);
+    const id = json(created).ids[0] as string;
+    const lomo = (await list()).find((a) => a.id === id)!;
+    expect(lomo).toMatchObject({ name: "Lomo", width: 40, height: 30, y: 0 });
+    expect(lomo.x).toBeGreaterThan(first.width);
+
+    const rect = await call(client, "create_node", {
+      path,
+      node: { type: "rect", width: 5, height: 5, transform: { x: lomo.x + 2, y: 2, rotation: 0, scaleX: 1, scaleY: 1 } },
+    });
+    const rectId = json(rect).ids[0] as string;
+    const moved = await call(client, "update_artboard", { path, id, x: lomo.x + 100, y: 10 });
+    expect(moved.isError).toBe(false);
+    expect((await list()).find((a) => a.id === id)).toMatchObject({ x: lomo.x + 100, y: 10 });
+    const node = json(await call(client, "get_node", { path, id: rectId })).node;
+    expect(node.transform).toMatchObject({ x: lomo.x + 102, y: 12 });
+
+    const renamed = await call(client, "update_artboard", { path, id, name: "Tapa", width: 50 });
+    expect(renamed.isError).toBe(false);
+    expect((await list()).find((a) => a.id === id)).toMatchObject({ name: "Tapa", width: 50, height: 30 });
+
+    const pinned = await call(client, "update_artboard", { path, id: first.id, x: 5 });
+    expect(pinned.isError).toBe(true);
+    expect((await call(client, "update_artboard", { path, id: "nope", name: "x" })).text).toMatch(/ARTBOARD_NOT_FOUND/);
+
+    const bad = await call(client, "export", { path, format: "svg", outPath: join(dir, "a.svg"), artboards: ["nope"] });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toMatch(/ARTBOARD_NOT_FOUND/);
+    const svg = join(dir, "t.svg");
+    expect((await call(client, "export", { path, format: "svg", outPath: svg, artboards: [id] })).isError).toBe(false);
+    expect(await readFile(svg, "utf8")).toContain(`viewBox="${lomo.x + 100} 10 50 30"`);
+
+    expect((await call(client, "delete_artboard", { path, id })).isError).toBe(false);
+    expect(await list()).toHaveLength(1);
+    expect((await call(client, "delete_artboard", { path, id: first.id })).isError).toBe(true);
   });
 });
 

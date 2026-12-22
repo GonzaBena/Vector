@@ -23,7 +23,10 @@ import {
   History,
   importSvgToNodes,
   newId,
+  addArtboardCommands,
+  moveArtboardCommands,
   nodeBounds,
+  removeArtboardCommands,
   resizePageAnchorCommands,
   resolveDocument,
   resolveTraceOptions,
@@ -44,13 +47,7 @@ import { ensureFontAssets, fontLibraryFor } from "./fonts/embed";
 import { nodeFsFacade, uniqueTmp, writeAtomic, type FsFacade } from "./fs";
 import type { SystemFonts } from "./fonts/system";
 import { planPaste } from "./paste";
-import { buildEffectRasters } from "./render/effects-raster";
-import { buildExpandedOutlinePath } from "./render/expand-outline";
 import { imageSize, sniffImage } from "./render/images";
-import { renderPng } from "./render/png";
-import { pdfInfo } from "./pdf/pdf";
-import { resolvePdfExportOptions } from "./pdf/icc";
-import { traceImageBytes } from "./trace/vtracer";
 import {
   toVectorError,
   VectorError,
@@ -92,6 +89,10 @@ const SESSION_OPS = new Set<string>([
   "groupNodes",
   "reorderNode",
   "resizePage",
+  "setBleed",
+  "addArtboard",
+  "updateArtboard",
+  "removeArtboard",
   "addVariable",
   "setVariable",
   "bindVariable",
@@ -404,6 +405,14 @@ export class DocumentSession {
         return this.reorderNode(op);
       case "resizePage":
         return this.resizePage(op);
+      case "setBleed":
+        return this.setBleed(op);
+      case "addArtboard":
+        return this.addArtboard(op);
+      case "updateArtboard":
+        return this.updateArtboard(op);
+      case "removeArtboard":
+        return this.removeArtboard(op);
       case "addVariable": {
         const vName = isPlainObject(op.variable) && typeof op.variable.name === "string" ? op.variable.name : undefined;
         return this.edit(vName ? `Agregar variable {{${vName}}}` : "Agregar variable", [{ type: "addVariable", variable: op.variable as never }]);
@@ -677,6 +686,63 @@ export class DocumentSession {
     return this.edit("Tamaño de página", cmds);
   }
 
+  private async addArtboard(op: Of<"addArtboard">): Promise<EditResult> {
+    const id = newId();
+    const cmds = addArtboardCommands(this.doc, {
+      id,
+      ...(op.name !== undefined ? { name: op.name } : {}),
+      ...(op.x !== undefined ? { x: op.x } : {}),
+      ...(op.y !== undefined ? { y: op.y } : {}),
+      ...(op.width !== undefined ? { width: op.width } : {}),
+      ...(op.height !== undefined ? { height: op.height } : {}),
+    });
+    return this.edit("Nueva mesa", cmds, { ids: [id] });
+  }
+
+  private async updateArtboard(op: Of<"updateArtboard">): Promise<EditResult> {
+    const a = this.doc.artboards.find((x) => x.id === op.id);
+    if (!a) throw new VectorError("ARTBOARD_NOT_FOUND", op.id);
+    const moves = (op.x !== undefined && op.x !== a.x) || (op.y !== undefined && op.y !== a.y);
+    if (moves && a.id === this.doc.artboards[0]!.id) {
+      throw new VectorError("INVALID_OPERATION", "la primera mesa es la página y queda fija en (0, 0)");
+    }
+    const patch: { name?: string; width?: number; height?: number } = {};
+    if (op.name !== undefined && op.name !== a.name) patch.name = op.name;
+    if (op.width !== undefined && op.width !== a.width) patch.width = op.width;
+    if (op.height !== undefined && op.height !== a.height) patch.height = op.height;
+    const cmds: Command[] = Object.keys(patch).length > 0 ? [{ type: "updateArtboard", id: a.id, patch }] : [];
+    if (moves) {
+      const resolved = resolveDocument(this.doc, fontLibraryFor(this.file));
+      const measureText = (n: TextNode): Box =>
+        resolved.layouts.get(n.id)?.bounds ?? { x: 0, y: 0, width: n.width, height: n.height };
+      cmds.push(
+        ...moveArtboardCommands(this.doc, a.id, op.x ?? a.x, op.y ?? a.y, {
+          withContent: op.withContent !== false,
+          measureText,
+        }),
+      );
+    }
+    if (cmds.length === 0) return { summary: this.summary() };
+    return this.edit(moves ? "Mover mesa" : "Mesa de trabajo", cmds);
+  }
+
+  private async removeArtboard(op: Of<"removeArtboard">): Promise<EditResult> {
+    if (!this.doc.artboards.some((x) => x.id === op.id)) throw new VectorError("ARTBOARD_NOT_FOUND", op.id);
+    const cmds = removeArtboardCommands(this.doc, op.id);
+    if (cmds.length === 0) throw new VectorError("INVALID_OPERATION", "no se puede eliminar la única mesa del documento");
+    return this.edit("Eliminar mesa", cmds);
+  }
+
+  private async setBleed(op: Of<"setBleed">): Promise<EditResult> {
+    const cur = this.doc.bleed;
+    const same =
+      op.bleed === null
+        ? cur === undefined
+        : cur !== undefined && cur.top === op.bleed.top && cur.right === op.bleed.right && cur.bottom === op.bleed.bottom && cur.left === op.bleed.left;
+    if (same) return { summary: this.summary() };
+    return this.edit("Sangrado", [{ type: "updateDocument", patch: { bleed: op.bleed } }]);
+  }
+
   private bindVariable(op: Of<"bindVariable">): Promise<EditResult> {
     const found = findNode(this.doc, op.id);
     if (!found) throw new VectorError("NODE_NOT_FOUND", op.id);
@@ -765,6 +831,7 @@ export class DocumentSession {
     const bytes =
       op.pdfData !== undefined ? new Uint8Array(Buffer.from(op.pdfData, "base64")) : await this.read(op.pdfPath!);
     const name = basename(op.pdfData !== undefined ? (op.fileName ?? "referencia.pdf") : op.pdfPath!);
+    const { pdfInfo } = await import("./pdf/pdf");
     const info = await pdfInfo(bytes);
     const page = op.page ?? 1;
     const size = info.pages[page - 1];
@@ -824,6 +891,7 @@ export class DocumentSession {
   // ---------- render and export ----------
 
   private async renderPreview(op: Of<"renderPreview">): Promise<ResultOf<"renderPreview">> {
+    const { renderPng } = await import("./render/png");
     const r = await renderPng(this.file, {
       dpi: op.dpi ?? 96,
       includeReferences: op.includeReferences ?? true,
@@ -877,23 +945,33 @@ export class DocumentSession {
     let out: Uint8Array;
     switch (op.format) {
       case "pdf": {
+        const [{ buildEffectRasters }, { resolvePdfExportOptions }] = await Promise.all([
+          import("./render/effects-raster"),
+          import("./pdf/icc"),
+        ]);
         const effectRasters = await buildEffectRasters(file, { dpi: 300, includeReferences, mode: "all" });
         out = await exportPdf(file.document, {
           assets: file.assets,
           fonts: fontLibraryFor(file),
           includeReferences,
+          ...(op.includeBleed ? { includeBleed: true } : {}),
+          ...(op.cropMarks ? { cropMarks: true } : {}),
+          ...(op.artboards ? { artboards: op.artboards } : {}),
           ...(effectRasters ? { effectRasters } : {}),
           pdf: resolvePdfExportOptions(op.pdfStandard, op.colorProfile, op.convertImagesToCmyk),
         });
         break;
       }
       case "svg": {
+        const { buildEffectRasters } = await import("./render/effects-raster");
         const effectRasters = await buildEffectRasters(file, { dpi: 300, includeReferences, mode: "outline-only" });
         out = new TextEncoder().encode(
           exportSvg(file.document, {
             assets: file.assets,
             fonts: fontLibraryFor(file),
             includeReferences,
+            ...(op.includeBleed ? { includeBleed: true } : {}),
+            ...(op.artboards ? { artboards: op.artboards.slice(0, 1) } : {}),
             ...(effectRasters ? { effectRasters } : {}),
           }),
         );
@@ -901,7 +979,10 @@ export class DocumentSession {
       }
       case "png": {
         const requested = op.dpi ?? 300;
-        const { width, height } = file.document.page;
+        const wanted = op.artboards?.[0];
+        const artboard = wanted === undefined ? undefined : file.document.artboards.find((a) => a.id === wanted);
+        if (wanted !== undefined && !artboard) throw new VectorError("ARTBOARD_NOT_FOUND", wanted);
+        const { width, height } = artboard ?? file.document.page;
         const pxW = (width * requested) / MM_PER_INCH;
         const pxH = (height * requested) / MM_PER_INCH;
         const maxDpiBySide = (EXPORT_MAX_PX * MM_PER_INCH) / Math.max(width, height);
@@ -915,7 +996,13 @@ export class DocumentSession {
         };
         // Checked up front so an oversized page is not rendered at all; renderPng's dpi is the final word.
         if (Math.max(pxW, pxH) > EXPORT_MAX_PX + 0.5 || pxW * pxH > EXPORT_MAX_PIXELS + 0.5) throw tooBig();
-        const r = await renderPng(file, { dpi: requested, includeReferences, maxPx: EXPORT_MAX_PX });
+        const { renderPng } = await import("./render/png");
+        const r = await renderPng(file, {
+          dpi: requested,
+          includeReferences,
+          maxPx: EXPORT_MAX_PX,
+          ...(artboard ? { artboardId: artboard.id } : {}),
+        });
         if (r.dpi < requested - 0.01) throw tooBig();
         return { out: r.png, dpi: r.dpi };
       }
@@ -935,6 +1022,7 @@ export class DocumentSession {
 
     const assetName = this.doc.assets[image.asset]?.name;
     const resolved = resolveTraceOptions(op.options);
+    const { traceImageBytes } = await import("./trace/vtracer");
     const built = await traceImageBytes(bytes, image, this.doc.colorMode, op.options, {
       ...(image.name ?? assetName ? { baseName: image.name ?? assetName } : {}),
     });
@@ -1037,6 +1125,7 @@ export class DocumentSession {
       throw new VectorError("INVALID_OPERATION", `el nodo "${op.nodeId}" no tiene efecto de borde para expandir`);
     }
 
+    const { buildExpandedOutlinePath } = await import("./render/expand-outline");
     const pathNode = await buildExpandedOutlinePath(this.file, op.nodeId, outline);
     const cmds: Command[] = [
       { type: "createNode", parentId: found.parent.id, index: found.index, node: pathNode },

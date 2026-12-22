@@ -25,7 +25,7 @@ describe("main.ts over stdio", () => {
     try {
       await client.connect(transport);
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(34);
+      expect(tools).toHaveLength(39);
       expect(client.getInstructions()).toContain("get_selection");
     } finally {
       await client.close();

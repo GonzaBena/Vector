@@ -146,6 +146,11 @@ export function registerTools(
       width: z.unknown().optional().describe("Ancho en mm (número > 0, obligatorio)."),
       height: z.unknown().optional().describe("Alto en mm (número > 0, obligatorio)."),
       colorMode: z.string().describe("Modo de color: rgb o cmyk."),
+      bleed: z.unknown().optional().describe("Sangrado opcional en mm por lado: { top, right, bottom, left } (números ≥ 0)."),
+      artboards: z
+        .unknown()
+        .optional()
+        .describe("Varias mesas de trabajo iguales: { count (1–64), columns?, gap? en mm (por defecto 20) }, acomodadas por filas."),
     },
   );
   tool(
@@ -310,6 +315,65 @@ export function registerTools(
     },
   );
 
+  tool(
+    "set_bleed",
+    "setBleed",
+    `Define el sangrado del documento: la zona que se extiende más allá del borde de corte. ${mmNote} \`bleed\` es { top, right, bottom, left } (≥ 0); null lo quita. Devuelve el resumen.`,
+    { path, bleed: z.unknown().describe("{ top, right, bottom, left } en mm, o null para quitar el sangrado.") },
+  );
+
+  // ---------- mesas de trabajo ----------
+  server.registerTool(
+    "list_artboards",
+    {
+      description:
+        "Lista las mesas de trabajo del documento ({ id, name, x, y, width, height } en mm). La primera es la página y está en (0, 0). `path` es absoluta.",
+      inputSchema: { path },
+    },
+    (async (args: Record<string, unknown>) => {
+      try {
+        const r = await backend.send(parseOperation({ op: "summary", ...args }));
+        return text(JSON.stringify({ artboards: (r as { summary: { artboards: unknown } }).summary.artboards }));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }) as never,
+  );
+  tool(
+    "create_artboard",
+    "addArtboard",
+    `Agrega una mesa de trabajo. Comparte las capas del documento. ${mmNote} Sin x/y queda a la derecha de las demás; sin width/height copia el tamaño de la página. Devuelve el resumen y \`ids\` con el id de la mesa.`,
+    {
+      path,
+      name: z.string().optional().describe("Nombre (por defecto «Mesa N»)."),
+      x: z.unknown().optional().describe("Posición x en mm."),
+      y: z.unknown().optional().describe("Posición y en mm."),
+      width: z.unknown().optional().describe("Ancho en mm (> 0)."),
+      height: z.unknown().optional().describe("Alto en mm (> 0)."),
+    },
+  );
+  tool(
+    "update_artboard",
+    "updateArtboard",
+    `Renombra, redimensiona o mueve una mesa. Mover arrastra el arte cuyo centro está dentro de la mesa (withContent: false mueve solo la mesa). La primera mesa es la página: no se mueve. ${mmNote} Devuelve el resumen.`,
+    {
+      path,
+      id: z.string().describe("Id de la mesa (ver list_artboards)."),
+      name: z.string().optional(),
+      x: z.unknown().optional().describe("Nueva posición x en mm."),
+      y: z.unknown().optional().describe("Nueva posición y en mm."),
+      width: z.unknown().optional().describe("Nuevo ancho en mm (> 0)."),
+      height: z.unknown().optional().describe("Nuevo alto en mm (> 0)."),
+      withContent: z.boolean().optional().describe("Al mover: llevar el arte de la mesa (por defecto true)."),
+    },
+  );
+  tool(
+    "delete_artboard",
+    "removeArtboard",
+    "Elimina una mesa de trabajo; el arte queda en el lienzo. Eliminar la primera promueve la siguiente a página. No se puede borrar la única mesa.",
+    { path, id: z.string().describe("Id de la mesa.") },
+  );
+
   // ---------- variables ----------
   server.registerTool(
     "list_variables",
@@ -381,6 +445,12 @@ export function registerTools(
       outPath: z.string().describe("Ruta absoluta del archivo de salida, con la extensión del formato (.pdf, .svg o .png)."),
       dpi: z.unknown().optional().describe("Resolución en dpi (número > 0, solo png)."),
       includeReferences: z.boolean().optional(),
+      includeBleed: z.boolean().optional().describe("pdf y svg: amplía la salida con el sangrado del documento (png exporta solo la página)."),
+      cropMarks: z.boolean().optional().describe("Solo pdf, con includeBleed: agrega marcas de corte fuera del sangrado."),
+      artboards: z
+        .array(z.string())
+        .optional()
+        .describe("IDs de mesas de trabajo a exportar. pdf: una página por mesa (por defecto todas); svg y png: una sola mesa (por defecto la primera)."),
       pdfStandard: z
         .enum(["pdf-x4", "standard"])
         .optional()
