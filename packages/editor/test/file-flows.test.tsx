@@ -258,6 +258,99 @@ describe("new dialog", () => {
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ width: 25.4, height: 210 })));
   });
 
+  it("picking a format fills the size; orientation and flip swap it; double click creates", async () => {
+    const { store } = await setup();
+    const create = vi.spyOn(store, "create").mockResolvedValue();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    fireEvent.click(within(d).getByRole("button", { name: /^A3 vertical/ }));
+    expect((within(d).getByLabelText("Ancho") as HTMLInputElement).value).toBe("297");
+    expect((within(d).getByLabelText("Alto") as HTMLInputElement).value).toBe("420");
+    expect(within(d).getByRole("button", { name: "Vertical" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(d).getByRole("button", { name: "Horizontal" }));
+    expect((within(d).getByLabelText("Ancho") as HTMLInputElement).value).toBe("420");
+    fireEvent.click(within(d).getByRole("tab", { name: "Packaging" }));
+    fireEvent.doubleClick(within(d).getByRole("button", { name: /^Sticker/ }));
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith({ name: "Sin título 1", width: 80, height: 60, colorMode: "cmyk" }),
+    );
+  });
+
+  it("Pantalla formats show px, convert to mm at 96 ppi and suggest RGB until the user picks a mode", async () => {
+    await setup();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    fireEvent.click(within(d).getByRole("tab", { name: "Pantalla" }));
+    fireEvent.click(within(d).getByRole("button", { name: /^Full HD/ }));
+    expect(d.textContent).toContain("1920 × 1080 px");
+    expect((within(d).getByLabelText("Ancho") as HTMLInputElement).value).toBe("508");
+    expect((within(d).getByLabelText("Alto") as HTMLInputElement).value).toBe("285,75");
+    expect(within(d).getByRole("button", { name: "RGB" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(d).getByRole("button", { name: "CMYK" }));
+    fireEvent.click(within(d).getByRole("button", { name: /^Full HD/ }));
+    expect(within(d).getByRole("button", { name: "CMYK" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("Crear sends the bleed only when there is one; the lock evens the sides", async () => {
+    const { store } = await setup();
+    const create = vi.spyOn(store, "create").mockResolvedValue();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    const side = (n: string) => within(d).getByLabelText(`Sangrado ${n}`) as HTMLInputElement;
+    fireEvent.change(side("arriba"), { target: { value: "3" } });
+    expect(side("izquierda").value).toBe("3");
+    fireEvent.click(within(d).getByRole("button", { name: "Sangrado uniforme" }));
+    fireEvent.change(side("izquierda"), { target: { value: "1,5" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Crear" }));
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith({
+        name: "Sin título 1",
+        width: 297,
+        height: 210,
+        colorMode: "cmyk",
+        bleed: { top: 3, right: 3, bottom: 3, left: 1.5 },
+      }),
+    );
+  });
+
+  it("Crear sends the artboard layout: grid by default, row or column on request, none for one", async () => {
+    const { store } = await setup();
+    const create = vi.spyOn(store, "create").mockResolvedValue();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    const more = () => fireEvent.click(within(d).getByRole("button", { name: "Más mesas" }));
+    more(); more(); more();
+    expect(within(d).getByLabelText("Cantidad de mesas").textContent).toBe("4");
+    expect(d.textContent).toContain("2 columnas × 2 filas");
+    fireEvent.click(within(d).getByRole("button", { name: "Fila" }));
+    expect(d.textContent).toContain("4 columnas × 1 fila");
+    fireEvent.click(within(d).getByRole("button", { name: "Columna" }));
+    fireEvent.change(within(d).getByLabelText("Separación (mm)"), { target: { value: "10" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Crear" }));
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ artboards: { count: 4, columns: 1, gap: 10 } })),
+    );
+  });
+
+  it("searching filters formats across categories and shows an empty state", async () => {
+    await setup();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    fireEvent.change(within(d).getByLabelText("Buscar formato"), { target: { value: "200×200" } });
+    expect(within(d).getByRole("button", { name: /^Cuadrado/ })).toBeTruthy();
+    expect(within(d).queryByRole("button", { name: /^A4 vertical/ })).toBeNull();
+    fireEvent.change(within(d).getByLabelText("Buscar formato"), { target: { value: "zzz" } });
+    expect(d.textContent).toContain("Sin resultados");
+  });
+
+  it("Abrir archivo existente… switches to the Open dialog", async () => {
+    await setup();
+    key({ key: "n", code: "KeyN", ctrlKey: true });
+    const d = await dialog("Nuevo documento");
+    fireEvent.click(within(d).getByRole("button", { name: "Abrir archivo existente…" }));
+    expect(await dialog("Abrir documento")).toBeTruthy();
+  });
+
   it("an empty or invalid name disables Crear", async () => {
     await setup();
     key({ key: "n", code: "KeyN", ctrlKey: true });

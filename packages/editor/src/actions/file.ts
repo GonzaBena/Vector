@@ -1,4 +1,4 @@
-import type { ColorMode, EffectKind, Point } from "@vector/core";
+import type { ArtboardLayoutSpec as ArtboardsSpec, Bleed, ColorMode, EffectKind, Point } from "@vector/core";
 import { docDisplayName, type DocStore } from "../doc/doc-store";
 import {
   ApiError,
@@ -71,6 +71,10 @@ export type NewDocument = {
   width: number;
   height: number;
   colorMode: ColorMode;
+  /** Bleed in mm per side (omitted: none). Ignored with a template. */
+  bleed?: Bleed;
+  /** Several equal artboards (omitted: one). Ignored with a template. */
+  artboards?: ArtboardsSpec;
   /** Set: the document is a copy of this `.vct`/`.vctt` (`newFromTemplate`); size and mode come from it. */
   template?: string;
 };
@@ -490,7 +494,14 @@ export class FileFlows {
       if (d.template !== undefined) {
         await this.store.fromTemplate(d.template, undefined, d.name);
       } else {
-        await this.store.create({ name: d.name, width: d.width, height: d.height, colorMode: d.colorMode });
+        await this.store.create({
+          name: d.name,
+          width: d.width,
+          height: d.height,
+          colorMode: d.colorMode,
+          ...(d.bleed ? { bleed: d.bleed } : {}),
+          ...(d.artboards ? { artboards: d.artboards } : {}),
+        });
       }
     } catch (e) {
       this.store.reportError(e);

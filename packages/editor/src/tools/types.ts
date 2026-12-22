@@ -90,6 +90,9 @@ export type ToolContext = {
   prefs?(): PreferencesData;
   /** Current Zoom tool click mode (`in` or `out`). */
   zoomMode?(): "in" | "out";
+  /** The artboard the Artboard tool works on (absent or unknown id: the first one). */
+  activeArtboard?(): string | null;
+  setActiveArtboard?(id: string): void;
 };
 
 /** Where the pointer is over the canvas (CSS px; null: not over it) and modifier states. */

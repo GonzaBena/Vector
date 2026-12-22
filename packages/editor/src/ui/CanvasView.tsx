@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   addGuideCommand,
+  artboardsBounds,
   deleteGuideCommand,
   findNode,
   hitTest,
@@ -327,7 +328,7 @@ function mountSurface(m: Mount): () => void {
         const editedText = m.editing.session;
         const err = drawScene(g, doc, vp, cache, dpr);
         const viewNow = view.getSnapshot();
-        if (viewNow.grid) drawGrid(g, vp, doc.page, viewNow.prefs.gridMm, viewNow.prefs.gridMajorEvery);
+        if (viewNow.grid) for (const a of doc.artboards) drawGrid(g, vp, a, viewNow.prefs.gridMm, viewNow.prefs.gridMajorEvery);
         if (viewNow.guides) drawDocGuides(g, shownGuides(doc), vp);
         const ids = m.selection.ids;
         const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
@@ -422,7 +423,7 @@ function mountSurface(m: Mount): () => void {
     const doc = store.displayDocument;
     if (fitted || doc === null || vp.width <= 0 || vp.height <= 0) return;
     fitted = true;
-    vp.fit(doc.page);
+    vp.fitRect(artboardsBounds(doc));
   };
 
   offs.push(
@@ -518,6 +519,8 @@ function mountSurface(m: Mount): () => void {
     setTool: (id) => view.setTool(id),
     prefs: () => view.getSnapshot().prefs,
     zoomMode: () => view.getSnapshot().zoomMode,
+    activeArtboard: () => view.getSnapshot().activeArtboard,
+    setActiveArtboard: (id) => view.setActiveArtboard(id),
     snapper: (exclude) => {
       const doc = store.getSnapshot().document;
       if (doc === null) throw new Error("snapper without a document");

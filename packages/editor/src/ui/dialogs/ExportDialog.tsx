@@ -27,15 +27,25 @@ const FORMATS: { id: ExportFormat; label: string; desc: string; kind: FileKind }
 export function ExportDialog({ flows }: { flows: FileFlows }) {
   const store = flows.store;
   const snap = store.getSnapshot();
+  const [format, setFormat] = useState<ExportFormat>("pdf");
   const docPath = snap.path ?? "";
   const persisted = snap.persisted && docPath !== "";
-  const page = snap.document?.page ?? { width: 0, height: 0 };
-  const [format, setFormat] = useState<ExportFormat>("pdf");
+  const artboards = snap.document?.artboards ?? [];
+  const several = artboards.length > 1;
+  // PDF takes any set of artboards (one page each); SVG and PNG take exactly one.
+  const [picked, setPicked] = useState<string[]>(() => artboards.map((a) => a.id));
+  const [single, setSingle] = useState<string>(() => artboards[0]?.id ?? "");
+  const target = artboards.find((a) => a.id === single) ?? artboards[0];
+  const page = sizeOf(snap.document?.page, target);
   const [pdfStandard, setPdfStandard] = useState<PdfStandardOption>("pdf-x4");
   const [colorProfile, setColorProfile] = useState<PdfColorProfileOption>("swop-v2");
   const [convertImagesToCmyk, setConvertImagesToCmyk] = useState(true);
   const [dpiText, setDpiText] = useState("150");
   const [refs, setRefs] = useState(false);
+  const bleedMm = snap.document?.bleed;
+  const canBleed = bleedMm !== undefined && (bleedMm.top > 0 || bleedMm.right > 0 || bleedMm.bottom > 0 || bleedMm.left > 0);
+  const [withBleed, setWithBleed] = useState(canBleed);
+  const [marks, setMarks] = useState(false);
   const [name, setName] = useState(() =>
     withExt(persisted ? stem(baseName(docPath)) : (snap.document?.name?.trim() || "sin-titulo"), "pdf"),
   );
@@ -49,6 +59,10 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
     remember: () => {},
   });
 
+  const pdfPicks = picked.length;
+  const picksOk = !several || format !== "pdf" || pdfPicks > 0;
+  const togglePick = (id: string, on: boolean) => setPicked((p) => (on ? [...p, id] : p.filter((x) => x !== id)));
+
   const dpi = Number(dpiText);
   const dpiOk = dpiText.trim() !== "" && Number.isFinite(dpi) && dpi >= MIN_DPI && dpi <= MAX_DPI;
   const trimmed = name.trim();
@@ -56,7 +70,7 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
   const fileName = nameOk ? withExt(trimmed, format) : null;
   const dir = folder.listing?.dir;
   const listed = folder.listedKinds === kind;
-  const ready = fileName !== null && dir !== undefined && listed && (format !== "png" || dpiOk) && !busy;
+  const ready = fileName !== null && dir !== undefined && listed && (format !== "png" || dpiOk) && picksOk && !busy;
   const exists = fileName !== null && folder.listing?.entries.some((e) => e.name === fileName) === true;
   const px = format === "png" && dpiOk ? pngPixels(page.width, page.height, dpi) : null;
 
@@ -86,6 +100,11 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
             }
           : {}),
         includeReferences: refs,
+        ...(several && format === "pdf" && picked.length < artboards.length
+          ? { artboards: artboards.filter((a) => picked.includes(a.id)).map((a) => a.id) }
+          : {}),
+        ...(several && format !== "pdf" && target !== undefined ? { artboards: [target.id] } : {}),
+        ...(canBleed && withBleed && format !== "png" ? { includeBleed: true, ...(format === "pdf" && marks ? { cropMarks: true } : {}) } : {}),
       });
       // The document may have been replaced while exporting: then the dialog is not ours to close.
       if (store.getSnapshot().path === docPath) {
@@ -246,12 +265,66 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
             </div>
           )}
 
+          {several && (
+            <div className="dlg-card">
+              <div className="dlg-card-title">Mesas de trabajo</div>
+              {format === "pdf" ? (
+                <>
+                  {artboards.map((a) => (
+                    <label key={a.id} className="chk">
+                      <input
+                        type="checkbox"
+                        aria-label={`Exportar ${a.name}`}
+                        checked={picked.includes(a.id)}
+                        onChange={(e) => togglePick(a.id, e.target.checked)}
+                      />
+                      {a.name}
+                    </label>
+                  ))}
+                  <span className="hint">
+                    {pdfPicks === 0 ? "Elegí al menos una mesa." : `${pdfPicks} ${pdfPicks === 1 ? "página" : "páginas"}, una por mesa.`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <div role="radiogroup" aria-label="Mesa a exportar">
+                    {artboards.map((a) => (
+                      <label key={a.id} className="chk">
+                        <input
+                          type="radio"
+                          name="export-artboard"
+                          aria-label={`Exportar ${a.name}`}
+                          checked={single === a.id}
+                          onChange={() => setSingle(a.id)}
+                        />
+                        {a.name}
+                      </label>
+                    ))}
+                  </div>
+                  <span className="hint">{`${format.toUpperCase()} guarda una mesa por archivo.`}</span>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="dlg-card">
             <div className="dlg-card-title">Opciones</div>
             <label className="chk">
               <input type="checkbox" checked={refs} onChange={(e) => setRefs(e.target.checked)} />
               Incluir capas de referencia
             </label>
+            {canBleed && format !== "png" && (
+              <label className="chk">
+                <input type="checkbox" checked={withBleed} onChange={(e) => setWithBleed(e.target.checked)} />
+                Incluir sangrado
+              </label>
+            )}
+            {canBleed && format === "pdf" && withBleed && (
+              <label className="chk">
+                <input type="checkbox" checked={marks} onChange={(e) => setMarks(e.target.checked)} />
+                Marcas de corte
+              </label>
+            )}
           </div>
         </div>
 
@@ -271,4 +344,9 @@ export function ExportDialog({ flows }: { flows: FileFlows }) {
       </div>
     </Dialog>
   );
+}
+
+/** Size of the artboard being exported (falls back to the page while the document loads). */
+function sizeOf(page: { width: number; height: number } | undefined, a: { width: number; height: number } | undefined) {
+  return a ?? page ?? { width: 0, height: 0 };
 }

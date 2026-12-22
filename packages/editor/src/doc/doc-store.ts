@@ -1,4 +1,4 @@
-import { applyCommand, type ColorMode, type Command, type HistorySnapshot, type VectorDocument } from "@vector/core";
+import { applyCommand, type ArtboardLayoutSpec as ArtboardsSpec, type Bleed, type ColorMode, type Command, type HistorySnapshot, type VectorDocument } from "@vector/core";
 import { ApiError } from "../net/api";
 import {
   HubError,
@@ -74,7 +74,7 @@ export type Notice =
   | { kind: "autosave-failed"; detail: string }
   | { kind: "closed"; path: string };
 
-export type CreateArgs = { path?: string; name: string; width: number; height: number; colorMode: ColorMode };
+export type CreateArgs = { path?: string; name: string; width: number; height: number; colorMode: ColorMode; bleed?: Bleed; artboards?: ArtboardsSpec };
 export type SaveOptions = { saveAs?: string; force?: boolean; overwrite?: boolean; copy?: boolean };
 
 type StateResult = {
@@ -323,6 +323,8 @@ export class DocStore {
         width: args.width,
         height: args.height,
         colorMode: args.colorMode,
+        ...(args.bleed ? { bleed: args.bleed } : {}),
+        ...(args.artboards ? { artboards: args.artboards } : {}),
       });
     } catch (e) {
       if (!this.tabs.some((t) => t.path === canonical)) this.hub.unsubscribe(canonical);

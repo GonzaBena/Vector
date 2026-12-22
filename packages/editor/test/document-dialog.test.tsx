@@ -67,6 +67,67 @@ describe("DocumentDialog and compact sidebar document summary", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("sets the bleed per side, with the lock keeping the four equal, and clears it", async () => {
+    const { store } = mount([], { width: 100, height: 80 });
+    fireEvent.click(screen.getByRole("button", { name: "Editar documento" }));
+    const dialog = screen.getByRole("dialog", { name: "Propiedades del documento" });
+    const side = (n: string) => within(dialog).getByLabelText(`Sangrado ${n}`) as HTMLInputElement;
+    const lock = within(dialog).getByRole("button", { name: "Sangrado uniforme" });
+    expect(lock.getAttribute("aria-pressed")).toBe("true");
+
+    // Locked: one side drives all four.
+    fireEvent.change(side("arriba"), { target: { value: "3" } });
+    expect(["arriba", "derecha", "abajo", "izquierda"].map((n) => side(n).value)).toEqual(["3", "3", "3", "3"]);
+
+    // Unlocked: each side on its own.
+    fireEvent.click(lock);
+    expect(lock.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.change(side("derecha"), { target: { value: "5" } });
+    expect(side("izquierda").value).toBe("3");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Aplicar" }));
+    await waitFor(() => expect(store.doc.bleed).toEqual({ top: 3, right: 5, bottom: 3, left: 3 }));
+
+    // Back to zero everywhere removes it.
+    fireEvent.click(screen.getByRole("button", { name: "Editar documento" }));
+    const d2 = screen.getByRole("dialog", { name: "Propiedades del documento" });
+    expect(within(d2).getByRole("button", { name: "Sangrado uniforme" }).getAttribute("aria-pressed")).toBe("false");
+    for (const n of ["arriba", "derecha", "abajo", "izquierda"]) {
+      fireEvent.change(within(d2).getByLabelText(`Sangrado ${n}`), { target: { value: "0" } });
+    }
+    fireEvent.click(within(d2).getByRole("button", { name: "Aplicar" }));
+    await waitFor(() => expect(store.doc.bleed).toBeUndefined());
+  });
+
+  it("manages artboards: add, rename, resize and remove, each at once", async () => {
+    const { store } = mount([], { width: 100, height: 80 });
+    fireEvent.click(screen.getByRole("button", { name: "Editar documento" }));
+    const dialog = screen.getByRole("dialog", { name: "Propiedades del documento" });
+    const list = () => within(within(dialog).getByRole("list", { name: "Mesas de trabajo" }));
+    expect(list().getAllByRole("listitem")).toHaveLength(1);
+    // The only artboard can't be removed, and it is the page: its size isn't edited here.
+    expect((list().getByRole("button", { name: "Eliminar la mesa 1" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(list().queryByLabelText("Ancho de la mesa 1")).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Nueva mesa" }));
+    await waitFor(() => expect(store.doc.artboards).toHaveLength(2));
+    expect(store.doc.artboards[1]).toMatchObject({ name: "Mesa 2", x: 120, y: 0, width: 100, height: 80 });
+
+    const name = list().getByLabelText("Nombre de la mesa 2") as HTMLInputElement;
+    fireEvent.change(name, { target: { value: "Lomo" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(store.doc.artboards[1]!.name).toBe("Lomo"));
+
+    const ancho = list().getByLabelText("Ancho de la mesa 2");
+    fireEvent.change(ancho, { target: { value: "35,5" } });
+    fireEvent.blur(ancho);
+    await waitFor(() => expect(store.doc.artboards[1]!.width).toBe(35.5));
+    expect(store.doc.page).toEqual({ width: 100, height: 80 });
+
+    fireEvent.click(list().getByRole("button", { name: "Eliminar la mesa 2" }));
+    await waitFor(() => expect(store.doc.artboards).toHaveLength(1));
+  });
+
   it("switches to interactive artboard tool via 'Editar hoja en lienzo'", () => {
     mount();
     fireEvent.click(screen.getByRole("button", { name: "Editar documento" }));

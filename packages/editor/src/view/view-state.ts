@@ -25,6 +25,8 @@ export type ViewSnapshot = {
   zoomMode: ZoomMode;
   /** Fixed anchor used when resizing the page numerically (defaults to top-left). */
   pageAnchor: PageAnchor;
+  /** The artboard the Artboard tool is working on (`null`: the first one; an id that is gone counts as `null`). */
+  activeArtboard: string | null;
   /** Snap to the page and to objects while dragging. */
   snap: boolean;
   /** Snap to the grid (and draw it). */
@@ -87,6 +89,7 @@ export class ViewState {
       tool: "select",
       zoomMode: "in",
       pageAnchor: "nw",
+      activeArtboard: null,
       snap: true,
       grid: false,
       prefs: prefs.getSnapshot(),
@@ -120,6 +123,10 @@ export class ViewState {
 
   setPageAnchor(pageAnchor: PageAnchor): void {
     if (pageAnchor !== this.snap.pageAnchor) this.update({ pageAnchor });
+  }
+
+  setActiveArtboard(activeArtboard: string | null): void {
+    if (activeArtboard !== this.snap.activeArtboard) this.update({ activeArtboard });
   }
 
   toggleRulers(): void {

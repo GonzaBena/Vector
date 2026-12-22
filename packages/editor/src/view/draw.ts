@@ -92,6 +92,48 @@ function scratchLayerFactory(ctx: CanvasRenderingContext2D): (width: number, hei
   };
 }
 
+const ARTBOARD_NAME_FONT = "500 11px Inter, sans-serif";
+const ARTBOARD_NAME_COLOR = "#9a9ea8";
+
+/** Each artboard's name above its top-left corner, only when there is more than one. */
+function drawArtboardNames(ctx: CanvasRenderingContext2D, doc: VectorDocument, viewport: Viewport): void {
+  if (doc.artboards.length < 2) return;
+  ctx.save();
+  ctx.font = ARTBOARD_NAME_FONT;
+  ctx.fillStyle = ARTBOARD_NAME_COLOR;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "bottom";
+  for (const a of doc.artboards) {
+    const at = viewport.toScreen({ x: a.x, y: a.y });
+    if (at.y < 14 || at.y > viewport.height + 14) continue;
+    ctx.fillText(a.name, Math.round(at.x), Math.round(at.y) - 6);
+  }
+  ctx.restore();
+}
+
+const BLEED_COLOR = "rgba(229, 96, 77, 0.9)";
+
+/** The bleed as a thin red rectangle around an artboard (screen space, behind the artwork). Nothing without a bleed. */
+function drawBleedOutline(
+  ctx: CanvasRenderingContext2D,
+  doc: VectorDocument,
+  a: { width: number; height: number },
+  origin: { x: number; y: number },
+  k: number,
+): void {
+  const b = doc.bleed;
+  if (!b || (b.top <= 0 && b.right <= 0 && b.bottom <= 0 && b.left <= 0)) return;
+  ctx.save();
+  ctx.strokeStyle = BLEED_COLOR;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([]);
+  // +0.5 so the 1 px line is crisp.
+  const x = Math.round(origin.x - b.left * k) + 0.5;
+  const y = Math.round(origin.y - b.top * k) + 0.5;
+  ctx.strokeRect(x, y, Math.round((a.width + b.left + b.right) * k), Math.round((a.height + b.top + b.bottom) * k));
+  ctx.restore();
+}
+
 /**
  * Paints the canvas: the #141518 surround, the page with its shadow, white, and the document
  * (references included) under the viewport transform. `dpr` is the canvas' devicePixelRatio: the
@@ -112,15 +154,19 @@ export function drawScene(
   ctx.fillRect(0, 0, viewport.width, viewport.height);
 
   const k = viewport.pxPerMm();
-  const origin = viewport.toScreen({ x: 0, y: 0 });
   ctx.save();
   ctx.shadowColor = PAGE_SHADOW.color;
   // Shadows ignore the transform: they are in backing-store pixels.
   ctx.shadowBlur = PAGE_SHADOW.blur * dpr;
   ctx.shadowOffsetY = PAGE_SHADOW.offsetY * dpr;
   ctx.fillStyle = "#ffffff";
-  ctx.fillRect(origin.x, origin.y, doc.page.width * k, doc.page.height * k);
+  for (const a of doc.artboards) {
+    const at = viewport.toScreen({ x: a.x, y: a.y });
+    ctx.fillRect(at.x, at.y, a.width * k, a.height * k);
+  }
   ctx.restore();
+  for (const a of doc.artboards) drawBleedOutline(ctx, doc, a, viewport.toScreen({ x: a.x, y: a.y }), k);
+  drawArtboardNames(ctx, doc, viewport);
 
   const images = new Map<string, unknown>(assets.images);
   for (const a of Object.values(doc.assets)) {
@@ -189,7 +235,7 @@ export function drawDocGuides(ctx: CanvasRenderingContext2D, guides: readonly { 
 export function drawGrid(
   ctx: CanvasRenderingContext2D,
   viewport: Viewport,
-  page: { width: number; height: number },
+  page: { x?: number; y?: number; width: number; height: number },
   gridMm = 5,
   majorEvery = 2,
 ): void {
@@ -197,7 +243,7 @@ export function drawGrid(
   const major = Math.max(2, Math.round(majorEvery));
   const k = viewport.pxPerMm();
   const fine = step * k >= GRID_MIN_PX;
-  const o = viewport.toScreen({ x: 0, y: 0 });
+  const o = viewport.toScreen({ x: page.x ?? 0, y: page.y ?? 0 });
   const w = page.width * k;
   const h = page.height * k;
   const lines = (color: string, keep: (i: number) => boolean) => {

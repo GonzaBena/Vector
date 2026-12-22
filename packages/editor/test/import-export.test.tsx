@@ -28,9 +28,24 @@ function fakeApi(tree: Record<string, DirEntry[]>, pages: { width: number; heigh
   } satisfies FileApi;
 }
 
-async function setup(opts: { tree?: Record<string, DirEntry[]>; pages?: { width: number; height: number }[]; width?: number; height?: number } = {}) {
+async function setup(
+  opts: {
+    tree?: Record<string, DirEntry[]>;
+    pages?: { width: number; height: number }[];
+    width?: number;
+    height?: number;
+    bleed?: { top: number; right: number; bottom: number; left: number };
+    extraArtboards?: { id: string; name: string; x: number; y: number; width: number; height: number }[];
+  } = {},
+) {
   const { store, hub } = fakeStore();
-  hub.document = createDocument({ name: "Caja", width: opts.width ?? 297, height: opts.height ?? 210 });
+  hub.document = createDocument({
+    name: "Caja",
+    width: opts.width ?? 297,
+    height: opts.height ?? 210,
+    ...(opts.bleed ? { bleed: opts.bleed } : {}),
+  });
+  hub.document.artboards.push(...(opts.extraArtboards ?? []));
   await store.open(hub.path);
   const api = fakeApi(opts.tree ?? { [HOME]: [] }, opts.pages);
   const flows = new FileFlows(store, api);
@@ -239,6 +254,61 @@ describe("exportar", () => {
     expect(String(req.outPath)).toMatch(/\.png$/);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(notices).toContainEqual({ kind: "exported", path: "/tmp/caja.png", bytes: 1_200_000 });
+  });
+
+  it("with several artboards: PDF picks pages (omitted when all), SVG and PNG pick one", async () => {
+    const lomo = { id: "lomo", name: "Lomo", x: 320, y: 0, width: 50, height: 80 };
+    const s = await renderExport({ extraArtboards: [lomo] });
+    const spy = vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) =>
+      (op.op === "export" ? { outPath: "/tmp/x", bytes: 10 } : { summary: {} }) as never,
+    );
+    const exportBtn = () => within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement;
+    await waitFor(() => expect(exportBtn().disabled).toBe(false));
+    expect(within(s.d).getByText("2 páginas, una por mesa.")).toBeTruthy();
+
+    fireEvent.change(within(s.d).getByLabelText("Nombre"), { target: { value: "lomo.pdf" } });
+    fireEvent.click(within(s.d).getByLabelText("Exportar Mesa 1"));
+    expect(within(s.d).getByText("1 página, una por mesa.")).toBeTruthy();
+    fireEvent.click(exportBtn());
+    await waitFor(() => expect(exportCalls({ request: spy })).toHaveLength(1));
+    expect(exportCalls({ request: spy })[0]!.artboards).toEqual(["lomo"]);
+
+    cleanup(); // a finished export closes the dialog
+    const t = await renderExport({ extraArtboards: [lomo] });
+    fireEvent.click(within(t.d).getByLabelText("Exportar Mesa 1"));
+    fireEvent.click(within(t.d).getByLabelText("Exportar Lomo"));
+    expect(within(t.d).getByText("Elegí al menos una mesa.")).toBeTruthy();
+    expect((within(t.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(within(t.d).getByRole("radio", { name: "PNG" }));
+    fireEvent.click(within(t.d).getByRole("radio", { name: "Exportar Lomo" }));
+    fireEvent.click(within(t.d).getByRole("radio", { name: "300 dpi" }));
+    expect(within(t.d).getByText("591 × 945 px")).toBeTruthy();
+  });
+
+  it("offers the bleed only when the document has one, and sends includeBleed and cropMarks for PDF", async () => {
+    const plain = await renderExport();
+    expect(within(plain.d).queryByLabelText("Incluir sangrado")).toBeNull();
+    cleanup();
+
+    const s = await renderExport({ bleed: { top: 3, right: 3, bottom: 3, left: 3 } });
+    const spy = vi.spyOn(s.hub, "request").mockImplementation(async (op: Record<string, unknown>) =>
+      (op.op === "export" ? { outPath: "/tmp/Caja.pdf", bytes: 10 } : { summary: {} }) as never,
+    );
+    const withBleed = within(s.d).getByLabelText("Incluir sangrado") as HTMLInputElement;
+    expect(withBleed.checked).toBe(true);
+    fireEvent.click(within(s.d).getByLabelText("Marcas de corte"));
+    fireEvent.change(within(s.d).getByLabelText("Nombre"), { target: { value: "otro.pdf" } });
+    await waitFor(() => expect((within(s.d).getByRole("button", { name: "Exportar" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(s.d).getByRole("button", { name: "Exportar" }));
+    await waitFor(() => expect(exportCalls({ request: spy })).toHaveLength(1));
+    expect(exportCalls({ request: spy })[0]).toMatchObject({ format: "pdf", includeBleed: true, cropMarks: true });
+
+    // PNG has no bleed option.
+    cleanup();
+    const p = await renderExport({ bleed: { top: 1, right: 1, bottom: 1, left: 1 } });
+    fireEvent.click(within(p.d).getByRole("radio", { name: "PNG" }));
+    expect(within(p.d).queryByLabelText("Incluir sangrado")).toBeNull();
   });
 
   it("an existing name asks first; Cancelar sends nothing", async () => {

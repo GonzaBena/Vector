@@ -31,6 +31,7 @@ function makeToolEnv(doc: VectorDocument, opts: { snap?: boolean } = {}) {
   if (opts.snap === false) view.toggleSnap();
   let overlay: Overlay | null = null;
   let activeTool = "artboard";
+  let activeArtboard: string | null = null;
 
   const ctx: ToolContext = {
     store: store as unknown as DocStore,
@@ -43,6 +44,10 @@ function makeToolEnv(doc: VectorDocument, opts: { snap?: boolean } = {}) {
     snapper: (exclude) => new Snapper(store.getSnapshot().document!, exclude, viewport, view.getSnapshot(), measureFrame),
     setTool: (id) => {
       activeTool = id;
+    },
+    activeArtboard: () => activeArtboard,
+    setActiveArtboard: (id) => {
+      activeArtboard = id;
     },
   };
 
@@ -64,6 +69,7 @@ function makeToolEnv(doc: VectorDocument, opts: { snap?: boolean } = {}) {
     pt,
     getOverlay: () => overlay,
     getActiveTool: () => activeTool,
+    getActiveArtboard: () => activeArtboard,
   };
 }
 
@@ -218,5 +224,90 @@ describe("ContextBar and PropertiesPanel document editing", () => {
     await settle();
     expect(store.getSnapshot().document!.page).toEqual({ width: 30, height: 20 });
     expect(store.getSnapshot().document!.layers[0]!.children[0]!.transform).toMatchObject({ x: 0, y: 0 });
+  });
+});
+
+describe("artboardTool with several artboards", () => {
+  const tf = (x: number, y: number) => ({ x, y, rotation: 0, scaleX: 1, scaleY: 1 });
+  function multi() {
+    const doc = createDocument({ width: 100, height: 50 });
+    doc.artboards[0]!.name = "Frente";
+    doc.artboards.push({ id: "b", name: "Lomo", x: 150, y: 0, width: 60, height: 50 });
+    doc.layers[0]!.children.push(
+      createRect({ id: "in-front", width: 10, height: 10, transform: tf(10, 10) }),
+      createRect({ id: "in-lomo", width: 10, height: 10, transform: tf(160, 10) }),
+    );
+    return makeToolEnv(doc, { snap: false });
+  }
+  const doc = (env: ReturnType<typeof multi>) => env.store.getSnapshot().document!;
+
+  it("shows the active artboard by name and a click inside another one activates it", () => {
+    const env = multi();
+    expect(env.tool.overlay?.(env.ctx)?.artboard).toEqual({ box: { x: 0, y: 0, width: 100, height: 50 }, title: "Frente · 100 × 50 mm" });
+    env.tool.onPointerDown(env.pt({ x: 180, y: 25 }), env.ctx);
+    env.tool.onPointerUp(env.pt({ x: 180, y: 25 }), env.ctx);
+    expect(env.getActiveArtboard()).toBe("b");
+    expect(env.tool.overlay?.(env.ctx)?.artboard).toEqual({ box: { x: 150, y: 0, width: 60, height: 50 }, title: "Lomo · 60 × 50 mm" });
+    // Empty canvas between artboards keeps the selection.
+    env.tool.onPointerDown(env.pt({ x: 125, y: 25 }), env.ctx);
+    env.tool.onPointerUp(env.pt({ x: 125, y: 25 }), env.ctx);
+    expect(env.getActiveArtboard()).toBe("b");
+  });
+
+  it("dragging an artboard moves it with its artwork; Alt moves it alone; the first one stays", async () => {
+    const env = multi();
+    env.tool.onPointerDown(env.pt({ x: 180, y: 25 }), env.ctx);
+    env.tool.onPointerMove(env.pt({ x: 210, y: 35 }), env.ctx);
+    expect(env.getOverlay()?.artboard?.box).toMatchObject({ x: 180, y: 10 });
+    env.tool.onPointerUp(env.pt({ x: 210, y: 35 }), env.ctx);
+    await settle();
+    expect(doc(env).artboards[1]).toMatchObject({ x: 180, y: 10 });
+    expect(doc(env).layers[0]!.children[1]!.transform).toMatchObject({ x: 190, y: 20 });
+    expect(doc(env).layers[0]!.children[0]!.transform).toMatchObject({ x: 10, y: 10 });
+
+    env.tool.onPointerDown(env.pt({ x: 200, y: 30 }, { alt: true }), env.ctx);
+    env.tool.onPointerMove(env.pt({ x: 200, y: 60 }, { alt: true }), env.ctx);
+    env.tool.onPointerUp(env.pt({ x: 200, y: 60 }, { alt: true }), env.ctx);
+    await settle();
+    expect(doc(env).artboards[1]).toMatchObject({ x: 180, y: 40 });
+    expect(doc(env).layers[0]!.children[1]!.transform).toMatchObject({ x: 190, y: 20 });
+
+    // Dragging inside the first artboard only selects it.
+    env.tool.onPointerDown(env.pt({ x: 50, y: 25 }), env.ctx);
+    env.tool.onPointerMove(env.pt({ x: 90, y: 45 }), env.ctx);
+    env.tool.onPointerUp(env.pt({ x: 90, y: 45 }), env.ctx);
+    await settle();
+    expect(env.getActiveArtboard()).toBe(doc(env).artboards[0]!.id);
+    expect(doc(env).artboards[0]).toMatchObject({ x: 0, y: 0 });
+  });
+
+  it("resizing a later artboard changes it, not the page", async () => {
+    const env = multi();
+    env.tool.onPointerDown(env.pt({ x: 180, y: 25 }), env.ctx); // select Lomo
+    env.tool.onPointerUp(env.pt({ x: 180, y: 25 }), env.ctx);
+    env.tool.onPointerDown(env.pt({ x: 210, y: 50 }), env.ctx); // its SE handle
+    env.tool.onPointerMove(env.pt({ x: 240, y: 80 }), env.ctx);
+    expect(env.getOverlay()?.artboard?.label).toBe("90 × 80 mm");
+    env.tool.onPointerUp(env.pt({ x: 240, y: 80 }), env.ctx);
+    await settle();
+    expect(doc(env).artboards[1]).toMatchObject({ x: 150, y: 0, width: 90, height: 80 });
+    expect(doc(env).page).toEqual({ width: 100, height: 50 });
+  });
+
+  it("the context menu adds an artboard (and activates it) or removes the active one", async () => {
+    const env = multi();
+    const entries = () => env.tool.contextItems!(env.pt({ x: 5, y: 5 }), env.ctx)!.filter((e) => "id" in e) as { id: string; disabled?: boolean; run(): void }[];
+    entries().find((e) => e.id === "artboard.add")!.run();
+    await settle();
+    expect(doc(env).artboards.map((a) => a.name)).toEqual(["Frente", "Lomo", "Mesa 3"]);
+    expect(env.getActiveArtboard()).toBe(doc(env).artboards[2]!.id);
+
+    entries().find((e) => e.id === "artboard.remove")!.run();
+    await settle();
+    expect(doc(env).artboards.map((a) => a.name)).toEqual(["Frente", "Lomo"]);
+
+    const single = makeToolEnv(createDocument({ width: 10, height: 10 }));
+    const rm = (single.tool.contextItems!(single.pt({ x: 1, y: 1 }), single.ctx) as { id: string; disabled?: boolean }[]).find((e) => e.id === "artboard.remove");
+    expect(rm?.disabled).toBe(true);
   });
 });

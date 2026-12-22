@@ -1,3 +1,4 @@
+import { artboardsBounds } from "@vector/core";
 import { SECTION_IDS, SECTION_LABELS } from "../view/layout-state";
 import { zoomStep } from "../view/viewport";
 import type { ViewState } from "../view/view-state";
@@ -33,7 +34,7 @@ export function registerViewActions(r: ActionRegistry): void {
       enabled: hasDoc,
       run: ({ view, store }) => {
         const doc = store.displayDocument;
-        if (doc) view.viewport.fit(doc.page);
+        if (doc) view.viewport.fitRect(artboardsBounds(doc));
       },
     },
     {

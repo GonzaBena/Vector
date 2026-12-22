@@ -1,8 +1,11 @@
 import { useRef, useState } from "react";
 import {
+  addArtboardCommands,
   fitPageToContentCommands,
+  removeArtboardCommands,
   PAGE_ANCHORS,
   resizePageAnchorCommands,
+  type Bleed,
   type ColorMode,
   type PageAnchor,
 } from "@vector/core";
@@ -12,6 +15,7 @@ import { useDocSnapshot, useDocStore } from "../../doc/store-context";
 import { execGuardedEdit } from "../../edit/run-edit";
 import { measureFrame, type MeasureText } from "../../tools/types";
 import type { ViewState } from "../../view/view-state";
+import { BleedFields, hasBleed, NO_BLEED, sameBleed } from "../BleedFields";
 import { Field } from "../Field";
 import { formatLength, size } from "../fields";
 import { matchingPresetId, PAGE_PRESETS } from "../page-presets";
@@ -50,6 +54,8 @@ export function DocumentDialog({ flows, view, measure }: Props) {
   const [height, setHeight] = useState(() => formatLength(doc?.page.height ?? 210));
   const [anchor, setAnchor] = useState<PageAnchor>(() => view.getSnapshot().pageAnchor);
   const [mode, setMode] = useState<ColorMode>(() => doc?.colorMode ?? "rgb");
+  const [bleed, setBleed] = useState<Bleed>(() => doc?.bleed ?? NO_BLEED);
+  const [bleedOk, setBleedOk] = useState(true);
 
   // Keep synchronous mirror so Enter in a Field commits and applies in the same event.
   const typed = useRef({ width, height });
@@ -60,7 +66,7 @@ export function DocumentDialog({ flows, view, measure }: Props) {
 
   const w = size.parse(width);
   const h = size.parse(height);
-  const ok = doc !== null && w !== null && w > 0 && h !== null && h > 0;
+  const ok = doc !== null && w !== null && w > 0 && h !== null && h > 0 && bleedOk;
   const preset = ok ? matchingPresetId({ width: w, height: h }) : "custom";
   const modeChanged = doc !== null && mode !== doc.colorMode;
 
@@ -72,6 +78,9 @@ export function DocumentDialog({ flows, view, measure }: Props) {
     const sizeChanged = Math.abs(nw - doc.page.width) > 1e-6 || Math.abs(nh - doc.page.height) > 1e-6;
     if (sizeChanged) {
       await execGuardedEdit(store, (d) => resizePageAnchorCommands(d, nw, nh, anchor), "Tamaño de página");
+    }
+    if (!sameBleed(bleed, doc.bleed)) {
+      await execGuardedEdit(store, () => [{ type: "updateDocument", patch: { bleed: hasBleed(bleed) ? bleed : null } }], "Sangrado");
     }
     if (mode !== doc.colorMode) {
       await convertColorMode(store, mode);
@@ -236,6 +245,14 @@ export function DocumentDialog({ flows, view, measure }: Props) {
             </div>
           </div>
 
+          <ArtboardsCard />
+
+          <div className="dlg-card">
+            <div className="dlg-card-title">Sangrado</div>
+            <BleedFields value={bleed} onChange={setBleed} onValidity={setBleedOk} />
+            <span className="hint">Zona más allá del borde de corte; se incluye al exportar con sangrado.</span>
+          </div>
+
           <div className="dlg-card">
             <div className="dlg-card-title">Modo de color</div>
             <div className="seg-group" role="group" aria-label="Modo de color">
@@ -260,5 +277,91 @@ export function DocumentDialog({ flows, view, measure }: Props) {
         </div>
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * The document's artboards: add, rename, resize and remove. Each change is its own undo step and is
+ * applied at once (the first artboard is the page: its size is edited in "Tamaño de página").
+ */
+function ArtboardsCard() {
+  const store = useDocStore();
+  const { document: doc } = useDocSnapshot();
+  if (doc === null) return null;
+  const several = doc.artboards.length > 1;
+  const patch = (id: string, p: { name?: string; width?: number; height?: number }, label: string) =>
+    void execGuardedEdit(store, () => [{ type: "updateArtboard", id, patch: p }], label);
+  return (
+    <div className="dlg-card">
+      <div className="prop-row">
+        <span className="dlg-card-title">Mesas de trabajo</span>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => void execGuardedEdit(store, (d) => addArtboardCommands(d), "Nueva mesa")}
+        >
+          Nueva mesa
+        </button>
+      </div>
+      <ul className="artboard-list" aria-label="Mesas de trabajo">
+        {doc.artboards.map((a, i) => (
+          <li key={a.id} className="artboard-row">
+            <input
+              className="vin"
+              aria-label={`Nombre de la mesa ${i + 1}`}
+              defaultValue={a.name}
+              spellCheck={false}
+              onBlur={(e) => {
+                const name = e.currentTarget.value.trim();
+                if (name === "") e.currentTarget.value = a.name;
+                else if (name !== a.name) patch(a.id, { name }, "Renombrar mesa");
+              }}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+            />
+            {i === 0 ? (
+              <span className="hint artboard-size">
+                {formatLength(a.width)} × {formatLength(a.height)} mm · página
+              </span>
+            ) : (
+              <>
+                <Field
+                  label={`Ancho de la mesa ${i + 1}`}
+                  number={size}
+                  value={formatLength(a.width)}
+                  onCommit={(t) => {
+                    const n = size.parse(t);
+                    if (n === null || n <= 0) return false;
+                    patch(a.id, { width: n }, "Tamaño de mesa");
+                    return true;
+                  }}
+                />
+                <Field
+                  label={`Alto de la mesa ${i + 1}`}
+                  number={size}
+                  value={formatLength(a.height)}
+                  onCommit={(t) => {
+                    const n = size.parse(t);
+                    if (n === null || n <= 0) return false;
+                    patch(a.id, { height: n }, "Tamaño de mesa");
+                    return true;
+                  }}
+                />
+              </>
+            )}
+            <button
+              type="button"
+              className="btn"
+              aria-label={`Eliminar la mesa ${i + 1}`}
+              title="Eliminar mesa (el arte queda en el lienzo)"
+              disabled={!several}
+              onClick={() => void execGuardedEdit(store, (d) => removeArtboardCommands(d, a.id), "Eliminar mesa")}
+            >
+              ×
+            </button>
+          </li>
+        ))}
+      </ul>
+      {several && <span className="hint">Las mesas nuevas comparten las capas del documento.</span>}
+    </div>
   );
 }

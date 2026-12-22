@@ -219,7 +219,8 @@ describe("Vector Cloud UI", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Nuevo…/ }));
     const d = await screen.findByRole("dialog", { name: "Nuevo documento" });
 
-    // Pick global template chip (no folder/cloud picker in Nuevo; destination is chosen on first Save)
+    // Global templates live in the Plantillas tab (no folder/cloud picker in Nuevo; destination is chosen on first Save)
+    fireEvent.click(within(d).getByRole("tab", { name: "Plantillas" }));
     const chip = await within(d).findByRole("option", { name: /funko-base/ });
     fireEvent.click(chip);
     fireEvent.change(within(d).getByLabelText("Nombre"), { target: { value: "caja-07" } });
