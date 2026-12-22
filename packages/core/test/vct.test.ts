@@ -67,10 +67,10 @@ describe("vct", () => {
     f.assets.set("b0", new Uint8Array([5]));
     const z = unzipSync(writeVct(f));
     expect(Object.keys(z)).toEqual(["document.json", "assets/a1.png", "assets/b0.ttf", "preview.png"]);
-    expect(strFromU8(z["document.json"]!)).toContain('\n  "formatVersion": 1');
+    expect(strFromU8(z["document.json"]!)).toContain('\n  "formatVersion": 2');
   });
   it("newer version", () => {
-    const d = { ...sample().document, formatVersion: 2 };
+    const d = { ...sample().document, formatVersion: 3 };
     expect(codeOf(() => readVct(zipOf(d)))).toBe("UNSUPPORTED_VERSION");
     const { formatVersion: _omit, ...noVer } = sample().document;
     expect(codeOf(() => readVct(zipOf(noVer)))).toBe("UNSUPPORTED_VERSION");
@@ -96,9 +96,11 @@ describe("vct", () => {
     expect(r.preview).toBeUndefined();
   });
   it("migrate runs chain", () =>
-    expect(migrate({ formatVersion: 0, a: 1 }, { 0: (r) => ({ ...r, formatVersion: 1, b: 2 }) })).toEqual({ formatVersion: 1, a: 1, b: 2 }));
+    expect(
+      migrate({ formatVersion: 0, a: 1 }, { 0: (r) => ({ ...r, formatVersion: 1, b: 2 }), 1: (r) => ({ ...r, formatVersion: 2, c: 3 }) }),
+    ).toEqual({ formatVersion: 2, a: 1, b: 2, c: 3 }));
   it("migrate missing step", () => {
-    expect(CURRENT_FORMAT_VERSION).toBe(1);
+    expect(CURRENT_FORMAT_VERSION).toBe(2);
     expect(codeOf(() => migrate({ formatVersion: 0 }, {}))).toBe("UNSUPPORTED_VERSION");
   });
   it("newFromTemplate", () => {

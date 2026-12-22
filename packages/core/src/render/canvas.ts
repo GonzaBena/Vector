@@ -34,6 +34,8 @@ export type RenderOptions = {
   includeReferences?: boolean;
   /** Page background painted before everything else. */
   background?: Color | null;
+  /** Where the background goes, in canvas mm (default: the page, the first artboard). */
+  backgroundBox?: { x: number; y: number; width: number; height: number };
   /** Fallback font library used when a text's family is missing (only when `allowMissingFonts` is true). */
   fallbackFont?: FontLibrary;
   /** When true, missing fonts do not throw: fallbackFont or a dashed frame placeholder is drawn. Default false. */
@@ -667,13 +669,17 @@ export function renderToContext(ctx: Render2DContext, doc: VectorDocument, opts:
   try {
     const bg = opts.background;
     if (bg) {
-      const { width: w, height: h } = resolved.page;
+      const box = opts.backgroundBox ?? { x: 0, y: 0, width: resolved.page.width, height: resolved.page.height };
+      const x0 = box.x;
+      const y0 = box.y;
+      const x1 = box.x + box.width;
+      const y1 = box.y + box.height;
       save(c);
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(w, 0);
-      ctx.lineTo(w, h);
-      ctx.lineTo(0, h);
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y0);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x0, y1);
       ctx.closePath();
       ctx.globalAlpha = bg.a;
       ctx.fillStyle = opaqueCss(bg);

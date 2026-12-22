@@ -1,6 +1,8 @@
 import { convertColor, rgb, type ColorMode } from "../color";
 import { newId } from "./id";
+import { layoutArtboards, type ArtboardLayoutSpec } from "./artboard-layout";
 import type {
+  Bleed,
   EllipseNode,
   GroupNode,
   ImageNode,
@@ -137,13 +139,18 @@ export function createLayer(name: string): Layer {
 }
 
 export function createDocument(
-  opts: { name?: string; width?: number; height?: number; colorMode?: ColorMode } = {},
+  opts: { name?: string; width?: number; height?: number; colorMode?: ColorMode; bleed?: Bleed; artboards?: ArtboardLayoutSpec } = {},
 ): VectorDocument {
+  const id = newId();
+  const width = opts.width ?? 210;
+  const height = opts.height ?? 297;
   return {
-    formatVersion: 1,
-    id: newId(),
+    formatVersion: 2,
+    id,
     name: opts.name ?? "Sin título",
-    page: { width: opts.width ?? 210, height: opts.height ?? 297 },
+    page: { width, height },
+    artboards: layoutArtboards(width, height, opts.artboards ?? { count: 1 }),
+    ...(opts.bleed ? { bleed: { ...opts.bleed } } : {}),
     colorMode: opts.colorMode ?? "rgb",
     isTemplate: false,
     layers: [createLayer("Capa 1")],

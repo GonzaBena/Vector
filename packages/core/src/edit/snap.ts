@@ -392,6 +392,16 @@ export function snapTargets(
   const points: SnapAnchor[] = [{ x: pageCenter.x, y: pageCenter.y, kind: "center", ownerCenter: pageCenter }];
   const segments: SnapSegment[] = [];
 
+  // The other artboards snap like the page: edges and center (the first one is the page above).
+  for (const a of doc.artboards.slice(1)) {
+    const c: Point = { x: a.x + a.width / 2, y: a.y + a.height / 2 };
+    x.push(a.x, c.x, a.x + a.width);
+    y.push(a.y, c.y, a.y + a.height);
+    xLines.push({ at: a.x, role: "page" }, { at: c.x, role: "center", ownerCenter: c }, { at: a.x + a.width, role: "page" });
+    yLines.push({ at: a.y, role: "page" }, { at: c.y, role: "center", ownerCenter: c }, { at: a.y + a.height, role: "page" });
+    points.push({ x: c.x, y: c.y, kind: "center", ownerCenter: c });
+  }
+
   if (options?.includeGuides !== false) {
     for (const g of doc.guides ?? []) {
       if (g.axis === "x") {

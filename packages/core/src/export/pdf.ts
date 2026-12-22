@@ -25,6 +25,7 @@ import {
   setLineJoin,
   setLineWidth,
   setStrokingCmykColor,
+  setStrokingGrayscaleColor,
   setStrokingRgbColor,
   stroke,
   PDFDict,
@@ -36,7 +37,7 @@ import { cmykToRgb, rgbToCmyk, type Color } from "../color";
 import { subpathsBounds } from "../geometry/bounds";
 import { applyToPoint, fromTransform, IDENTITY, invert, multiply, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
-import type { Gradient, GroupNode, ImageNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
+import type { Artboard, Gradient, GroupNode, ImageNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import type { TextLayout } from "../text/layout";
 import { hasActiveEffects } from "../render/effects";
 import { linearGradientCoords, radialGradientCoords, sortedStops } from "../render/gradient";
@@ -56,6 +57,7 @@ import {
   type PdfColorSpaceKind,
   type PdfIccProfile,
 } from "./pdf-x4";
+import { MARK_GAP_MM, MARK_LENGTH_MM, MARK_WIDTH_PT, outputMargins } from "./bleed";
 import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT, type EffectRaster, type ExportOptions } from "./svg";
 
 const PT_PER_MM = 72 / 25.4;
@@ -107,8 +109,10 @@ type Ctx = {
   resources: PDFRef | null;
   /** ExtGState resource name per "ca CA" key. */
   gstates: Map<string, PDFName>;
-  /** XObject resource name per asset id. */
+  /** XObject resource name per asset id (this page). */
   images: Map<string, PDFName>;
+  /** Embedded image per asset id, shared by every page of the document. */
+  sharedImages: Map<string, PDFRef>;
   /** Counter for unique Shading resource names (`SH1`, `SH2`, ...). */
   shadingCount?: number;
   /** Present when exporting PDF/X-4:2008. */
@@ -431,7 +435,11 @@ async function imageName(node: ImageNode, ctx: Ctx): Promise<PDFName> {
   if (mime !== "image/png" && mime !== "image/jpeg" && mime !== "image/webp") {
     throw new ExportError("UNSUPPORTED_ASSET", `asset "${node.asset}" has unsupported mime "${mime ?? "unknown"}"`);
   }
-  const ref = await embedRasterXObject(bytes, mime, ctx);
+  let ref = ctx.sharedImages.get(node.asset);
+  if (!ref) {
+    ref = await embedRasterXObject(bytes, mime, ctx);
+    ctx.sharedImages.set(node.asset, ref);
+  }
   const name = ctx.page.node.newXObject("Im", ref);
   ctx.images.set(node.asset, name);
   return name;
@@ -564,8 +572,36 @@ async function renderGroup(g: GroupNode, ctx: Ctx, own: number): Promise<void> {
   ctx.ops.push(popGraphicsState());
 }
 
+/** Crop marks at the four trim corners, outside the bleed (default page space, pt, y up). */
+function cropMarkOps(m: ReturnType<typeof outputMargins>, width: number, height: number): PDFOperator[] {
+  const mm = (v: number) => v * PT_PER_MM;
+  const left = mm(m.left);
+  const right = mm(m.left + width);
+  const bottom = mm(m.bottom);
+  const top = mm(m.bottom + height);
+  const out: PDFOperator[] = [pushGraphicsState(), setStrokingGrayscaleColor(0), setLineWidth(MARK_WIDTH_PT)];
+  const line = (x1: number, y1: number, x2: number, y2: number) => out.push(moveTo(x1, y1), lineTo(x2, y2), stroke());
+  const gap = (side: number) => mm(side + MARK_GAP_MM);
+  const len = mm(MARK_LENGTH_MM);
+  for (const [x, edgeBleed, dirX] of [
+    [left, m.bleed.left, -1],
+    [right, m.bleed.right, 1],
+  ] as const) {
+    for (const [y] of [[bottom], [top]] as const) line(x + dirX * gap(edgeBleed), y, x + dirX * (gap(edgeBleed) + len), y);
+  }
+  for (const [y, edgeBleed, dirY] of [
+    [bottom, m.bleed.bottom, -1],
+    [top, m.bleed.top, 1],
+  ] as const) {
+    for (const [x] of [[left], [right]] as const) line(x, y + dirY * gap(edgeBleed), x, y + dirY * (gap(edgeBleed) + len));
+  }
+  out.push(popGraphicsState());
+  return out;
+}
+
 /**
- * Renders the resolved document as a one-page vector PDF (CMYK stays CMYK, text as outlines).
+ * Renders the resolved document as a vector PDF, one page per artboard (all of them, or the ones in
+ * `opts.artboards`), with CMYK staying CMYK and text as outlines.
  *
  * Throws ExportError: MISSING_ASSET / UNSUPPORTED_ASSET for image bytes, MISSING_FONT for printable
  * text whose font can't be matched. Other resolve issues (missing_variable, type_mismatch,
@@ -586,25 +622,16 @@ export async function exportPdf(doc: VectorDocument, opts: ExportOptions): Promi
   pdf.setCreator("Vector");
   pdf.setCreationDate(now);
   pdf.setModificationDate(now);
-  const { width, height } = resolved.page;
-  const widthPt = width * PT_PER_MM;
-  const heightPt = height * PT_PER_MM;
-  const page = pdf.addPage([widthPt, heightPt]);
+  const artboards = selectArtboards(resolved, opts.artboards);
+  const m = outputMargins(resolved, opts);
+  const sharedImages = new Map<string, PDFRef>();
 
   let pdfX4: PdfX4State | undefined;
+  let intentRef: PDFRef | undefined;
   if (isX4 && pdfOpts?.outputIntent) {
     const intent = pdfOpts.outputIntent;
-    const intentRef = embedIccProfile(pdf, intent);
+    intentRef = embedIccProfile(pdf, intent);
     attachOutputIntent(pdf, intent, intentRef);
-    page.setTrimBox(0, 0, widthPt, heightPt);
-    page.node.set(
-      PDFName.of("Group"),
-      pdf.context.obj({
-        Type: PDFName.of("Group"),
-        S: PDFName.of("Transparency"),
-        CS: PDFName.of(intent.space === "cmyk" ? "DeviceCMYK" : "DeviceRGB"),
-      }),
-    );
     const idHex = generatePdfIdHex(`${resolved.id}|${resolved.name}|${formatXmpDate(now)}`);
     setPdfX4InfoAndId(pdf, idHex);
     attachPdfX4Xmp(pdf, {
@@ -623,27 +650,78 @@ export async function exportPdf(doc: VectorDocument, opts: ExportOptions): Promi
     };
   }
 
-  const ctx: Ctx = {
-    opts,
-    doc: resolved,
-    layouts,
-    pdf,
-    page,
-    ops: [],
-    ctm: IDENTITY,
-    resources: null,
-    gstates: new Map(),
-    images: new Map(),
-    ...(pdfX4 ? { pdfX4 } : {}),
-  };
-  pushMatrix([PT_PER_MM, 0, 0, -PT_PER_MM, 0, heightPt], ctx);
-  for (const layer of resolved.layers) {
-    if (!layer.visible) continue;
-    for (const n of layer.children) await renderNode(n, ctx, 1);
+  // One PDF page per artboard, in document order. The artwork is drawn in canvas coordinates, shifted
+  // so the artboard's top-left lands on the trim box.
+  for (const a of artboards) {
+    const widthPt = a.width * PT_PER_MM;
+    const heightPt = a.height * PT_PER_MM;
+    // The media box is the artboard, or with `includeBleed` the artboard plus its bleed (and crop-mark slug).
+    const mediaW = (a.width + m.left + m.right) * PT_PER_MM;
+    const mediaH = (a.height + m.top + m.bottom) * PT_PER_MM;
+    const trimX = m.left * PT_PER_MM;
+    const trimY = m.bottom * PT_PER_MM; // PDF y points up
+    const page = pdf.addPage([mediaW, mediaH]);
+    const hasMargins = mediaW !== widthPt || mediaH !== heightPt;
+    if (hasMargins) {
+      page.setTrimBox(trimX, trimY, widthPt, heightPt);
+      const slug = m.left - m.bleed.left; // the same on every side
+      page.setBleedBox(
+        slug * PT_PER_MM,
+        slug * PT_PER_MM,
+        (a.width + m.bleed.left + m.bleed.right) * PT_PER_MM,
+        (a.height + m.bleed.top + m.bleed.bottom) * PT_PER_MM,
+      );
+    }
+    if (pdfX4 && pdfOpts?.outputIntent) {
+      if (!hasMargins) page.setTrimBox(0, 0, widthPt, heightPt);
+      page.node.set(
+        PDFName.of("Group"),
+        pdf.context.obj({
+          Type: PDFName.of("Group"),
+          S: PDFName.of("Transparency"),
+          CS: PDFName.of(pdfOpts.outputIntent.space === "cmyk" ? "DeviceCMYK" : "DeviceRGB"),
+        }),
+      );
+    }
+
+    const ctx: Ctx = {
+      opts,
+      doc: resolved,
+      layouts,
+      pdf,
+      page,
+      ops: [],
+      ctm: IDENTITY,
+      resources: null,
+      gstates: new Map(),
+      images: new Map(),
+      sharedImages,
+      ...(pdfX4 ? { pdfX4 } : {}),
+    };
+    pushMatrix([PT_PER_MM, 0, 0, -PT_PER_MM, (m.left - a.x) * PT_PER_MM, mediaH + (a.y - m.top) * PT_PER_MM], ctx);
+    for (const layer of resolved.layers) {
+      if (!layer.visible) continue;
+      for (const n of layer.children) await renderNode(n, ctx, 1);
+    }
+    if (m.cropMarks) {
+      // Content runs inside its own q…Q so the marks are drawn in plain page space, on top.
+      page.pushOperators(pushGraphicsState(), ...ctx.ops, popGraphicsState(), ...cropMarkOps(m, a.width, a.height));
+    } else {
+      page.pushOperators(...ctx.ops);
+    }
+    // pdf-lib puts the resource dict back inline whenever it adds a resource: point at the shared copy.
+    if (ctx.resources) page.node.set(PDFName.of("Resources"), ctx.resources);
   }
-  page.pushOperators(...ctx.ops);
-  // pdf-lib puts the resource dict back inline whenever it adds a resource: point at the shared copy.
-  if (ctx.resources) page.node.set(PDFName.of("Resources"), ctx.resources);
   const bytes = await pdf.save();
   return isX4 ? patchPdfVersion16(bytes) : bytes;
+}
+
+/** The artboards to export, in document order: `ids` (unknown ids are an error) or all of them. */
+function selectArtboards(doc: VectorDocument, ids: string[] | undefined): Artboard[] {
+  if (ids === undefined) return doc.artboards;
+  const unknown = ids.filter((id) => !doc.artboards.some((a) => a.id === id));
+  if (unknown.length > 0) throw new ExportError("INVALID_ARTBOARD", unknown.join(", "));
+  const picked = doc.artboards.filter((a) => ids.includes(a.id));
+  if (picked.length === 0) throw new ExportError("INVALID_ARTBOARD", "no artboards to export");
+  return picked;
 }

@@ -48,6 +48,10 @@ export function resizePageRectCommands(
     cmds.push({ type: "updateDocument", patch: { page: { width, height } } });
   }
   if (!sameOrigin) {
+    // The other artboards live in the same space as the nodes: they move with them.
+    for (const a of doc.artboards.slice(1)) {
+      cmds.push({ type: "updateArtboard", id: a.id, patch: { x: a.x + dx, y: a.y + dy } });
+    }
     for (const layer of doc.layers) {
       for (const node of layer.children) {
         const t = node.transform;

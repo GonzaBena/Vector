@@ -17,6 +17,7 @@ import type { FontLibrary } from "../text/fonts";
 import type { TextLayout } from "../text/layout";
 import { encodeBase64 } from "../util/base64";
 import { resolveDocument } from "../variables/resolve";
+import { outputMargins } from "./bleed";
 import type { PdfExportOptions } from "./pdf-x4";
 
 /** Pre-rasterized PNG for a node with live effects, with `bounds` in the node's parent coordinate space (mm). */
@@ -33,11 +34,25 @@ export type ExportOptions = {
   includeReferences?: boolean;
   /** Optional pre-rasterized effect layers keyed by `node.id` (provided by server exporters for exact parity). */
   effectRasters?: Map<string, EffectRaster>;
+  /** Extend the output past the page (trim size) by the document's bleed. Default false. */
+  includeBleed?: boolean;
+  /** PDF only, with `includeBleed`: draw crop marks outside the bleed. Default false. */
+  cropMarks?: boolean;
+  /**
+   * Artboard ids to export. PDF: those pages, in document order (default: every artboard). SVG: the
+   * first id (default: the first artboard), since an SVG holds a single artboard.
+   */
+  artboards?: string[];
   /** PDF-specific options (standard, ICC OutputIntent, timestamp). Ignored by SVG export. */
   pdf?: PdfExportOptions;
 };
 
-export type ExportErrorCode = "MISSING_ASSET" | "UNSUPPORTED_ASSET" | "MISSING_FONT" | "INVALID_PDF_OPTIONS";
+export type ExportErrorCode =
+  | "MISSING_ASSET"
+  | "UNSUPPORTED_ASSET"
+  | "MISSING_FONT"
+  | "INVALID_PDF_OPTIONS"
+  | "INVALID_ARTBOARD";
 
 export class ExportError extends Error {
   readonly code: ExportErrorCode;
@@ -377,10 +392,16 @@ export function exportSvg(doc: VectorDocument, opts: ExportOptions): string {
     .filter((l) => l.visible)
     .map((l) => `<g>${l.children.map((n) => renderNode(n, ctx)).join("")}</g>`)
     .join("");
-  const { width: w, height: h } = resolved.page;
+  const id = opts.artboards?.[0];
+  const art = id === undefined ? resolved.artboards[0]! : resolved.artboards.find((a) => a.id === id);
+  if (!art) throw new ExportError("INVALID_ARTBOARD", id);
+  // Crop marks are PDF-only: an SVG with bleed is the artboard plus its bleed.
+  const m = outputMargins(resolved, { includeBleed: opts.includeBleed === true });
+  const w = art.width + m.left + m.right;
+  const h = art.height + m.top + m.bottom;
   const defs = ctx.defs.length > 0 ? `<defs>${ctx.defs.join("")}</defs>` : "";
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${num(w)}mm" height="${num(h)}mm" ` +
-    `viewBox="0 0 ${num(w)} ${num(h)}">${defs}${body}</svg>`
+    `viewBox="${num(art.x - m.left)} ${num(art.y - m.top)} ${num(w)} ${num(h)}">${defs}${body}</svg>`
   );
 }

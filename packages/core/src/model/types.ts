@@ -39,6 +39,8 @@ export type NodeBase = Pick<
 >;
 export type Layer = z.infer<typeof S.LayerSchema>;
 export type GuideLine = z.infer<typeof S.GuideLineSchema>;
+export type Bleed = z.infer<typeof S.BleedSchema>;
+export type Artboard = z.infer<typeof S.ArtboardSchema>;
 export type Variable = z.infer<typeof S.VariableSchema>;
 export type Asset = z.infer<typeof S.AssetSchema>;
 export type VectorDocument = z.infer<typeof S.DocumentSchema>;

@@ -14,9 +14,9 @@ function streamText(obj: PDFObject | undefined, doc: PDFDocument): string {
   throw new Error(`unexpected content object: ${String(resolved)}`);
 }
 
-/** Decoded content stream(s) of page 1, concatenated. */
-export async function pageContent(bytes: Uint8Array): Promise<string> {
+/** Decoded content stream(s) of a page (default: the first), concatenated. */
+export async function pageContent(bytes: Uint8Array, index = 0): Promise<string> {
   const doc = await PDFDocument.load(bytes);
-  const page = doc.getPage(0);
+  const page = doc.getPage(index);
   return streamText(page.node.Contents(), doc);
 }

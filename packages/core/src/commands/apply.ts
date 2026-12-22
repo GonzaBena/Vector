@@ -3,6 +3,8 @@ import {
   AssetSchema,
   DocumentBaseSchema,
   DocumentSchema,
+  ArtboardSchema,
+  BleedSchema,
   GuideLineSchema,
   LabelColorSchema,
   LayerSchema,
@@ -358,17 +360,69 @@ const DocumentPatchSchema = DocumentBaseSchema.pick({
 })
   .partial()
   // `guides: null` removes the list (the key is optional on a document, so patchObject unsets it).
-  .extend({ guides: GuideLineSchema.array().nullable().optional() })
+  .extend({ guides: GuideLineSchema.array().nullable().optional(), bleed: BleedSchema.nullable().optional() })
   .strict();
 
 function updateDocument(doc: VectorDocument, cmd: Of<"updateDocument">): ApplyResult {
   const patch = parseStrict(DocumentPatchSchema, cmd.patch);
-  const { next, prev } = patchObject(doc, patch, DocumentBaseSchema.shape as unknown as Shape);
+  const { next: patched, prev } = patchObject(doc, patch, DocumentBaseSchema.shape as unknown as Shape);
+  // The page is the first artboard's size: resizing one resizes the other.
+  const page = (patch as { page?: { width: number; height: number } }).page;
+  const next = page
+    ? {
+        ...(patched as VectorDocument),
+        artboards: (patched as VectorDocument).artboards.map((a, i) => (i === 0 ? { ...a, width: page.width, height: page.height } : a)),
+      }
+    : patched;
   validate(DocumentSchema, next); // structural sharing preserved: only the parsed patch is stored
   return {
     doc: next as VectorDocument,
     inverse: { type: "updateDocument", patch: prev as Of<"updateDocument">["patch"] },
   };
+}
+
+// ---------- artboards ----------
+
+const ArtboardPatchSchema = ArtboardSchema.omit({ id: true }).partial().strict();
+
+function artboardIndex(doc: VectorDocument, id: string): number {
+  const i = doc.artboards.findIndex((a) => a.id === id);
+  if (i < 0) throw new CommandError("ARTBOARD_NOT_FOUND", id);
+  return i;
+}
+
+function addArtboard(doc: VectorDocument, cmd: Of<"addArtboard">): ApplyResult {
+  const artboard = validate(ArtboardSchema, cmd.artboard);
+  if (doc.artboards.some((a) => a.id === artboard.id)) throw new CommandError("DUPLICATE_ID", artboard.id);
+  const index = Math.max(1, clamp(cmd.index, doc.artboards.length));
+  const artboards = [...doc.artboards.slice(0, index), artboard, ...doc.artboards.slice(index)];
+  const next = { ...doc, artboards };
+  validate(DocumentSchema, next); // also catches an id that collides with a node or layer
+  return { doc: next, inverse: { type: "removeArtboard", id: artboard.id } };
+}
+
+function removeArtboard(doc: VectorDocument, cmd: Of<"removeArtboard">): ApplyResult {
+  const i = artboardIndex(doc, cmd.id);
+  if (i === 0) throw new CommandError("INVALID_COMMAND", "the first artboard is the page and can't be removed here");
+  const artboard = doc.artboards[i]!;
+  return {
+    doc: { ...doc, artboards: doc.artboards.filter((_, k) => k !== i) },
+    inverse: { type: "addArtboard", artboard, index: i },
+  };
+}
+
+function updateArtboard(doc: VectorDocument, cmd: Of<"updateArtboard">): ApplyResult {
+  const i = artboardIndex(doc, cmd.id);
+  const patch = parseStrict(ArtboardPatchSchema, cmd.patch);
+  const cur = doc.artboards[i]!;
+  const prev: Record<string, unknown> = {};
+  for (const k of Object.keys(patch) as (keyof typeof patch)[]) prev[k] = cur[k];
+  const artboard = { ...cur, ...patch };
+  const artboards = doc.artboards.map((a, k) => (k === i ? artboard : a));
+  // Resizing the first artboard resizes the page.
+  const next = i === 0 ? { ...doc, artboards, page: { width: artboard.width, height: artboard.height } } : { ...doc, artboards };
+  validate(DocumentSchema, next);
+  return { doc: next, inverse: { type: "updateArtboard", id: cmd.id, patch: prev as Of<"updateArtboard">["patch"] } };
 }
 
 // ---------- batch ----------
@@ -423,6 +477,12 @@ function applyValidated(doc: VectorDocument, cmd: Command): ApplyResult {
       return removeAsset(doc, cmd);
     case "updateDocument":
       return updateDocument(doc, cmd);
+    case "addArtboard":
+      return addArtboard(doc, cmd);
+    case "removeArtboard":
+      return removeArtboard(doc, cmd);
+    case "updateArtboard":
+      return updateArtboard(doc, cmd);
     case "batch":
       return batch(doc, cmd);
     default: {

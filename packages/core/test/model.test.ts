@@ -8,7 +8,7 @@ import { encodeBase64 } from "../src/util/base64";
 describe("model", () => {
   it("createDocument defaults", () => {
     const d = createDocument();
-    expect(d).toMatchObject({ formatVersion: 1, name: "Sin título", page: { width: 210, height: 297 }, colorMode: "rgb", isTemplate: false });
+    expect(d).toMatchObject({ formatVersion: 2, name: "Sin título", page: { width: 210, height: 297 }, artboards: [{ name: "Mesa 1", x: 0, y: 0, width: 210, height: 297 }], colorMode: "rgb", isTemplate: false });
     expect(d.layers).toHaveLength(1);
     expect(DocumentSchema.safeParse(d).success).toBe(true);
   });

@@ -1,4 +1,4 @@
-import type { Asset, GuideLine, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
+import type { Artboard, Asset, Bleed, GuideLine, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
 
 export type Command =
   | { type: "createNode"; parentId: string; index?: number; node: SceneNode } // no index → append
@@ -17,10 +17,17 @@ export type Command =
   | {
       type: "updateDocument";
       // `guides: null` removes the list (the document then has no guides at all).
+      // `bleed: null` removes the bleed.
       patch: Partial<Pick<VectorDocument, "name" | "page" | "colorMode" | "isTemplate" | "metadata">> & {
         guides?: GuideLine[] | null;
+        bleed?: Bleed | null;
       };
     }
+  // Artboards. The first one (index 0) is the page: it can be resized and renamed but not moved or
+  // removed here; `edit/artboards.ts` has the helpers that move the origin.
+  | { type: "addArtboard"; artboard: Artboard; index?: number } // no index → append; never before the first
+  | { type: "removeArtboard"; id: string }
+  | { type: "updateArtboard"; id: string; patch: Partial<Omit<Artboard, "id">> }
   | { type: "batch"; label?: string; commands: Command[] };
 
 export type CommandErrorCode =
@@ -30,6 +37,7 @@ export type CommandErrorCode =
   | "VARIABLE_EXISTS"
   | "ASSET_NOT_FOUND"
   | "ASSET_IN_USE"
+  | "ARTBOARD_NOT_FOUND"
   | "INVALID_VALUE"
   | "DUPLICATE_ID"
   | "INVALID_COMMAND";

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  ArtboardSchema,
   AssetSchema,
   ColorSchema,
   LayerSchema,
@@ -34,6 +35,9 @@ const BaseCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("addAsset"), asset: AssetSchema }),
   z.object({ type: z.literal("removeAsset"), id }),
   z.object({ type: z.literal("updateDocument"), patch }),
+  z.object({ type: z.literal("addArtboard"), artboard: ArtboardSchema, index }),
+  z.object({ type: z.literal("removeArtboard"), id }),
+  z.object({ type: z.literal("updateArtboard"), id, patch }),
   z.object({
     type: z.literal("batch"),
     label: z.string().optional(),

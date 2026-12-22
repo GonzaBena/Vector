@@ -345,6 +345,7 @@ export const AssetSchema = z.object({
   style: z.enum(["normal", "italic"]).optional(),
 });
 
+const finite = z.number().finite();
 const pos = z.number().finite().positive();
 
 /** A ruler guide: the vertical line `x = at` or the horizontal line `y = at` (mm of page), saved with the document. */
@@ -354,11 +355,32 @@ export const GuideLineSchema = z.object({
   at: z.number().finite(),
 });
 
-export const DocumentBaseSchema = z.object({
-  formatVersion: z.literal(1),
+/** Bleed in mm beyond each side of the page (the trim size): artwork that must reach the cut edge extends into it. */
+export const BleedSchema = z.object({ top: nonNeg, right: nonNeg, bottom: nonNeg, left: nonNeg });
+
+/**
+ * An artboard: a rectangle of the one shared canvas (mm, same coordinates as the nodes) that exports
+ * as its own page. All artboards share the document's single layer tree.
+ */
+export const ArtboardSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
+  x: finite,
+  y: finite,
+  width: pos,
+  height: pos,
+});
+
+export const DocumentBaseSchema = z.object({
+  formatVersion: z.literal(2),
+  id: z.string().min(1),
+  name: z.string(),
+  /** The first artboard's size (`artboards[0]`, always at 0,0): what the rest of the app calls "the page". */
   page: z.object({ width: pos, height: pos }),
+  /** At least one. `artboards[0]` sits at (0, 0) and matches `page`. */
+  artboards: z.array(ArtboardSchema).min(1),
+  /** Absent: no bleed (all sides 0). */
+  bleed: BleedSchema.optional(),
   colorMode: ColorModeSchema,
   isTemplate: z.boolean(),
   layers: z.array(LayerSchema),
@@ -386,6 +408,15 @@ export const DocumentSchema = DocumentBaseSchema.superRefine((doc, ctx) => {
       seen.add(id);
     }
   };
+  const first = doc.artboards[0];
+  if (first && (first.x !== 0 || first.y !== 0 || first.width !== doc.page.width || first.height !== doc.page.height)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["artboards", 0],
+      message: "the first artboard must sit at (0, 0) and match the page size",
+    });
+  }
+  doc.artboards.forEach((a, i) => checkId(a.id, ["artboards", i, "id"]));
   const visit = (nodes: z.infer<typeof SceneNodeSchema>[], path: (string | number)[]) => {
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i]!;

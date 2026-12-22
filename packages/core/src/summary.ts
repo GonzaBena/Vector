@@ -1,5 +1,5 @@
 import { nodeBounds, type Box } from "./geometry/bounds";
-import type { Binding, SceneNode, Variable, VectorDocument } from "./model/types";
+import type { Artboard, Binding, Bleed, SceneNode, Variable, VectorDocument } from "./model/types";
 import type { FontLibrary } from "./text/fonts";
 import { resolveDocument } from "./variables/resolve";
 
@@ -19,6 +19,10 @@ export type DocumentSummary = {
   name: string;
   colorMode: VectorDocument["colorMode"];
   page: { width: number; height: number };
+  /** Present only when the document has a bleed (mm per side). */
+  bleed?: Bleed;
+  /** Present only with more than one artboard (the first is the page, at 0,0). */
+  artboards: Artboard[];
   variables: Variable[];
   assets: { id: string; kind: string; name: string }[];
   layers: SummaryNode[];
@@ -54,6 +58,8 @@ export function summarizeDocument(doc: VectorDocument, fonts?: FontLibrary): Doc
     name: rdoc.name,
     colorMode: rdoc.colorMode,
     page: { ...rdoc.page },
+    ...(rdoc.bleed ? { bleed: { ...rdoc.bleed } } : {}),
+    artboards: rdoc.artboards.map((a) => ({ ...a })),
     variables: rdoc.variables,
     assets: Object.values(rdoc.assets).map((a) => ({ id: a.id, kind: a.kind, name: a.name })),
     layers: rdoc.layers.map((l) => ({

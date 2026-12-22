@@ -26,6 +26,7 @@ export { variableUsage, renameVariableCommands, removeVariableCommands } from ".
 export { resolveDocument, type ResolveIssue, type ResolveOptions, type ResolvedDocument } from "./variables/resolve";
 export * from "./vct/migrations";
 export * from "./vct/vct";
+export { bleedOf, NO_BLEED, outputMargins, type OutputMargins } from "./export/bleed";
 export { exportSvg, ExportError, type EffectRaster, type ExportErrorCode, type ExportOptions } from "./export/svg";
 export { exportPdf } from "./export/pdf";
 export type {
@@ -47,6 +48,8 @@ export * from "./edit/structure";
 export * from "./edit/path";
 export * from "./edit/corners";
 export * from "./edit/page";
+export * from "./edit/artboards";
+export * from "./model/artboard-layout";
 export * from "./edit/align";
 export * from "./edit/boolean";
 export * from "./edit/guides";
