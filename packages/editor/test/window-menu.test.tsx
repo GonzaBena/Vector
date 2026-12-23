@@ -73,4 +73,11 @@ describe("Ventana menu", () => {
     fireEvent.click(head);
     expect(screen.getByRole("tree", { name: "Capas" })).toBeTruthy();
   });
+
+  it("turns the floating toolbar off and on", async () => {
+    await renderApp();
+    expect(item(openVentana(), "Barra flotante").textContent).toContain("✓");
+    fireEvent.click(item(screen.getByRole("menu", { name: "Ventana" }), "Barra flotante"));
+    expect(item(openVentana(), "Barra flotante").textContent).not.toContain("✓");
+  });
 });

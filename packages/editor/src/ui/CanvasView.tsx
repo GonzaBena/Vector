@@ -690,7 +690,10 @@ function mountSurface(m: Mount): () => void {
     view.cursor.set(p.page);
     invalidate(false);
     // A press that became a drag does not count towards a double click.
-    if (gesture !== null && Math.hypot(e.clientX - clicks.x, e.clientY - clicks.y) >= 5) clicks.at = -Infinity;
+    if (gesture !== null && Math.hypot(e.clientX - clicks.x, e.clientY - clicks.y) >= 5) {
+      clicks.at = -Infinity;
+      view.gesture.set(true);
+    }
     gesture?.onPointerMove(p, ctx);
     if (gesture === null) activeTool()?.onHover?.(p, ctx);
     scheduleCursor();
@@ -699,6 +702,7 @@ function mountSurface(m: Mount): () => void {
     const tool = gesture;
     if (tool === null) return;
     gesture = null;
+    view.gesture.set(false);
     tool.onPointerUp(pointer(e), ctx);
     updateCursor();
     // The press may have moved the focus off the field: it types the text.
@@ -728,6 +732,7 @@ function mountSurface(m: Mount): () => void {
     const tool = gesture;
     if (tool === null) return;
     gesture = null;
+    view.gesture.set(false);
     if (tool.onPointerCancel) tool.onPointerCancel(ctx);
     else tool.onPointerUp(pointer(e), ctx);
     updateCursor();
@@ -953,5 +958,6 @@ function mountSurface(m: Mount): () => void {
     if (m.fonts?.current === fontSupport) m.fonts.current = undefined;
     cache.dispose();
     view.cursor.set(null);
+    view.gesture.set(false);
   };
 }

@@ -172,4 +172,31 @@ describe("LayoutState", () => {
     layout.setSectionHeight("capas", null);
     expect(layout.getSnapshot().sectionHeights).toEqual({});
   });
+
+  it("saves and restores the floating toolbar", () => {
+    const store = memoryStorage();
+    const layout = new LayoutState(store);
+    expect(layout.getSnapshot().floatingBar).toEqual({ visible: true, pin: null });
+    layout.toggleFloatingBar();
+    layout.setFloatingBarPin({ x: 40, y: 50 });
+    expect(new LayoutState(store).getSnapshot().floatingBar).toEqual({ visible: false, pin: { x: 40, y: 50 } });
+  });
+
+  it("an older layout, or an invalid pin, gets the toolbar's defaults and keeps the rest", () => {
+    for (const saved of ['{"mainWidth":400}', '{"mainWidth":400,"floatingBar":{"visible":"si","pin":{"x":null,"y":3}}}']) {
+      const store = memoryStorage();
+      store.setItem(LAYOUT_KEY, saved);
+      const snap = new LayoutState(store).getSnapshot();
+      expect(snap.floatingBar).toEqual({ visible: true, pin: null });
+      expect(snap.mainWidth).toBe(400);
+    }
+  });
+
+  it("the reset shows the floating toolbar again and unpins it", () => {
+    const layout = new LayoutState(memoryStorage());
+    layout.toggleFloatingBar();
+    layout.setFloatingBarPin({ x: 40, y: 50 });
+    layout.resetSections();
+    expect(layout.getSnapshot().floatingBar).toEqual({ visible: true, pin: null });
+  });
 });

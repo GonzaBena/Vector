@@ -151,6 +151,14 @@ function registerWindowActions(r: ActionRegistry): void {
     });
   }
   r.register({
+    id: "window.floatingBar",
+    label: "Barra flotante",
+    menu: "ventana",
+    enabled: () => true,
+    checked: (s) => s.view.layout.floatingBar.visible,
+    run: ({ view }) => view.layout.toggleFloatingBar(),
+  });
+  r.register({
     id: "window.reset",
     label: "Restablecer disposición",
     menu: "ventana",

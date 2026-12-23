@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { canAnimateOverlay, useDialogPresence, waitForExitAnimations } from "../motion";
 
@@ -6,9 +6,23 @@ import { canAnimateOverlay, useDialogPresence, waitForExitAnimations } from "../
 const modalStack: HTMLDialogElement[] = [];
 export const modalOpen = (): boolean => modalStack.length > 0;
 
+const modalListeners = new Set<() => void>();
+const modalChanged = (): void => {
+  for (const fn of [...modalListeners]) fn();
+};
+/** Tells `fn` when a dialog opens or closes. */
+export function subscribeModal(fn: () => void): () => void {
+  modalListeners.add(fn);
+  return () => void modalListeners.delete(fn);
+}
+/** `modalOpen`, kept current. */
+export const useModalOpen = (): boolean => useSyncExternalStore(subscribeModal, modalOpen);
+
 function removeFromModalStack(el: HTMLDialogElement): void {
   const idx = modalStack.lastIndexOf(el);
-  if (idx >= 0) modalStack.splice(idx, 1);
+  if (idx < 0) return;
+  modalStack.splice(idx, 1);
+  modalChanged();
 }
 
 type Props = {
@@ -118,6 +132,7 @@ export function Dialog({
     const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     unmountingRef.current = false;
     modalStack.push(el);
+    modalChanged();
     if (presence.managed) presence.registerDialog(el);
     el.setAttribute("closedby", lightDismiss ? "any" : "closerequest");
     if (typeof el.showModal === "function") el.showModal();

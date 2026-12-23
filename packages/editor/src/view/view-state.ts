@@ -60,6 +60,25 @@ export class CursorStore {
   }
 }
 
+/** An on/off value with its own listeners, told only when it changes. */
+export class FlagStore {
+  private current = false;
+  private readonly listeners = new Set<() => void>();
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  };
+
+  get = (): boolean => this.current;
+
+  set(v: boolean): void {
+    if (v === this.current) return;
+    this.current = v;
+    for (const fn of [...this.listeners]) fn();
+  }
+}
+
 /**
  * How the editor shows the document: the viewport, rulers and side panel on/off, and the active
  * tool, plus the pointer position in its own store (`cursor`). Same subscribe/getSnapshot pattern
@@ -68,6 +87,8 @@ export class CursorStore {
 export class ViewState {
   readonly viewport = new Viewport();
   readonly cursor = new CursorStore();
+  /** Something is being dragged on the canvas (moving, scaling, drawing, panning…). */
+  readonly gesture = new FlagStore();
   readonly prefs: Preferences;
   /** How the side panel is laid out (its width; later, which sections it shows). */
   readonly layout: LayoutState;

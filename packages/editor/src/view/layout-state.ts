@@ -45,7 +45,11 @@ export type LayoutData = {
   collapsed: readonly SectionId[];
   /** Optional user-resized vertical heights (px, including header) for non-last open sections. */
   sectionHeights: Readonly<Partial<Record<SectionId, number>>>;
+  /** The floating toolbar: shown or not, and where the user pinned it (px of the canvas stage; null: it follows the selection). */
+  floatingBar: FloatingBarLayout;
 };
+
+export type FloatingBarLayout = { readonly visible: boolean; readonly pin: { readonly x: number; readonly y: number } | null };
 
 const DEFAULTS: LayoutData = {
   main: ["capas", "propiedades"],
@@ -56,6 +60,7 @@ const DEFAULTS: LayoutData = {
   hidden: [],
   collapsed: [],
   sectionHeights: {},
+  floatingBar: { visible: true, pin: null },
 };
 
 /**
@@ -110,6 +115,19 @@ function sameHeights(
   return true;
 }
 
+function sanitizeFloatingBar(raw: unknown): FloatingBarLayout {
+  if (typeof raw !== "object" || raw === null) return DEFAULTS.floatingBar;
+  const { visible, pin } = raw as Record<string, unknown>;
+  const p = typeof pin === "object" && pin !== null ? (pin as Record<string, unknown>) : {};
+  return {
+    visible: typeof visible === "boolean" ? visible : DEFAULTS.floatingBar.visible,
+    pin: Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x as number, y: p.y as number } : null,
+  };
+}
+
+const sameFloatingBar = (a: FloatingBarLayout, b: FloatingBarLayout): boolean =>
+  a.visible === b.visible && a.pin?.x === b.pin?.x && a.pin?.y === b.pin?.y;
+
 function sanitize(raw: Record<string, unknown>): LayoutData {
   const hasColumns = Array.isArray(raw.main) || Array.isArray(raw.secondary);
   let main: SectionId[];
@@ -141,6 +159,7 @@ function sanitize(raw: Record<string, unknown>): LayoutData {
     hidden: sections(raw.hidden, DEFAULTS.hidden),
     collapsed: sections(raw.collapsed, DEFAULTS.collapsed),
     sectionHeights: sanitizeHeights(raw.sectionHeights),
+    floatingBar: sanitizeFloatingBar(raw.floatingBar),
   };
 }
 
@@ -267,6 +286,15 @@ export class LayoutState {
     this.update({ sectionHeights: next });
   }
 
+  toggleFloatingBar(): void {
+    this.update({ floatingBar: { ...this.snap.floatingBar, visible: !this.snap.floatingBar.visible } });
+  }
+
+  /** Pins the floating toolbar at `pin`, or lets it follow the selection again (null). */
+  setFloatingBarPin(pin: { x: number; y: number } | null): void {
+    this.update({ floatingBar: { ...this.snap.floatingBar, pin } });
+  }
+
   /** Restores the default two-column Illustrator layout (Capas + Propiedades in main, Alinear + Variables in compact secondary). */
   resetSections(): void {
     this.update({
@@ -278,6 +306,7 @@ export class LayoutState {
       hidden: DEFAULTS.hidden,
       collapsed: DEFAULTS.collapsed,
       sectionHeights: DEFAULTS.sectionHeights,
+      floatingBar: DEFAULTS.floatingBar,
     });
   }
 
@@ -291,7 +320,8 @@ export class LayoutState {
       next.secondaryExpanded === this.snap.secondaryExpanded &&
       sameList(next.hidden, this.snap.hidden) &&
       sameList(next.collapsed, this.snap.collapsed) &&
-      sameHeights(next.sectionHeights, this.snap.sectionHeights);
+      sameHeights(next.sectionHeights, this.snap.sectionHeights) &&
+      sameFloatingBar(next.floatingBar, this.snap.floatingBar);
     if (same) return;
     this.snap = next;
     try {
