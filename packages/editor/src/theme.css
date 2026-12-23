@@ -4597,6 +4597,77 @@ button:focus-visible {
   padding: 12px 14px;
   border-radius: 8px;
 }
+.cloud-service-card {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--field-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cloud-service-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cloud-service-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.cloud-service-badges .badge.is-ok {
+  border-color: rgba(76, 195, 138, 0.45);
+  color: var(--connected);
+}
+.cloud-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 640px) {
+  .cloud-mode-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.cloud-mode-btn {
+  appearance: none;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-2);
+  background: var(--panel-bg);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: inherit;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.cloud-mode-btn strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.cloud-mode-btn span {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-2);
+}
+.cloud-mode-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.cloud-mode-btn.is-active {
+  border-color: var(--accent);
+  background: rgba(76, 141, 255, 0.14);
+}
+.cloud-mode-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 
 /* ---------- Preferences 2-column cards ---------- */
 

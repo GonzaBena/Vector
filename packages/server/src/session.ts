@@ -646,7 +646,8 @@ export class DocumentSession {
     return { ...r, version: this.ver };
   }
 
-  private createNode(op: Of<"createNode">): Promise<EditResult> {
+  private async createNode(op: Of<"createNode">): Promise<EditResult> {
+    if (op.node.type === "text" && "font" in op.node) await this.deps.systemFonts.ready();
     const node = this.buildNode(op.node);
     const { parentId, pre } = this.target(op.parentId);
     const create: Command =
@@ -654,11 +655,12 @@ export class DocumentSession {
     return this.edit(labelForCreateNode(node), [...pre, create], { ids: [node.id], fontNodeIds: [node.id] });
   }
 
-  private updateNode(op: Of<"updateNode">): Promise<EditResult> {
+  private async updateNode(op: Of<"updateNode">): Promise<EditResult> {
     const found = findNode(this.doc, op.id);
     if (!found) throw new VectorError("NODE_NOT_FOUND", op.id);
     const patch = { ...op.patch };
     if (found.node.type === "text" && "font" in patch) {
+      await this.deps.systemFonts.ready();
       // A partial font is completed from the current one before canonicalizing.
       const font = isPlainObject(patch.font) ? { ...found.node.font, ...patch.font } : patch.font;
       patch.font = this.canonicalFont(font);

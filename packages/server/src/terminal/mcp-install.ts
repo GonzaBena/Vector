@@ -1,7 +1,7 @@
 import { chmod, cp, lstat, mkdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolveProjectDir } from "../runtime-paths";
 import { builtinAgentProfiles, resolveExecutable } from "./agents";
 
 export type SupportedMcpAgentId = "claude" | "antigravity" | "opencode" | "codex" | "pi";
@@ -34,14 +34,16 @@ const DEFAULT_PORT = 7431;
 const VECTOR_SKILL_NAME = "vector";
 
 export function defaultProjectDir(): string {
-  return fileURLToPath(new URL("../../../..", import.meta.url)).replace(/\/$/, "");
+  return resolveProjectDir(import.meta.url);
 }
 
 /** Resolves the canonical Vector skill folder (`.agents/skills/vector`) in `projectDir` or the package repo. */
 export async function resolveVectorSkillSourceDir(projectDir: string = defaultProjectDir()): Promise<string | undefined> {
   const candidates = [
     join(projectDir, ".agents", "skills", VECTOR_SKILL_NAME),
+    join(projectDir, "skills", VECTOR_SKILL_NAME),
     join(defaultProjectDir(), ".agents", "skills", VECTOR_SKILL_NAME),
+    join(defaultProjectDir(), "skills", VECTOR_SKILL_NAME),
   ];
   for (const dir of candidates) {
     if (await fileExists(join(dir, "SKILL.md"))) return dir;

@@ -10,7 +10,10 @@ export type {
   TraceImageResult,
   UndoAiTurnResult,
 } from "./protocol";
-export { traceImageBytes } from "./trace/vtracer";
+import type { traceImageBytes as TraceImageBytesFn } from "./trace/vtracer";
+export const traceImageBytes: typeof TraceImageBytesFn = async (...args) =>
+  (await import("./trace/vtracer")).traceImageBytes(...args);
+export { resolveProjectDir, resolvePtyHelperPath, resolveServerAsset } from "./runtime-paths";
 export { Workspace } from "./workspace";
 export { SystemFonts, defaultFontCachePath, defaultMacFontDirs, defaultUserFontsDir, scanFontDirs } from "./fonts/system";
 export { isLoopbackHost, startServer } from "./hub";
@@ -22,6 +25,19 @@ export { CloudPairingManager, detectTailscaleUser, discoverCloudServers, formatP
 export type { ActivePairing, DiscoveredCloudServer, LanBeacon } from "./cloud/pairing";
 export { CloudSyncManager, defaultCloudCacheDir, defaultCloudConfigPath } from "./cloud/sync";
 export type { CloudConfig, CloudIndexEntry, CloudSyncOptions, CloudSyncState, CloudSyncStatus, ConflictStrategy } from "./cloud/sync";
+export { startCloudServer } from "./cloud/daemon";
+export type { CloudMcpHandler, RunningCloudServer, StartCloudServerOptions } from "./cloud/daemon";
+export {
+  CloudServiceManager,
+  DEFAULT_CLOUD_SERVICE_HOST,
+  DEFAULT_CLOUD_SERVICE_PORT,
+  defaultCloudServiceConfigPath,
+  defaultCloudStorageDir,
+  defaultCloudTokenPath,
+  renderLaunchdPlist,
+  renderSystemdUnit,
+} from "./cloud/service";
+export type { CloudServiceConfig, CloudServiceMode, CloudServiceOptions, CloudServiceStatus } from "./cloud/service";
 export { defaultEffectPresetsPath, EffectPresetError, EffectPresetStore } from "./effect-presets";
 export type { EffectPresetStoreOptions } from "./effect-presets";
 export { canonicalPath } from "./paths";

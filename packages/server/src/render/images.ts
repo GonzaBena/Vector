@@ -1,9 +1,9 @@
-import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { VectorError } from "../protocol";
 
 /** Pixel size of an encoded raster image. */
 export async function imageSize(bytes: Uint8Array): Promise<{ width: number; height: number }> {
   try {
+    const { loadImage } = await import("@napi-rs/canvas");
     const img = await loadImage(Buffer.from(bytes));
     return { width: img.width, height: img.height };
   } catch {
@@ -29,6 +29,7 @@ export function sniffImage(bytes: Uint8Array): { mime: string; ext: string } {
 /** Transcodes a WebP image to PNG so pdf-lib can embed it when not converting to CMYK. */
 export async function transcodeImageToPng(bytes: Uint8Array, mime: string): Promise<Uint8Array | null> {
   if (mime !== "image/webp") return null;
+  const { createCanvas, loadImage } = await import("@napi-rs/canvas");
   const img = await loadImage(Buffer.from(bytes));
   if (img.width <= 0 || img.height <= 0) return null;
   const canvas = createCanvas(img.width, img.height);

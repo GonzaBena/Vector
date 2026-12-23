@@ -1,5 +1,7 @@
 node_modules
 dist
+packages/desktop/stage/
+packages/desktop/release/
 *.autosave
 .superpowers/
 test-results/

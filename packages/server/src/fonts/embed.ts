@@ -48,6 +48,7 @@ export async function ensureFontAssets(
 
   const wanted: TextFont[] = [];
   for (const layer of file.document.layers) collectFonts(layer.children, wanted);
+  if (wanted.length > 0) await fonts.ready();
 
   const commands: Command[] = [];
   const assets = new Map<string, Uint8Array>();

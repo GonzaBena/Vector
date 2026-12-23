@@ -4,8 +4,8 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { isUntitledPath } from "../paths";
+import { resolvePtyHelperPath } from "../runtime-paths";
 import {
   buildSearchPath,
   builtinAgentProfiles,
@@ -74,7 +74,7 @@ const MAX_SESSIONS = 24;
 const MAX_REPLAY_CHARS = 200_000;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
-const HELPER_PATH = fileURLToPath(new URL("./pty-helper.py", import.meta.url));
+const HELPER_PATH = resolvePtyHelperPath(import.meta.url);
 
 /** Builds compact system-prompt instructions injected when launching CLIs inside Vector's Agent Sidebar. */
 function buildSidebarSkillPrompt(skillDir: string): string {

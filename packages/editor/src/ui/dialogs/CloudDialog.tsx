@@ -4,6 +4,8 @@ import type {
   ActivePairing,
   CloudIndexEntry,
   CloudItemKind,
+  CloudServiceMode,
+  CloudServiceStatus,
   CloudSyncState,
   CloudSyncStatus,
   DiscoveredCloudServer,
@@ -127,6 +129,7 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
   const [autoSync, setAutoSync] = useState(initial?.autoSync ?? true);
   const [status, setStatus] = useState<CloudSyncStatus | null>(initial);
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
+  const [service, setService] = useState<CloudServiceStatus | null>(null);
   const [servers, setServers] = useState<DiscoveredCloudServer[]>([]);
   const [scanning, setScanning] = useState(false);
   const [pairingTarget, setPairingTarget] = useState<DiscoveredCloudServer | null>(null);
@@ -159,6 +162,10 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
     });
     flows.api.serverInfo?.().then(
       (info) => live && setServerInfo(info),
+      () => {},
+    );
+    flows.api.cloud?.serviceStatus?.().then(
+      (svc) => live && setService(svc),
       () => {},
     );
     void scan();
@@ -246,6 +253,55 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
     }
   };
 
+  const setServiceMode = async (mode: CloudServiceMode) => {
+    if (!flows.api.cloud?.updateServiceConfig) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const next = await flows.api.cloud.updateServiceConfig({ mode });
+      setService(next);
+      if (next.lastError) {
+        setFeedback({ ok: false, text: next.lastError });
+      } else {
+        const label =
+          mode === "system"
+            ? "Vector Cloud activado como servicio liviano en segundo plano"
+            : mode === "app"
+              ? "Vector Cloud configurado para iniciar junto con la app"
+              : "Servicio local de Vector Cloud desactivado";
+        setFeedback({ ok: true, text: label });
+      }
+      const st = await flows.refreshCloud();
+      if (st !== null) setStatus(st);
+      void scan();
+    } catch (e) {
+      setFeedback({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restartLocalService = async () => {
+    if (!flows.api.cloud?.restartService) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const next = await flows.api.cloud.restartService();
+      setService(next);
+      setFeedback(
+        next.lastError
+          ? { ok: false, text: next.lastError }
+          : { ok: true, text: "Servicio Vector Cloud reiniciado" },
+      );
+      const st = await flows.refreshCloud();
+      if (st !== null) setStatus(st);
+    } catch (e) {
+      setFeedback({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const disconnect = async () => {
     setBusy(true);
     try {
@@ -282,7 +338,72 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
         </>
       }
     >
-      {(status?.enabled || serverInfo?.cloudEnabled) && (
+      {service !== null && (
+        <div className="cloud-service-card">
+          <div className="cloud-service-head">
+            <div>
+              <div className="prefs-section">Servicio Vector Cloud en este equipo</div>
+              <div className="hint">
+                Funciona independiente del editor: elegí si corre en segundo plano con el sistema, solo cuando abrís Vector, o desactivado.
+              </div>
+            </div>
+            <div className="cloud-service-badges">
+              <span className={`badge ${service.running ? "is-ok" : ""}`}>
+                {service.running
+                  ? service.managedBy === "system"
+                    ? `Activo · segundo plano (:${service.port})`
+                    : service.managedBy === "app"
+                      ? `Activo · con la app (:${service.port})`
+                      : `Activo (:${service.port})`
+                  : "Detenido"}
+              </span>
+              {service.mode !== "off" && (
+                <button type="button" className="btn" disabled={busy} onClick={() => void restartLocalService()}>
+                  Reiniciar
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="cloud-mode-grid" role="radiogroup" aria-label="Modo del servicio Vector Cloud">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={service.mode === "system"}
+              className={`cloud-mode-btn${service.mode === "system" ? " is-active" : ""}`}
+              disabled={busy || !service.systemServiceSupported}
+              onClick={() => void setServiceMode("system")}
+            >
+              <strong>Con el sistema</strong>
+              <span>Servicio liviano en segundo plano al iniciar la PC (estilo Creative Cloud).</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={service.mode === "app"}
+              className={`cloud-mode-btn${service.mode === "app" ? " is-active" : ""}`}
+              disabled={busy}
+              onClick={() => void setServiceMode("app")}
+            >
+              <strong>Con la app</strong>
+              <span>Arranca al abrir Vector y se apaga al cerrar la aplicación.</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={service.mode === "off"}
+              className={`cloud-mode-btn${service.mode === "off" ? " is-active" : ""}`}
+              disabled={busy}
+              onClick={() => void setServiceMode("off")}
+            >
+              <strong>Desactivado</strong>
+              <span>Sin servidor de nube en este equipo (podés seguir usando Vector 100 % local).</span>
+            </button>
+          </div>
+          <div className="hint">Carpeta de nube local: <code>{service.cloudDir}</code></div>
+        </div>
+      )}
+
+      {(status?.enabled || serverInfo?.cloudEnabled || service?.running) && (
         <div className="cloud-top-grid">
           {status !== null && status.enabled && (
             <div className="cloud-status-card">
@@ -298,7 +419,7 @@ export function CloudConfigDialog({ flows }: { flows: FileFlows }) {
             </div>
           )}
 
-          {serverInfo?.cloudEnabled && (
+          {(serverInfo?.cloudEnabled || service?.running) && (
             <div className="cloud-host-box">
               <div className="cloud-host-head">
                 <div>

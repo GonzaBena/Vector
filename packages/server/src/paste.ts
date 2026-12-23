@@ -1,5 +1,4 @@
 import { cloneWithNewIds, CommandError, newId, SceneNodeSchema, type Asset, type Command, type SceneNode, type VectorDocument } from "@vector/core";
-import { pdfInfo } from "./pdf/pdf";
 import { VectorError } from "./protocol";
 import { imageSize, sniffImage } from "./render/images";
 
@@ -119,6 +118,7 @@ export async function planPaste(
     const ext = EXTENSIONS[source.mime];
     if (!ext) throw new VectorError("INVALID_OPERATION", `unsupported asset mime: ${source.mime}`);
     if (source.kind === "pdf") {
+      const { pdfInfo } = await import("./pdf/pdf");
       await pdfInfo(data);
     } else {
       if (sniffImage(data).mime !== source.mime) throw new VectorError("INVALID_IMAGE", `bytes are not ${source.mime}`);

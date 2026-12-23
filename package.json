@@ -6,10 +6,21 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "editor:build": "pnpm --filter @vector/editor build",
+    "server:build": "pnpm --filter @vector/server build",
+    "mcp:build": "pnpm --filter @vector/mcp build",
+    "desktop:build": "pnpm --filter @vector/desktop build",
+    "build": "pnpm server:build && pnpm mcp:build && pnpm editor:build && pnpm desktop:build",
+    "desktop": "pnpm --filter @vector/desktop start",
+    "desktop:install-linux": "bash packages/desktop/bin/install-linux.sh",
+    "package:linux:dir": "pnpm build && pnpm --filter @vector/desktop package:linux:dir",
+    "package:linux": "pnpm build && pnpm --filter @vector/desktop package:linux",
+    "package:mac": "pnpm build && pnpm --filter @vector/desktop package:mac",
+    "package:win": "pnpm build && pnpm --filter @vector/desktop package:win",
     "vector": "tsx packages/server/src/cli.ts",
     "vector-mcp": "tsx packages/mcp/src/main.ts"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.16"
   }
 }

@@ -208,6 +208,24 @@ export async function handleCloudApi(
   }
 
   try {
+    if (pathname === "/api/cloud/pair/start") {
+      if (method !== "POST") {
+        res.writeHead(405, { allow: "POST" });
+        res.end();
+        return;
+      }
+      if (!opts.isLoopbackRemote) {
+        sendJson(res, 403, { code: "FORBIDDEN", detail: "solo disponible desde este equipo" });
+        return;
+      }
+      if (!opts.pairing) {
+        sendJson(res, 404, { code: "NOT_FOUND", detail: "vinculación no disponible" });
+        return;
+      }
+      sendJson(res, 200, opts.pairing.start());
+      return;
+    }
+
     if (pathname === "/api/cloud/mcp") {
       if (!opts.mcpHandler) {
         sendJson(res, 404, { code: "NOT_FOUND", detail: "MCP remoto no habilitado" });

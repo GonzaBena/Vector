@@ -242,10 +242,50 @@ function fcList(pattern: string): Promise<string> {
 export class SystemFonts {
   private readonly entries: SystemFontEntry[];
   readonly userFontsDir: string;
+  private pending: Promise<void> | null = null;
 
   constructor(entries: SystemFontEntry[], userFontsDir: string = defaultUserFontsDir()) {
     this.entries = entries.slice();
     this.userFontsDir = userFontsDir;
+  }
+
+  /**
+   * Returns immediately and indexes system + user fonts in the background.
+   * Callers that query fonts (`ready()`) wait only if the background scan is still running.
+   */
+  static createDeferred(
+    opts: {
+      userFontsDir?: string;
+      platform?: NodeJS.Platform;
+      systemDirs?: readonly string[];
+      cacheFile?: string | null;
+      onWarn?: (message: string) => void;
+    } = {},
+  ): SystemFonts {
+    const userFontsDir = opts.userFontsDir ?? defaultUserFontsDir();
+    const instance = new SystemFonts([], userFontsDir);
+    instance.pending = SystemFonts.load(opts)
+      .then((loaded) => {
+        const seen = new Set(instance.entries.map((e) => e.path));
+        for (const entry of loaded.entries) {
+          if (seen.has(entry.path)) continue;
+          seen.add(entry.path);
+          instance.entries.push(entry);
+        }
+      })
+      .catch((e: unknown) => {
+        opts.onWarn?.(`no se pudieron leer las fuentes del sistema: ${e instanceof Error ? e.message : String(e)}`);
+      })
+      .finally(() => {
+        instance.pending = null;
+      });
+    return instance;
+  }
+
+  /** Resolves once background font indexing (if created with `createDeferred`) has finished. */
+  async ready(): Promise<this> {
+    if (this.pending !== null) await this.pending;
+    return this;
   }
 
   /**

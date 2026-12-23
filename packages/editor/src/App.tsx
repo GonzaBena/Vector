@@ -65,6 +65,27 @@ export function App({ registry, store, api = serverApi }: Props) {
   const [view] = useState(() => new ViewState());
   const [flows] = useState(() => new FileFlows(store, api));
   useEffect(() => flows.start(), [flows]);
+  useEffect(() => {
+    const desktop = (
+      window as {
+        vectorDesktop?: {
+          onOpenFile?: (cb: (filePath: string) => void) => () => void;
+          onOpenDialog?: (cb: (dialog: "cloud") => void) => () => void;
+        };
+      }
+    ).vectorDesktop;
+    if (!desktop) return;
+    const offFile = desktop.onOpenFile?.((filePath) => {
+      void flows.openPath(filePath);
+    });
+    const offDialog = desktop.onOpenDialog?.((dialog) => {
+      flows.show({ kind: dialog });
+    });
+    return () => {
+      offFile?.();
+      offDialog?.();
+    };
+  }, [flows]);
   return (
     <DocStoreContext.Provider value={store}>
       <ViewContext.Provider value={view}>

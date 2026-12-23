@@ -1,0 +1,29 @@
+{
+  "name": "@vector/desktop",
+  "productName": "Vector",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.mjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "electron .",
+    "stage": "node scripts/stage.mjs",
+    "package:linux:dir": "node scripts/stage.mjs && electron-builder --config electron-builder.yml --linux --dir",
+    "package:linux": "node scripts/stage.mjs && electron-builder --config electron-builder.yml --linux",
+    "package:mac": "node scripts/stage.mjs && electron-builder --config electron-builder.yml --mac",
+    "package:win": "node scripts/stage.mjs && electron-builder --config electron-builder.yml --win",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@vector/server": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

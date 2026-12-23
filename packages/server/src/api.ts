@@ -4,15 +4,14 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { readVct, TraceOptionsSchema, type ColorMode } from "@vector/core";
 import { canonicalPath, isDocPath, isUntitledPath } from "./paths";
-import { discoverCloudServers, type CloudPairingManager } from "./cloud/pairing";
+import { discoverCloudServers, type ActivePairing, type CloudPairingManager } from "./cloud/pairing";
+import type { CloudServiceConfig, CloudServiceManager } from "./cloud/service";
 import { CloudError, normalizeEtag, type CloudItemKind } from "./cloud/storage";
 import type { CloudSyncManager, ConflictStrategy } from "./cloud/sync";
 import { EffectPresetError, type EffectPresetStore } from "./effect-presets";
 import type { SystemFonts } from "./fonts/system";
 import { isEnoent } from "./fs";
-import { pdfInfo, rasterizePdfPage } from "./pdf/pdf";
 import { toVectorError } from "./protocol";
-import { renderPreviewPng } from "./render/png";
 import type { TerminalManager } from "./terminal/manager";
 import type { OperationSource, Workspace } from "./workspace";
 
@@ -177,7 +176,10 @@ async function readLocalVctPreview(path: string): Promise<{ png: Uint8Array; eta
     throw new ApiError(400, "FILE_NOT_FOUND", `${path}: ${message(e)}`);
   }
   const parsed = readVct(bytes);
-  const png = parsed.preview && parsed.preview.byteLength > 0 ? parsed.preview : await renderPreviewPng(parsed);
+  const png =
+    parsed.preview && parsed.preview.byteLength > 0
+      ? parsed.preview
+      : await (await import("./render/png")).renderPreviewPng(parsed);
   cacheSet(filePreviewCache, path, { mtimeMs: st.mtimeMs, size: st.size, png }, MAX_PREVIEW_CACHE);
   cacheSet(
     fileMetaCache,
@@ -411,6 +413,7 @@ export async function handleApi(
     req?: IncomingMessage;
     serverInfo?: () => ServerInfo;
     cloudSync?: CloudSyncManager;
+    cloudService?: CloudServiceManager;
     localCloud?: LocalCloudBridge;
     terminal?: TerminalManager;
     effectPresets?: EffectPresetStore;
@@ -429,6 +432,23 @@ export async function handleApi(
   const requireCloudSync = (): CloudSyncManager => {
     if (!opts.cloudSync) throw new ApiError(404, "NOT_FOUND", "sincronización en nube no inicializada");
     return opts.cloudSync;
+  };
+  const requireCloudService = (): CloudServiceManager => {
+    if (!opts.cloudService) throw new ApiError(404, "NOT_FOUND", "gestor de servicio Vector Cloud no inicializado");
+    return opts.cloudService;
+  };
+  const resolveLocalCloud = async (): Promise<
+    { url: string; token?: string; startPairing(): Promise<ActivePairing> } | undefined
+  > => {
+    if (opts.localCloud !== undefined) {
+      const lc = opts.localCloud;
+      return {
+        url: lc.url,
+        ...(lc.token !== undefined ? { token: lc.token } : {}),
+        startPairing: async () => lc.pairing.start(),
+      };
+    }
+    return opts.cloudService?.getLocalBridge();
   };
   const parseCloudKind = (v: unknown): CloudItemKind => {
     if (v === "project" || v === "template") return v;
@@ -469,6 +489,7 @@ export async function handleApi(
         case "/api/pdf/info": {
           const body = await readJsonBody(opts.req!, MAX_PDF_BYTES);
           const bytes = decodeBase64Field(body, "data", MAX_PDF_BYTES);
+          const { pdfInfo } = await import("./pdf/pdf");
           return sendJson(res, 200, await pdfInfo(bytes));
         }
         case "/api/fs/meta": {
@@ -502,24 +523,45 @@ export async function handleApi(
           const cs = requireCloudSync();
           return sendJson(res, 200, await cs.syncNow());
         }
-        case "/api/cloud-sync/pair/start": {
-          if (!opts.localCloud) {
-            throw new ApiError(404, "NOT_FOUND", "este equipo no tiene el servidor de nube activo (--cloud-dir)");
+        case "/api/cloud-service/config": {
+          const svc = requireCloudService();
+          const body = await readJsonBody(opts.req!, 64 * 1024);
+          const patch: Partial<CloudServiceConfig> = {};
+          if (body.mode === "system" || body.mode === "app" || body.mode === "off") patch.mode = body.mode;
+          if (typeof body.port === "number" && Number.isInteger(body.port) && body.port > 0 && body.port <= 65535) {
+            patch.port = body.port;
           }
-          return sendJson(res, 200, opts.localCloud.pairing.start());
+          if (typeof body.host === "string" && body.host.trim() !== "") patch.host = body.host.trim();
+          if (typeof body.cloudDir === "string" && body.cloudDir.trim() !== "") patch.cloudDir = body.cloudDir.trim();
+          return sendJson(res, 200, await svc.updateConfig(patch));
+        }
+        case "/api/cloud-service/restart": {
+          return sendJson(res, 200, await requireCloudService().restart());
+        }
+        case "/api/cloud-sync/pair/start": {
+          const local = await resolveLocalCloud();
+          if (!local) {
+            throw new ApiError(404, "NOT_FOUND", "este equipo no tiene el servidor de nube activo");
+          }
+          try {
+            return sendJson(res, 200, await local.startPairing());
+          } catch (e) {
+            throw new ApiError(400, "CLOUD_UNAVAILABLE", message(e));
+          }
         }
         case "/api/cloud-sync/pair/connect": {
           const cs = requireCloudSync();
           const body = await readJsonBody(opts.req!, 64 * 1024);
           const targetUrl = typeof body.url === "string" ? body.url : "";
           const code = typeof body.code === "string" ? body.code : undefined;
+          const local = await resolveLocalCloud();
           return sendJson(
             res,
             200,
             await cs.pairWithServer(targetUrl, {
               ...(code !== undefined ? { code } : {}),
-              ...(opts.localCloud !== undefined
-                ? { localCloudUrl: opts.localCloud.url, ...(opts.localCloud.token !== undefined ? { localCloudToken: opts.localCloud.token } : {}) }
+              ...(local !== undefined
+                ? { localCloudUrl: local.url, ...(local.token !== undefined ? { localCloudToken: local.token } : {}) }
                 : {}),
             }),
           );
@@ -745,13 +787,17 @@ export async function handleApi(
         const sessions = requireTerminal().listSessions();
         return sendJson(res, 200, { sessions });
       }
+      case "/api/cloud-service/status": {
+        return sendJson(res, 200, await requireCloudService().getStatus());
+      }
       case "/api/cloud-sync/status": {
         return sendJson(res, 200, await requireCloudSync().getStatus());
       }
       case "/api/cloud-sync/discover": {
         requireCloudSync();
+        const local = await resolveLocalCloud();
         const servers = await discoverCloudServers({
-          ...(opts.localCloud !== undefined ? { localCloudUrl: opts.localCloud.url } : {}),
+          ...(local !== undefined ? { localCloudUrl: local.url } : {}),
         });
         return sendJson(res, 200, { servers });
       }
@@ -792,12 +838,15 @@ export async function handleApi(
         const page = pageParam(params);
         const dpi = dpiParam(params);
         const { bytes } = await openAsset(workspace, path, asset);
+        const { rasterizePdfPage } = await import("./pdf/pdf");
         const canvas = (await rasterizePdfPage(bytes, page, dpi)) as { encode(format: "png"): Promise<Uint8Array> };
         return sendBytes(res, "image/png", await canvas.encode("png"));
       }
       case "/api/fonts":
+        await systemFonts.ready();
         return sendJson(res, 200, { families: fontFamilies(systemFonts) });
       case "/api/fonts/file": {
+        await systemFonts.ready();
         const family = stringParam(params, "family");
         const weight = Number(params.get("weight") ?? 400);
         const style = params.get("style") === "italic" ? "italic" : "normal";
@@ -819,6 +868,7 @@ export async function handleApi(
         } catch (e) {
           throw new ApiError(400, "FILE_NOT_FOUND", `${path}: ${message(e)}`);
         }
+        const { pdfInfo } = await import("./pdf/pdf");
         return sendJson(res, 200, await pdfInfo(bytes));
       }
       default:

@@ -258,6 +258,30 @@ export type ActivePairing = {
   expiresAt: number;
 };
 
+export type CloudServiceMode = "system" | "app" | "off";
+
+export type CloudServiceStatus = {
+  mode: CloudServiceMode;
+  port: number;
+  host: string;
+  cloudDir: string;
+  running: boolean;
+  managedBy: "system" | "app" | "external" | "none";
+  systemServiceInstalled: boolean;
+  systemServiceActive: boolean;
+  systemServiceSupported: boolean;
+  url: string;
+  pid: number | null;
+  lastError: string | null;
+};
+
+export type CloudServicePatch = {
+  mode?: CloudServiceMode;
+  port?: number;
+  host?: string;
+  cloudDir?: string;
+};
+
 export type CloudApi = {
   status(): Promise<CloudSyncStatus>;
   updateConfig(patch: CloudConfigPatch): Promise<CloudSyncStatus>;
@@ -266,6 +290,9 @@ export type CloudApi = {
   discover?(): Promise<DiscoveredCloudServer[]>;
   startPairing?(): Promise<ActivePairing>;
   pairConnect?(url: string, code?: string): Promise<CloudSyncStatus>;
+  serviceStatus?(): Promise<CloudServiceStatus>;
+  updateServiceConfig?(patch: CloudServicePatch): Promise<CloudServiceStatus>;
+  restartService?(): Promise<CloudServiceStatus>;
   listItems(kind: CloudItemKind): Promise<CloudIndexEntry[]>;
   prepareOpen(kind: CloudItemKind, id: string): Promise<{ path: string; entry: CloudIndexEntry }>;
   prepareTarget(kind: CloudItemKind, id: string): Promise<{ path: string; id: string; exists: boolean }>;
@@ -293,6 +320,10 @@ export const cloudApi: CloudApi = {
   startPairing: async () => (await (await post("/api/cloud-sync/pair/start", {})).json()) as ActivePairing,
   pairConnect: async (url, code) =>
     (await (await post("/api/cloud-sync/pair/connect", { url, ...(code !== undefined ? { code } : {}) })).json()) as CloudSyncStatus,
+  serviceStatus: async () => (await (await get("/api/cloud-service/status", {})).json()) as CloudServiceStatus,
+  updateServiceConfig: async (patch) =>
+    (await (await post("/api/cloud-service/config", patch)).json()) as CloudServiceStatus,
+  restartService: async () => (await (await post("/api/cloud-service/restart", {})).json()) as CloudServiceStatus,
   listItems: async (kind) =>
     ((await (await get("/api/cloud-sync/items", { kind })).json()) as { items: CloudIndexEntry[] }).items,
   prepareOpen: async (kind, id) =>

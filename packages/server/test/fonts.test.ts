@@ -201,6 +201,17 @@ describe("SystemFonts.load", () => {
       expect(loaded.families()).toEqual(["Noto Sans"]);
       expect(loaded.match("Noto Sans", 700, "normal")?.path).toBe(join(userDir, "NotoSans-Bold.ttf"));
       expect(loaded.match("Noto Sans", 400, "normal")?.path).toContain("NotoSans-Regular.ttf");
+
+      // createDeferred returns synchronously and populates entries once ready() resolves.
+      const deferred = SystemFonts.createDeferred({
+        platform: "darwin",
+        systemDirs: [sysDir],
+        userFontsDir: userDir,
+        cacheFile,
+      });
+      await deferred.ready();
+      expect(deferred.families()).toEqual(["Noto Sans"]);
+      expect(deferred.match("Noto Sans", 700, "normal")?.path).toBe(join(userDir, "NotoSans-Bold.ttf"));
     } finally {
       await rm(root, { recursive: true, force: true });
     }

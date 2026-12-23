@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { PdfExportOptions, PdfIccProfile, PdfStandard } from "@vector/core";
+import { resolveServerAsset } from "../runtime-paths";
 import { createCmykImageConverter } from "./cmyk-image";
 import { transcodeImageToPng } from "../render/images";
 
@@ -52,8 +53,8 @@ export function loadIccProfile(id: PdfColorProfileId): PdfIccProfile {
   const cached = cache.get(id);
   if (cached) return cached;
   const spec = SPECS[id];
-  const url = new URL(`../../assets/icc/${spec.file}`, import.meta.url);
-  const bytes = new Uint8Array(readFileSync(url));
+  const filePath = resolveServerAsset(`icc/${spec.file}`, import.meta.url);
+  const bytes = new Uint8Array(readFileSync(filePath));
   const profile: PdfIccProfile = {
     bytes,
     components: spec.components,

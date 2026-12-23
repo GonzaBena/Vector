@@ -2,33 +2,37 @@
 
 Con auto-descubrimiento y vinculación en 1 clic (Tailscale) o código de 6 dígitos (red local), **no necesitás copiar ni escribir URLs ni tokens a mano**.
 
+> **Forma rápida (recomendada desde Vector Desktop):** abrí **Configuración › Nube…** en Vector y elegí **Con el sistema** (o **Con la app**). Vector instala y gestiona automáticamente el servicio liviano `vector-cloud.service` (`~60 MB` de RAM, sin editor ni escaneo de fuentes).
+
+Si preferís configurarlo manualmente por terminal:
+
 ---
 
-## 1. Compilar el editor, crear la carpeta de nube y el token
+## 1. Compilar el servidor, crear la carpeta de nube y el token
 
 ```bash
 cd ~/Projects/Vector
-pnpm editor:build
+pnpm server:build && pnpm mcp:build
 mkdir -p ~/VectorCloud ~/.config/vector
 test -s ~/.config/vector/cloud.token || (openssl rand -hex 32 > ~/.config/vector/cloud.token && chmod 600 ~/.config/vector/cloud.token)
 ```
 
 ---
 
-## 2. Crear el servicio `systemd --user`
+## 2. Crear el servicio `systemd --user` liviano (`vector cloud`)
 
-Creá `~/.config/systemd/user/vector-cloud.service` (ajustá `PATH` si `which pnpm` o `which node` están en otra ruta):
+Creá `~/.config/systemd/user/vector-cloud.service` (ajustá la ruta de `node` según `which node`):
 
 ```ini
 [Unit]
-Description=Vector (editor local + Vector Cloud)
+Description=Vector Cloud (servicio ligero de sincronización)
 After=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/Projects/Vector
-Environment=PATH=%h/.local/share/pnpm/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/share/pnpm/bin/pnpm vector serve \
+Environment=VECTOR_PROJECT_DIR=%h/Projects/Vector
+ExecStart=/usr/bin/node %h/Projects/Vector/packages/server/dist/cli.mjs cloud \
   --port 7431 \
   --host 0.0.0.0 \
   --cloud-dir %h/VectorCloud \

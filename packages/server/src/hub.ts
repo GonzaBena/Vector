@@ -7,10 +7,12 @@ import { WebSocketServer, WebSocket, type RawData } from "ws";
 import { handleApi, type LocalCloudBridge, type ServerInfo } from "./api";
 import { handleCloudApi } from "./cloud/api";
 import { CloudPairingManager, isTrustedTailscaleUser, startLanBeacon, type LanBeacon } from "./cloud/pairing";
+import type { CloudServiceManager } from "./cloud/service";
 import type { CloudStorage } from "./cloud/storage";
 import type { CloudSyncManager } from "./cloud/sync";
 import { EffectPresetStore } from "./effect-presets";
 import { canonicalPath, isDocPath, isUntitledPath } from "./paths";
+import { resolveProjectDir } from "./runtime-paths";
 import { parseOperation, toVectorError, type Operation } from "./protocol";
 import { TerminalManager } from "./terminal/manager";
 import type { Workspace } from "./workspace";
@@ -64,6 +66,8 @@ export type StartServerOptions = {
   };
   /** Local cloud sync client + offline cache (exposed on loopback `/api/cloud-sync/*`). */
   cloudSync?: CloudSyncManager;
+  /** Optional local Vector Cloud background service manager (loopback `/api/cloud-service/*`). */
+  cloudService?: CloudServiceManager;
   /** Optional local PTY terminal manager (loopback-only `/api/terminal/*` and `/ws/terminal`). */
   terminal?: TerminalManager;
   /** Optional local saved effect presets library (loopback-only `/api/effect-presets*`). */
@@ -653,7 +657,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
           hubFile: opts.hubFile ?? null,
           cloudEnabled: opts.cloud !== undefined,
           cloudMcpEnabled: opts.cloud?.mcpHandler !== undefined,
-          projectDir: fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$/, ""),
+          projectDir: resolveProjectDir(import.meta.url),
           openDocuments: workspace.openPaths().map((path) => {
             const by = workspace.openedBy(path);
             const mcpActive = workspace.isMcpActive(path);
@@ -689,6 +693,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
         terminal,
         effectPresets,
         ...(opts.cloudSync !== undefined ? { cloudSync: opts.cloudSync } : {}),
+        ...(opts.cloudService !== undefined ? { cloudService: opts.cloudService } : {}),
         ...(localCloud !== undefined ? { localCloud } : {}),
       });
       return;

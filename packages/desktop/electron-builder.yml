@@ -1,0 +1,93 @@
+appId: com.vector.editor
+productName: Vector
+copyright: Copyright © 2026 Vector
+asar: true
+npmRebuild: false
+files:
+  - dist/**/*
+  - package.json
+  - "!**/node_modules/**"
+electronLanguages:
+  - es
+  - es-419
+  - en-US
+
+directories:
+  app: stage/app
+  buildResources: stage/build
+  output: release
+
+extraResources:
+  - from: stage/resources
+    to: .
+
+fileAssociations:
+  - ext: vct
+    name: Vector Document
+    description: Documento de Vector
+    mimeType: application/x-vector-document
+    role: Editor
+  - ext: vctt
+    name: Vector Template
+    description: Plantilla de Vector
+    mimeType: application/x-vector-template
+    role: Editor
+
+linux:
+  executableName: vector
+  category: Graphics
+  icon: stage/build/icons
+  maintainer: Vector <hello@vector.local>
+  syncDesktopName: true
+  desktop:
+    entry:
+      Name: Vector
+      Comment: Editor vectorial local-first con IA (MCP) y Vector Cloud
+      Categories: Graphics;VectorGraphics;2DGraphics;
+      StartupWMClass: Vector
+      MimeType: application/x-vector-document;application/x-vector-template;
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+
+appImage:
+  artifactName: Vector-${version}-${arch}.AppImage
+
+deb:
+  artifactName: vector_${version}_${arch}.deb
+
+mac:
+  category: public.app-category.graphics-design
+  icon: stage/build/icon.png
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+
+dmg:
+  artifactName: Vector-${version}-${arch}.dmg
+
+win:
+  icon: stage/build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  artifactName: Vector-Setup-${version}-${arch}.exe
