@@ -174,8 +174,11 @@ describe("tools (local backend)", () => {
         return nodeFs.writeFile(p, d);
       },
     };
-    const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts(), fs, log: () => undefined })));
+    const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts(), fs, autosaveDelayMs: 0, log: () => undefined })));
     await call(client, "create_document", { path, name: "W", width: 10, height: 10, colorMode: "rgb" });
+    // Written a moment after the edit: the failure is told by the next one.
+    await call(client, "create_node", { path, node: rect });
+    await new Promise((r) => setTimeout(r, 50));
     const r = await call(client, "create_node", { path, node: rect });
     expect(r.isError).toBe(false);
     expect(json(r).warning).toBe(`No se pudo escribir el autosave: ${path}.autosave: disco lleno`);
@@ -205,10 +208,12 @@ describe("tools (local backend)", () => {
   it("RECOVERY_AVAILABLE carries the Spanish hint", async () => {
     const dir = await tmp();
     const path = join(dir, "r.vct");
-    const w1 = new Workspace({ systemFonts: fonts() });
+    const w1 = new Workspace({ systemFonts: fonts(), autosaveDelayMs: 0 });
     cleanups.push(() => w1.closeAll());
+    const written = new Promise<void>((r) => void w1.onEvent((e) => e.type === "autosaved" && r()));
     await w1.handle({ op: "create", path, name: "R", width: 50, height: 50, colorMode: "rgb" });
     await w1.handle({ op: "createNode", path, node: rect });
+    await written;
     const old = new Date(Date.now() - 60_000);
     await utimes(path, old, old);
     // w1 is abandoned (crash): a fresh backend over the same dir sees the autosave.

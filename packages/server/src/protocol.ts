@@ -429,8 +429,9 @@ function throwError(code: VectorErrorCode, detail: string): never {
 // ---------- results ----------
 
 /**
- * `warning` is set when the operation changed the document but its autosave could not be written
- * (the change is in memory only until the next successful save or autosave).
+ * `warning` is set when the operation changed the document and the last autosave could not be written
+ * (the changes are in memory only until the next successful save or autosave). Autosaves are written
+ * a moment after the edit: the `autosaved` event tells how each one went.
  */
 export type Warned = { warning?: string };
 export type EditResult = { ids?: string[]; assetId?: string; summary: DocumentSummary } & Warned;

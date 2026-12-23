@@ -87,7 +87,6 @@ type StateResult = {
   canRedo: boolean;
   history?: HistorySnapshot;
 };
-type Warned = { warning?: string };
 
 type TabRecord = {
   id: string;
@@ -411,9 +410,9 @@ export class DocStore {
     const path = tab.path;
     this.execs++;
     try {
-      let r: Warned & { version: number };
+      let r: { version: number };
       try {
-        r = await this.hub.request<Warned & { version: number }>({ op: "commands", path, commands, label });
+        r = await this.hub.request<{ version: number }>({ op: "commands", path, commands, label });
       } catch (e) {
         if (this.preview !== null) {
           this.preview = null;
@@ -421,7 +420,6 @@ export class DocStore {
         }
         throw e;
       }
-      if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
       if (this.activeTab()?.id !== tab.id || tab.path !== path) {
         if (this.preview !== null) {
           this.preview = null;
@@ -447,10 +445,7 @@ export class DocStore {
   async op<T>(operation: Record<string, unknown> & { op: string }): Promise<T> {
     const tab = this.requireActiveTab();
     const path = tab.path;
-    const r = await this.hub.request<T & Warned>({ ...operation, path });
-    if (r !== null && typeof r === "object" && r.warning !== undefined) {
-      this.notify({ kind: "autosave-failed", detail: r.warning });
-    }
+    const r = await this.hub.request<T>({ ...operation, path });
     if (this.tabs.includes(tab) && tab.path === path) await this.refreshQuietly(tab.id);
     return r;
   }
@@ -473,8 +468,7 @@ export class DocStore {
   async jumpHistory(index: number): Promise<void> {
     const tab = this.requireActiveTab();
     const path = tab.path;
-    const r = await this.hub.request<Warned & { cursor: number; steps: number }>({ op: "historyJump", path, index });
-    if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
+    await this.hub.request<{ cursor: number; steps: number }>({ op: "historyJump", path, index });
     if (this.tabs.includes(tab) && tab.path === path) await this.refreshQuietly(tab.id);
   }
 
@@ -482,8 +476,7 @@ export class DocStore {
   async undoAiTurn(): Promise<number> {
     const tab = this.requireActiveTab();
     const path = tab.path;
-    const r = await this.hub.request<Warned & { undone: number; cursor: number }>({ op: "undoAiTurn", path });
-    if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
+    const r = await this.hub.request<{ undone: number; cursor: number }>({ op: "undoAiTurn", path });
     if (this.tabs.includes(tab) && tab.path === path) await this.refreshQuietly(tab.id);
     return r.undone ?? 0;
   }
@@ -550,8 +543,7 @@ export class DocStore {
   private async historyStep(op: "undo" | "redo"): Promise<void> {
     const tab = this.requireActiveTab();
     const path = tab.path;
-    const r = await this.hub.request<Warned>({ op, path });
-    if (r.warning !== undefined) this.notify({ kind: "autosave-failed", detail: r.warning });
+    await this.hub.request({ op, path });
     if (this.tabs.includes(tab) && tab.path === path) await this.refreshQuietly(tab.id);
   }
 
@@ -621,9 +613,6 @@ export class DocStore {
         const tab = this.tabs.find((t) => t.path === e.path);
         if (tab === undefined) return;
         tab.dirty = e.dirty;
-        if (tab.persisted && e.dirty && e.version > tab.known) {
-          tab.autosavedAt = Date.now();
-        }
         this.emitSnapshot();
         if (e.source === "mcp") {
           this.notify({
@@ -637,6 +626,17 @@ export class DocStore {
           tab.stale = true;
           void this.refreshQuietly(tab.id);
         }
+        return;
+      }
+      case "autosaved": {
+        const tab = this.tabs.find((t) => t.path === e.path);
+        if (tab === undefined) return;
+        if (e.warning !== undefined) {
+          this.notify({ kind: "autosave-failed", detail: e.warning });
+          return;
+        }
+        tab.autosavedAt = Date.now();
+        this.emitSnapshot();
         return;
       }
       case "selection": {

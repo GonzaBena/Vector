@@ -598,6 +598,10 @@ process.on("SIGTERM", () => {
   forceQuit = true;
   void gracefulExit(0);
 });
+process.on("SIGHUP", () => {
+  forceQuit = true;
+  void gracefulExit(0);
+});
 
 void Promise.all([app.whenReady(), serverPromise])
   .then(([, srv]) => {

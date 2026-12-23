@@ -308,6 +308,8 @@ async function runCloudDaemon(argv: string[]): Promise<void> {
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  // The terminal was closed: the last autosave may not be written yet.
+  process.on("SIGHUP", stop);
 }
 
 export async function main(argv: string[]): Promise<void> {
@@ -408,6 +410,8 @@ export async function main(argv: string[]): Promise<void> {
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  // The terminal was closed: the last autosave may not be written yet.
+  process.on("SIGHUP", stop);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

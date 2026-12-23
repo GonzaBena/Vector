@@ -171,7 +171,9 @@ al diseñar plantillas de cajas tipo Funko. Diseño completo:
 - **Dos sesiones simultáneas sin servidor:** el archivo `<archivo>.vct.lock` evita colisiones activas
   (`FILE_LOCKED`), y al guardar se detecta `FILE_CHANGED` si el archivo cambió en disco. `saveAs`
   sobre un archivo existente falla con `FILE_EXISTS` salvo `overwrite:true`.
-- **Autosave:** los cambios sin guardar se autoguardan en `<archivo>.autosave`; al abrir, si
+- **Autosave:** los cambios sin guardar se autoguardan en `<archivo>.autosave` hasta 1 s después de
+  editar (y siempre al cerrar el documento o el servidor): un crash pierde como mucho ese segundo. Si
+  falla la escritura avisan el evento `autosaved` y la edición siguiente. Al abrir, si
   quedó uno, `open_document` falla con `RECOVERY_AVAILABLE` y se elige `recover:true` (recuperar) o
   `recover:false` (descartar).
 

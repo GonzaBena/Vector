@@ -32,6 +32,8 @@ export async function main(): Promise<void> {
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  // The terminal was closed: the last autosave may not be written yet.
+  process.on("SIGHUP", stop);
   process.stdin.on("close", stop);
 
   await server.connect(new StdioServerTransport());

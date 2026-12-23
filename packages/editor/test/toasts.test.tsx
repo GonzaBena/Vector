@@ -24,11 +24,20 @@ describe("Toasts and status bar", () => {
     expect(footer.textContent).not.toContain("Autoguardado");
 
     await act(async () => hub.emit({ type: "changed", path: hub.path, version: 1, dirty: true, op: "commands", source: "editor" }));
+    expect(footer.textContent).not.toContain("Autoguardado"); // edited, not written yet
+    act(() => hub.emit({ type: "autosaved", path: hub.path, version: 1 }));
     expect(footer.textContent).toMatch(/Autoguardado \d\d:\d\d/);
 
     act(() => hub.setStatus("closed"));
     expect(footer.textContent).toContain("Sin conexión · reintentando");
     expect(screen.getByRole("alert").textContent).toContain("Se perdió la conexión con el servidor");
+  });
+
+  it("an autosave that could not be written shows a warning and does not count as saved", async () => {
+    const { hub } = await setup();
+    act(() => hub.emit({ type: "autosaved", path: hub.path, version: 1, warning: "disco lleno" }));
+    expect(screen.getByText(/disco lleno/)).toBeTruthy();
+    expect(screen.getByRole("contentinfo").textContent).not.toContain("Autoguardado");
   });
 
   it("an AI edit shows a toast with Deshacer and fills the top bar's pill (generic or named client)", async () => {

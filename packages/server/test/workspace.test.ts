@@ -20,15 +20,22 @@ const systemFonts = () =>
   ]);
 
 const fonts = systemFonts();
-const workspace = (fs?: Partial<FsFacade>, log?: (m: string) => void) =>
-  new Workspace({
+const open: Workspace[] = [];
+const workspace = (fs?: Partial<FsFacade>, log?: (m: string) => void) => {
+  const w = new Workspace({
     systemFonts: fonts,
+    autosaveDelayMs: 0,
     ...(fs ? { fs: { ...nodeFs, ...fs } as FsFacade } : {}),
     ...(log ? { log } : {}),
   });
+  open.push(w);
+  return w;
+};
 
 const dirs: string[] = [];
 afterEach(async () => {
+  // Before the folders go, so that no autosave on its way finds them gone.
+  await Promise.all(open.splice(0).map((w) => w.closeAll()));
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 const tmp = async () => {
@@ -53,6 +60,16 @@ async function rejects(p: Promise<unknown>, code: string): Promise<VectorError> 
   throw new Error(`expected ${code}`);
 }
 
+/** Resolves with the next autosave of `w` (they are written a moment after the edit). */
+const autosaved = (w: Workspace) =>
+  new Promise<Extract<WorkspaceEvent, { type: "autosaved" }>>((resolve) => {
+    const off = w.onEvent((e) => {
+      if (e.type !== "autosaved") return;
+      off();
+      resolve(e);
+    });
+  });
+
 const createOp = (path: string) =>
   ({ op: "create", path, name: "Caja", width: 300, height: 200, colorMode: "cmyk" }) as const;
 
@@ -71,6 +88,7 @@ async function crash(): Promise<{ p: string; id: string }> {
   const w = workspace();
   await w.handle(createOp(p));
   const id = (await w.handle({ op: "createNode", path: p, node: { type: "rect" } })).ids![0]!;
+  await autosaved(w);
   await ageFile(p);
   return { p, id };
 }
@@ -167,6 +185,7 @@ describe("autosave", () => {
     await w.handle(createOp(p));
     const before = await readFile(p);
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    await autosaved(w);
     expect(await exists(`${p}.autosave`)).toBe(true);
     expect((await readdir(dirname(p))).filter((n) => n.endsWith(".tmp"))).toEqual([]);
     expect(Buffer.compare(await readFile(p), before)).toBe(0);
@@ -181,6 +200,7 @@ describe("autosave", () => {
     await w.handle(createOp(p));
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
     await w.handle({ op: "undo", path: p });
+    await autosaved(w);
     const auto = readVct(new Uint8Array(await readFile(`${p}.autosave`)));
     expect(auto.document.layers[0]!.children).toHaveLength(0);
   });
@@ -215,14 +235,136 @@ describe("autosave", () => {
     await w.handle(createOp(p));
     const r = await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
     expect(r.ids).toHaveLength(1);
-    expect(r.warning).toMatch(/^No se pudo escribir el autosave: .*disk full/);
+    expect((await autosaved(w)).warning).toMatch(/^No se pudo escribir el autosave: .*disk full/);
     const r2 = await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
     expect(r2.warning).toMatch(/^No se pudo escribir el autosave: /);
+    await autosaved(w);
     const read = await w.handle({ op: "summary", path: p });
     expect(read).not.toHaveProperty("warning");
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain("disk full");
     expect((await readdir(dirname(p))).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  });
+});
+
+describe("deferred autosave", () => {
+  const LATER = 60_000; // never within a test: only what forces it writes
+  const slow = (fs?: Partial<FsFacade>) =>
+    new Workspace({ systemFonts: fonts, autosaveDelayMs: LATER, log: () => {}, ...(fs ? { fs: { ...nodeFs, ...fs } as FsFacade } : {}) });
+  const nodesIn = async (path: string) =>
+    readVct(new Uint8Array(await readFile(path))).document.layers[0]!.children.map((n) => n.type);
+  const add = (w: Workspace, path: string, type: "rect" | "ellipse") => w.handle({ op: "createNode", path, node: { type } });
+
+  it("an edit does not wait for the autosave; several edits in a row are one write, with the last state", async () => {
+    const p = join(await tmp(), "a.vct");
+    let writes = 0;
+    const w = new Workspace({
+      systemFonts: fonts,
+      autosaveDelayMs: 50,
+      fs: { ...nodeFs, writeFile: async (path: string, d: Uint8Array) => (path.includes(".autosave") && writes++, nodeFs.writeFile(path, d)) } as FsFacade,
+    });
+    await w.handle(createOp(p));
+    const done = autosaved(w);
+    await add(w, p, "rect");
+    expect(writes).toBe(0);
+    await add(w, p, "ellipse");
+    const e = await done;
+    expect(e).toEqual({ type: "autosaved", path: p, version: 2 });
+    expect(writes).toBe(1);
+    expect(await nodesIn(`${p}.autosave`)).toEqual(["rect", "ellipse"]);
+  });
+
+  it("later edits do not postpone it", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = new Workspace({ systemFonts: fonts, autosaveDelayMs: 60 });
+    await w.handle(createOp(p));
+    let written = false;
+    void autosaved(w).then(() => (written = true));
+    const start = Date.now();
+    while (!written && Date.now() - start < 2000) {
+      await add(w, p, "rect");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(written).toBe(true);
+    await w.closeAll();
+  });
+
+  it("closing writes what is pending; closeAll too", async () => {
+    const dir = await tmp();
+    const [p, q] = [join(dir, "a.vct"), join(dir, "b.vct")];
+    const w = slow();
+    await w.handle(createOp(p));
+    await w.handle(createOp(q));
+    await add(w, p, "rect");
+    await add(w, q, "ellipse");
+    expect(await w.handle({ op: "close", path: p })).toEqual({ path: p });
+    expect(await nodesIn(`${p}.autosave`)).toEqual(["rect"]);
+    await w.closeAll();
+    expect(await nodesIn(`${q}.autosave`)).toEqual(["ellipse"]);
+  });
+
+  it("closing with discard keeps the last edits in .discarded", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = slow();
+    await w.handle(createOp(p));
+    await add(w, p, "rect");
+    await w.handle({ op: "close", path: p, discard: true });
+    expect(await exists(`${p}.autosave`)).toBe(false);
+    expect(await nodesIn(`${p}.autosave.discarded`)).toEqual(["rect"]);
+  });
+
+  it("closing with edits that cannot be written fails once, instead of losing them silently", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = slow({
+      writeFile: async (path, d) => {
+        if (path.includes(".autosave")) throw new Error("disk full");
+        return nodeFs.writeFile(path, d);
+      },
+    });
+    await w.handle(createOp(p));
+    await add(w, p, "rect");
+    expect((await rejects(w.handle({ op: "close", path: p }), "WRITE_FAILED")).detail).toContain("disk full");
+    expect(w.isDirty(p)).toBe(true);
+    await w.handle({ op: "close", path: p });
+    expect(w.isOpen(p)).toBe(false);
+  });
+
+  it("a save cancels it: no autosave appears after the file is saved", async () => {
+    const dir = await tmp();
+    const [p, q] = [join(dir, "a.vct"), join(dir, "b.vct")];
+    const w = new Workspace({ systemFonts: fonts, autosaveDelayMs: 30 });
+    const events: WorkspaceEvent[] = [];
+    w.onEvent((e) => events.push(e));
+    await w.handle(createOp(p));
+    await add(w, p, "rect");
+    await w.handle({ op: "save", path: p });
+    await add(w, p, "rect");
+    await w.handle({ op: "save", path: p, saveAs: q });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(events.filter((e) => e.type === "autosaved")).toEqual([]);
+    expect((await readdir(dir)).filter((n) => n.includes(".autosave"))).toEqual([]);
+  });
+
+  it("the warning goes away once an autosave is written", async () => {
+    const p = join(await tmp(), "a.vct");
+    let full = true;
+    const w = workspace(
+      {
+        writeFile: async (path, d) => {
+          if (full && path.includes(".autosave")) throw new Error("disk full");
+          return nodeFs.writeFile(path, d);
+        },
+      },
+      () => {},
+    );
+    await w.handle(createOp(p));
+    await add(w, p, "rect");
+    await autosaved(w);
+    full = false;
+    expect((await add(w, p, "rect")).warning).toMatch(/disk full/);
+    expect(await autosaved(w)).not.toHaveProperty("warning");
+    expect(await add(w, p, "rect")).not.toHaveProperty("warning");
+    await autosaved(w);
   });
 });
 
@@ -269,9 +411,11 @@ describe("save", () => {
     });
     await w.handle(createOp(p)); // create links, it does not rename
     const before = await readFile(p);
+    const written = autosaved(w);
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
     const e = await rejects(w.handle({ op: "save", path: p }), "WRITE_FAILED");
     expect(e.detail).toContain("rename failed");
+    await written;
     expect(Buffer.compare(await readFile(p), before)).toBe(0);
     expect(await exists(`${p}.tmp`)).toBe(false);
     expect(await exists(`${p}.autosave`)).toBe(true);
@@ -294,6 +438,7 @@ describe("save", () => {
     expect(w.isOpen(p)).toBe(false);
     expect(w.isOpen(q)).toBe(true);
     await w.handle({ op: "createNode", path: q, node: { type: "ellipse" } });
+    await autosaved(w);
     expect(await exists(`${q}.autosave`)).toBe(true);
     expect(await exists(`${p}.autosave`)).toBe(false);
     await w.handle({ op: "save", path: q });
@@ -565,6 +710,7 @@ describe("open and recovery", () => {
     expect(Buffer.compare(await readFile(join(dirname(p), siblings[0]!)), auto)).toBe(0);
     expect(await exists(`${p}.autosave`)).toBe(false);
     await w.handle({ op: "createNode", path: p, node: { type: "ellipse" } });
+    await autosaved(w);
     expect(await exists(`${p}.autosave`)).toBe(true);
   });
 
@@ -633,6 +779,7 @@ describe("open and recovery", () => {
     const w = workspace();
     await w.handle(createOp(p));
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    await autosaved(w);
     await ageFile(`${p}.autosave`);
     const r = await workspace().handle({ op: "open", path: p });
     expect(r.recoveredAvailable).toBe(false);
@@ -738,6 +885,7 @@ describe("concurrency", () => {
       w.handle({ op: "save", path: p }),
       w.handle({ op: "createNode", path: p, node: { type: "ellipse" } }),
     ]);
+    await autosaved(w);
     expect(await nodesOnDisk(p)).toHaveLength(1);
     const auto = readVct(new Uint8Array(await readFile(`${p}.autosave`)));
     expect(auto.document.layers[0]!.children).toHaveLength(2);
@@ -907,7 +1055,7 @@ describe("events", () => {
     const p = join(await tmp(), "a.vct");
     const w = workspace();
     const events: WorkspaceEvent[] = [];
-    w.onEvent((e) => events.push(e));
+    w.onEvent((e) => e.type !== "autosaved" && events.push(e));
     await w.handle(createOp(p), { source: "editor" });
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
     events.length = 0;
@@ -981,6 +1129,7 @@ describe("close with discard", () => {
     const w = workspace();
     await w.handle(createOp(p));
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
+    await autosaved(w);
     expect(await exists(`${p}.autosave`)).toBe(true);
     await w.handle({ op: "close", path: p, discard: true });
     expect(await exists(`${p}.autosave`)).toBe(false);

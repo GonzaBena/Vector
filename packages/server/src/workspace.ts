@@ -38,6 +38,8 @@ export type WorkspaceDeps = {
   readFile?: (path: string) => Promise<Uint8Array>;
   /** Defaults to node:fs/promises. */
   fs?: FsFacade;
+  /** How long after an edit its autosave is written (ms). Default 1000: what a crash can lose. */
+  autosaveDelayMs?: number;
   /** Where autosave failures are reported. Defaults to stderr. */
   log?: (message: string) => void;
   /** Override process PID used for cross-process `.lock` files (for tests). */
@@ -73,6 +75,8 @@ export type WorkspaceEvent =
       layers: string[];
       source?: OperationSource;
     }
+  /** An autosave was written or, with `warning`, could not be. */
+  | { type: "autosaved"; path: string; version: number; warning?: string }
   | { type: "moved"; from: string; to: string }
   | { type: "closed"; path: string };
 
@@ -84,7 +88,18 @@ type Of<K extends FileOperation["op"]> = Extract<FileOperation, { op: K }>;
  * stamp at load or at the last successful save/create (undefined if it could not be read).
  * `persisted` is false for in-RAM (`untitled:<id>`) sessions until they are saved to disk.
  */
-type Entry = { path: string; session: DocumentSession; disk: DiskStamp | undefined; persisted: boolean };
+type Entry = {
+  path: string;
+  session: DocumentSession;
+  disk: DiskStamp | undefined;
+  persisted: boolean;
+  /** The autosave on its way, if there are edits it does not have yet. */
+  autosaveTimer?: ReturnType<typeof setTimeout> | undefined;
+  /** Why the last autosave could not be written, until one is (or the file is saved). */
+  autosaveWarning?: string | undefined;
+};
+
+const AUTOSAVE_DELAY_MS = 1000;
 
 const FILE_CHANGED_DETAIL = "el archivo cambió en disco desde que se abrió (otro proceso lo guardó)";
 
@@ -96,7 +111,8 @@ function writeFailed(path: string, e: unknown): VectorError {
 
 /**
  * Connects in-memory DocumentSessions to `.vct` files: one session per path, one operation in
- * flight per path, atomic saves (`.tmp` + rename) and an autosave after every change.
+ * flight per path, atomic saves (`.tmp` + rename) and an autosave shortly after every change (at
+ * most one per `autosaveDelayMs`, since it zips the whole document; closing writes it at once).
  */
 export class Workspace {
   private readonly fs: FsFacade;
@@ -212,7 +228,7 @@ export class Workspace {
     }
   }
 
-  /** Runs `op` (inside its lock) and then emits what changed, once the autosave was written. */
+  /** Runs `op` (inside its lock) and then emits what changed. */
   private async runAndNotify(
     op: Exclude<Operation, EditorContextOperation>,
     source: OperationSource | undefined,
@@ -537,7 +553,7 @@ export class Workspace {
 
   /**
    * Runs `fn` and, if it changed the document (even when it then failed, e.g. an export that
-   * embedded fonts before failing), writes the autosave. Change = a new `history.doc` object while
+   * embedded fonts before failing), schedules the autosave. Change = a new `history.doc` object while
    * the session is dirty and persisted on disk; a successful save clears `dirty`, so it does not
    * rewrite the autosave.
    */
@@ -549,11 +565,12 @@ export class Workspace {
     try {
       result = await fn();
     } catch (e) {
-      if (changed()) await this.autosave(entry);
+      if (changed()) this.scheduleAutosave(entry);
       throw e;
     }
-    const warning = changed() ? await this.autosave(entry) : undefined;
-    // A failed autosave does not fail the edit, but the caller must know the edit is not on disk.
+    // A failing autosave does not fail the edits, but the caller must know they are not on disk.
+    const warning = changed() ? entry.autosaveWarning : undefined;
+    if (changed()) this.scheduleAutosave(entry);
     if (warning !== undefined && typeof result === "object" && result !== null) return { ...result, warning };
     return result;
   }
@@ -858,6 +875,9 @@ export class Workspace {
         await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);
       }
       entry.session.markSaved();
+      clearTimeout(entry.autosaveTimer);
+      entry.autosaveTimer = undefined;
+      entry.autosaveWarning = undefined;
       if (target !== entry.path) {
         const oldPath = entry.path;
         this.sessions.delete(oldPath);
@@ -883,6 +903,41 @@ export class Workspace {
     }
   }
 
+  /**
+   * Has the autosave written `autosaveDelayMs` from now, in its turn among the path's operations.
+   * Edits made meanwhile go in the same write and do not postpone it. The timer keeps the process
+   * alive, so that one ending on its own still writes it.
+   */
+  private scheduleAutosave(entry: Entry): void {
+    entry.autosaveTimer ??= setTimeout(() => this.runAutosave(entry), this.deps.autosaveDelayMs ?? AUTOSAVE_DELAY_MS);
+  }
+
+  private runAutosave(entry: Entry): void {
+    const { path } = entry;
+    void this.withLock([path], async () => {
+      // A saveAs moved the session while this waited: take its turn at the new path.
+      if (entry.path !== path) this.runAutosave(entry);
+      else await this.flushAutosave(entry);
+    });
+  }
+
+  /** Writes the autosave on its way, if any, now. Call it inside the path's lock. Returns the warning if it failed. */
+  private async flushAutosave(entry: Entry): Promise<string | undefined> {
+    if (entry.autosaveTimer === undefined) return undefined;
+    clearTimeout(entry.autosaveTimer);
+    entry.autosaveTimer = undefined;
+    if (!entry.persisted || !entry.session.dirty || this.sessions.get(entry.path) !== entry) return undefined;
+    const warning = await this.autosave(entry);
+    entry.autosaveWarning = warning;
+    this.emit({
+      type: "autosaved",
+      path: entry.path,
+      version: entry.session.version,
+      ...(warning !== undefined ? { warning } : {}),
+    });
+    return warning;
+  }
+
   /** Writes `<path>.autosave`. Returns the warning for the operation's result if it failed. */
   private async autosave(entry: Entry): Promise<string | undefined> {
     const auto = autosavePath(entry.path);
@@ -906,6 +961,10 @@ export class Workspace {
   private async close(op: Of<"close">): Promise<CloseResult> {
     const entry = this.sessions.get(op.path);
     if (entry === undefined) throw new VectorError("NOT_OPEN", op.path);
+    // Also when discarding: `.discarded` must have the last edits.
+    const warning = await this.flushAutosave(entry);
+    // Nobody was told yet that these edits are not on disk: closing again does close.
+    if (warning !== undefined && op.discard !== true) throw new VectorError("WRITE_FAILED", warning);
     this.sessions.delete(op.path);
     this.warned.delete(op.path);
     this.openers.delete(op.path);

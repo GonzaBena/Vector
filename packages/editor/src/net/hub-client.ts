@@ -28,6 +28,8 @@ export type WorkspaceEvent =
       layers: string[];
       source?: "mcp" | "editor";
     }
+  /** An autosave was written or, with `warning`, could not be. */
+  | { type: "autosaved"; path: string; version: number; warning?: string }
   | { type: "moved"; from: string; to: string }
   | { type: "closed"; path: string };
 
