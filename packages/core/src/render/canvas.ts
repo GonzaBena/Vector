@@ -5,7 +5,7 @@ import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/sha
 import type { GroupNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import type { FontLibrary } from "../text/fonts";
 import type { TextLayout } from "../text/layout";
-import { resolveDocument } from "../variables/resolve";
+import { resolveDocument, resolveDocumentCached } from "../variables/resolve";
 import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT } from "../export/svg";
 import type { Render2DContext } from "./context";
 import { hasActiveEffects, isBlurActive, isDropShadowActive, isOuterGlowActive, isOutlineActive, nodeEffectMarginMm, paintContourBuffer, paintExpandedSilhouette, buildCssFilterString, computeSquaredDistanceField } from "./effects";
@@ -40,6 +40,8 @@ export type RenderOptions = {
   fallbackFont?: FontLibrary;
   /** When true, missing fonts do not throw: fallbackFont or a dashed frame placeholder is drawn. Default false. */
   allowMissingFonts?: boolean;
+  /** Reuse the resolution of an unchanged `doc` between renders (see resolveDocumentCached). Default false. */
+  reuseResolved?: boolean;
   /**
    * Makes an offscreen layer the size of the target. With it, a node's or group's opacity applies
    * to the node rendered as a whole, as in SVG/PDF; without it, the opacity is multiplied into each
@@ -658,7 +660,7 @@ function checkImages(nodes: readonly SceneNode[], images: Map<string, unknown>):
  * handle in `opts.images`, MISSING_FONT for printable text whose font can't be matched.
  */
 export function renderToContext(ctx: Render2DContext, doc: VectorDocument, opts: RenderOptions): void {
-  const { doc: resolved, layouts } = resolveDocument(
+  const { doc: resolved, layouts } = (opts.reuseResolved ? resolveDocumentCached : resolveDocument)(
     doc,
     opts.fonts,
     opts.allowMissingFonts && opts.fallbackFont ? { fallbackFont: opts.fallbackFont } : undefined,

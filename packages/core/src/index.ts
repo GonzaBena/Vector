@@ -23,7 +23,7 @@ export * from "./text/fonts";
 export { layoutText, type TextLayout, type TextLine } from "./text/layout";
 export { interpolate, type InterpolateResult } from "./variables/interpolate";
 export { variableUsage, renameVariableCommands, removeVariableCommands } from "./variables/edit";
-export { resolveDocument, type ResolveIssue, type ResolveOptions, type ResolvedDocument } from "./variables/resolve";
+export { resolveDocument, resolveDocumentCached, type ResolveIssue, type ResolveOptions, type ResolvedDocument } from "./variables/resolve";
 export * from "./vct/migrations";
 export * from "./vct/vct";
 export { bleedOf, NO_BLEED, outputMargins, type OutputMargins } from "./export/bleed";

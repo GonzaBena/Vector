@@ -182,6 +182,7 @@ export function drawScene(
       includeReferences: true,
       background: null,
       allowMissingFonts: true,
+      reuseResolved: true,
       ...(assets.fallbackFonts ? { fallbackFont: assets.fallbackFonts } : {}),
       layer: layerFactory(ctx),
       scratchLayer: scratchLayerFactory(ctx),

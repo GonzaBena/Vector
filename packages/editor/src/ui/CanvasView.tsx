@@ -11,7 +11,7 @@ import {
   moveGuideCommand,
   nodeToSubpaths,
   nodeWorldMatrix,
-  resolveDocument,
+  resolveDocumentCached,
   selectionBox,
   transformSubpaths,
   type Box,
@@ -287,11 +287,8 @@ function mountSurface(m: Mount): () => void {
     if (overflow && overflow.doc === doc && overflow.fonts === fontsEpoch) return overflow.items;
     const items: { id: string; matrix: Matrix; box: Box }[] = [];
     try {
-      const resolved = resolveDocument(
-        doc,
-        cache.fonts,
-        cache.fallbackFonts.first() !== null ? { fallbackFont: cache.fallbackFonts } : undefined,
-      );
+      // Same arguments as drawScene's, so that both share one resolution.
+      const resolved = resolveDocumentCached(doc, cache.fonts, { fallbackFont: cache.fallbackFonts });
       for (const issue of resolved.issues) {
         if (issue.kind !== "text_overflow") continue;
         const node = findNode(doc, issue.nodeId)?.node;

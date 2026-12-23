@@ -38,6 +38,19 @@ function viewport(zoom: number, panX: number, panY: number, width = 1000, height
 }
 
 describe("drawScene", () => {
+  it("resolves an unchanged document once, whatever the viewport", () => {
+    const assets = noAssets();
+    const match = vi.spyOn(assets.fonts, "match");
+    const doc = docOf([createText({ content: "hola" })]);
+    drawScene(recordingContext(), doc, viewport(1, 0, 0), assets);
+    const once = match.mock.calls.length;
+    expect(once).toBeGreaterThan(0);
+    drawScene(recordingContext(), doc, viewport(2, 30, 40), assets);
+    expect(match).toHaveBeenCalledTimes(once);
+    drawScene(recordingContext(), { ...doc }, viewport(2, 30, 40), assets);
+    expect(match).toHaveBeenCalledTimes(once * 2);
+  });
+
   it("paints the #141518 surround, the page with its shadow, then the document under the viewport transform", () => {
     const ctx = recordingContext(2000, 1600);
     const rect = createRect({ width: 20, height: 10, transform: { x: 10, y: 5, rotation: 0, scaleX: 1, scaleY: 1 } });

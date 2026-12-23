@@ -164,3 +164,39 @@ export function resolveDocument(
   for (const layer of out.layers) resolveChildren(layer, ctx);
   return { doc: out, issues: ctx.issues, layouts: ctx.layouts };
 }
+
+type CachedResolution = {
+  fonts: FontLibrary | undefined;
+  fontsRevision: number | undefined;
+  fallbackFont: FontLibrary | undefined;
+  fallbackRevision: number | undefined;
+  resolved: ResolvedDocument;
+};
+const resolutions = new WeakMap<VectorDocument, CachedResolution>();
+
+/**
+ * `resolveDocument`, reusing the last result while `doc` is the same object and the fonts did not
+ * change. For redrawing: `doc` must never be mutated in place, and the result is shared, read-only.
+ */
+export function resolveDocumentCached(doc: VectorDocument, fonts?: FontLibrary, opts?: ResolveOptions): ResolvedDocument {
+  const fallbackFont = opts?.fallbackFont;
+  const hit = resolutions.get(doc);
+  if (
+    hit &&
+    hit.fonts === fonts &&
+    hit.fontsRevision === fonts?.revision &&
+    hit.fallbackFont === fallbackFont &&
+    hit.fallbackRevision === fallbackFont?.revision
+  ) {
+    return hit.resolved;
+  }
+  const resolved = resolveDocument(doc, fonts, opts);
+  resolutions.set(doc, {
+    fonts,
+    fontsRevision: fonts?.revision,
+    fallbackFont,
+    fallbackRevision: fallbackFont?.revision,
+    resolved,
+  });
+  return resolved;
+}

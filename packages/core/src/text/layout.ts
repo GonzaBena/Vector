@@ -292,8 +292,48 @@ export function layoutText(node: TextNode, content: string, fonts: FontLibrary):
   return layoutTextWithFont(node, content, font);
 }
 
-/** Internal helper so callers (resolveDocument) can pass an already-matched or fallback face. */
+/** Characters of laid out text kept per font face; the least recently used layouts go first. */
+export const LAYOUT_CACHE_MAX_CHARS = 20_000;
+
+type LayoutCache = { entries: Map<string, { layout: TextLayout; chars: number }>; chars: number };
+/** Keyed by the parsed face, so a replaced font starts over and its layouts are collected with it. */
+const layoutCaches = new WeakMap<Font, LayoutCache>();
+
+/** Everything a layout depends on. Drops what is known not to matter, so a new text property is in by default. */
+function layoutKey(node: TextNode, content: string): string {
+  const { id, name, visible, locked, opacity, transform, style, effects, bindings, content: _raw, ...shape } = node;
+  return JSON.stringify([content, shape]);
+}
+
+/**
+ * Internal helper so callers (resolveDocument) can pass an already-matched or fallback face.
+ * Layouts are cached and shared between calls: treat them as read-only.
+ */
 export function layoutTextWithFont(node: TextNode, content: string, font: Font): TextLayout {
+  let cache = layoutCaches.get(font);
+  if (!cache) layoutCaches.set(font, (cache = { entries: new Map(), chars: 0 }));
+  const { entries } = cache;
+  const key = layoutKey(node, content);
+  const hit = entries.get(key);
+  if (hit) {
+    // Map keeps insertion order: re-inserting makes it the most recently used.
+    entries.delete(key);
+    entries.set(key, hit);
+    return hit.layout;
+  }
+  const layout = computeLayout(node, content, font);
+  const chars = Math.max(1, content.length);
+  entries.set(key, { layout, chars });
+  cache.chars += chars;
+  for (const [k, e] of entries) {
+    if (cache.chars <= LAYOUT_CACHE_MAX_CHARS || k === key) break;
+    entries.delete(k);
+    cache.chars -= e.chars;
+  }
+  return layout;
+}
+
+function computeLayout(node: TextNode, content: string, font: Font): TextLayout {
   const finish = (sizePt: number, overflow: boolean, r: ReturnType<typeof build>): TextLayout => ({
     lines: r.lines,
     fontSize: sizePt,

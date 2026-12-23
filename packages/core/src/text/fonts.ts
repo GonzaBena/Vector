@@ -51,6 +51,12 @@ function nameOf(font: opentypeNs.Font, key: string): string | undefined {
 
 export class FontLibrary {
   private entries: Entry[] = [];
+  private rev = 0;
+
+  /** Changes whenever a face is added or replaced (what was resolved with the library may be outdated). */
+  get revision(): number {
+    return this.rev;
+  }
 
   add(assetId: string, bytes: Uint8Array): { family: string; weight: number; style: FontStyle } {
     const copy = new Uint8Array(bytes.byteLength);
@@ -68,6 +74,7 @@ export class FontLibrary {
     const style: FontStyle = ((os2?.fsSelection ?? 0) & 1) !== 0 || sub.includes("italic") ? "italic" : "normal";
     this.entries = this.entries.filter((e) => e.assetId !== assetId);
     this.entries.push({ assetId, font, family, weight, style });
+    this.rev++;
     return { family, weight, style };
   }
 
