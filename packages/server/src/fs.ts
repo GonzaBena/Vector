@@ -66,11 +66,26 @@ export async function writeAtomic(
   data: Uint8Array,
   tmp = uniqueTmp(path),
 ): Promise<DiskStamp | undefined> {
+  await writeTmp(fs, tmp, data);
+  const stamp = await stampOf(fs, tmp);
+  await commitTmp(fs, tmp, path);
+  return stamp;
+}
+
+/** First half of `writeAtomic`: on failure `tmp` is removed (best effort) and the error rethrown. */
+export async function writeTmp(fs: FsFacade, tmp: string, data: Uint8Array): Promise<void> {
   try {
     await fs.writeFile(tmp, data);
-    const stamp = await stampOf(fs, tmp);
+  } catch (e) {
+    await removeIfExists(fs, tmp).catch(() => undefined);
+    throw e;
+  }
+}
+
+/** Second half of `writeAtomic`: `tmp` becomes `path`, or is removed (best effort) and the error rethrown. */
+export async function commitTmp(fs: FsFacade, tmp: string, path: string): Promise<void> {
+  try {
     await fs.rename(tmp, path);
-    return stamp;
   } catch (e) {
     await removeIfExists(fs, tmp).catch(() => undefined);
     throw e;

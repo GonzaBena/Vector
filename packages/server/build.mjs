@@ -30,6 +30,7 @@ await build({
   entryPoints: {
     cli: join(root, "src/cli.ts"),
     index: join(root, "src/index.ts"),
+    "vct-worker": join(root, "src/vct-worker.ts"),
   },
   outdir,
   bundle: true,

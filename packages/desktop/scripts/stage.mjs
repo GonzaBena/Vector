@@ -22,6 +22,7 @@ function requireBuilt(path, hint) {
 
 requireBuilt(join(desktopDir, "dist", "main.mjs"), "pnpm build");
 requireBuilt(join(repoRoot, "packages", "server", "dist", "index.mjs"), "pnpm build");
+requireBuilt(join(repoRoot, "packages", "server", "dist", "vct-worker.mjs"), "pnpm build");
 requireBuilt(join(repoRoot, "packages", "mcp", "dist", "http.mjs"), "pnpm build");
 requireBuilt(join(repoRoot, "packages", "editor", "dist", "index.html"), "pnpm build");
 

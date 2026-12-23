@@ -11,7 +11,19 @@ import {
 import { acquireDocLock, releaseDocLock, type LockOptions } from "./doc-lock";
 import type { SystemFonts } from "./fonts/system";
 import { canonicalPath, isUntitledPath } from "./paths";
-import { isEexist, isEnoent, nodeFsFacade, type DiskStamp, removeIfExists, uniqueTmp, writeAtomic, writeExclusive, type FsFacade } from "./fs";
+import {
+  commitTmp,
+  isEexist,
+  isEnoent,
+  nodeFsFacade,
+  removeIfExists,
+  uniqueTmp,
+  writeAtomic,
+  writeExclusive,
+  writeTmp,
+  type DiskStamp,
+  type FsFacade,
+} from "./fs";
 import {
   parseOperation,
   toVectorError,
@@ -30,6 +42,7 @@ import {
   type SessionOperation,
 } from "./protocol";
 import { DocumentSession } from "./session";
+import { vctEncoder } from "./vct-encoder";
 
 export type WorkspaceDeps = {
   /** Loaded once per process by the caller and shared: the font scan is slow. */
@@ -83,6 +96,17 @@ export type WorkspaceEvent =
 type Of<K extends FileOperation["op"]> = Extract<FileOperation, { op: K }>;
 
 
+/** An autosave being written to `tmp`, for whoever has the path's lock to put in place. */
+type AutosaveJob = {
+  tmp: string;
+  /** The version of the document it has. */
+  version: number;
+  /** The file was saved meanwhile: it must not be put in place. */
+  stale: boolean;
+  /** Settles (never rejects) once `tmp` is written, or with the error, and then there is no `tmp`. */
+  written: Promise<{ error?: unknown }>;
+};
+
 /**
  * An open document. `path` changes when a `saveAs` re-keys the session. `disk` is the file's
  * stamp at load or at the last successful save/create (undefined if it could not be read).
@@ -93,8 +117,10 @@ type Entry = {
   session: DocumentSession;
   disk: DiskStamp | undefined;
   persisted: boolean;
-  /** The autosave on its way, if there are edits it does not have yet. */
+  /** There are edits that neither the autosave nor `autosaveJob` has. */
+  autosaveDue?: boolean;
   autosaveTimer?: ReturnType<typeof setTimeout> | undefined;
+  autosaveJob?: AutosaveJob | undefined;
   /** Why the last autosave could not be written, until one is (or the file is saved). */
   autosaveWarning?: string | undefined;
 };
@@ -113,6 +139,7 @@ function writeFailed(path: string, e: unknown): VectorError {
  * Connects in-memory DocumentSessions to `.vct` files: one session per path, one operation in
  * flight per path, atomic saves (`.tmp` + rename) and an autosave shortly after every change (at
  * most one per `autosaveDelayMs`, since it zips the whole document; closing writes it at once).
+ * Operations do not wait for an autosave being written: only putting it in place takes a turn.
  */
 export class Workspace {
   private readonly fs: FsFacade;
@@ -875,8 +902,8 @@ export class Workspace {
         await removeIfExists(this.fs, autosavePath(entry.path)).catch(() => undefined);
       }
       entry.session.markSaved();
-      clearTimeout(entry.autosaveTimer);
-      entry.autosaveTimer = undefined;
+      this.unschedule(entry);
+      if (entry.autosaveJob !== undefined) entry.autosaveJob.stale = true;
       entry.autosaveWarning = undefined;
       if (target !== entry.path) {
         const oldPath = entry.path;
@@ -904,56 +931,108 @@ export class Workspace {
   }
 
   /**
-   * Has the autosave written `autosaveDelayMs` from now, in its turn among the path's operations.
-   * Edits made meanwhile go in the same write and do not postpone it. The timer keeps the process
-   * alive, so that one ending on its own still writes it.
+   * Has the autosave written `autosaveDelayMs` from now, or after the one being written. Edits made
+   * meanwhile go in the same write and do not postpone it. The timer keeps the process alive, so
+   * that one ending on its own still writes it.
    */
   private scheduleAutosave(entry: Entry): void {
-    entry.autosaveTimer ??= setTimeout(() => this.runAutosave(entry), this.deps.autosaveDelayMs ?? AUTOSAVE_DELAY_MS);
+    entry.autosaveDue = true;
+    if (entry.autosaveJob !== undefined) return;
+    entry.autosaveTimer ??= setTimeout(() => void this.runAutosave(entry), this.deps.autosaveDelayMs ?? AUTOSAVE_DELAY_MS);
   }
 
-  private runAutosave(entry: Entry): void {
-    const { path } = entry;
-    void this.withLock([path], async () => {
-      // A saveAs moved the session while this waited: take its turn at the new path.
-      if (entry.path !== path) this.runAutosave(entry);
-      else await this.flushAutosave(entry);
+  private unschedule(entry: Entry): void {
+    clearTimeout(entry.autosaveTimer);
+    entry.autosaveTimer = undefined;
+    entry.autosaveDue = false;
+  }
+
+  private async runAutosave(entry: Entry): Promise<void> {
+    const job = await this.withEntry(entry, async () => {
+      // Closed or saved while this waited its turn.
+      if (entry.autosaveDue !== true || entry.autosaveJob !== undefined) return undefined;
+      return this.startAutosave(entry);
+    });
+    if (job === undefined) return;
+    await job.written;
+    await this.withEntry(entry, async () => {
+      if (entry.autosaveJob !== job) return; // closing took care of it
+      await this.finishAutosave(entry, job);
+      if (entry.autosaveDue === true) this.scheduleAutosave(entry);
     });
   }
 
-  /** Writes the autosave on its way, if any, now. Call it inside the path's lock. Returns the warning if it failed. */
-  private async flushAutosave(entry: Entry): Promise<string | undefined> {
-    if (entry.autosaveTimer === undefined) return undefined;
-    clearTimeout(entry.autosaveTimer);
-    entry.autosaveTimer = undefined;
+  /** Runs `fn` in its turn among the entry's operations, wherever a saveAs moves it meanwhile. */
+  private async withEntry<T>(entry: Entry, fn: () => Promise<T>): Promise<T> {
+    for (;;) {
+      const { path } = entry;
+      const done = await this.withLock([path], async () => (entry.path === path ? { value: await fn() } : undefined));
+      if (done !== undefined) return done.value;
+    }
+  }
+
+  /**
+   * Starts writing the current document to a tmp, off this thread. Call it inside the path's lock;
+   * the writing itself does not need it. Undefined if there is nothing to autosave.
+   */
+  private startAutosave(entry: Entry): AutosaveJob | undefined {
+    this.unschedule(entry);
     if (!entry.persisted || !entry.session.dirty || this.sessions.get(entry.path) !== entry) return undefined;
-    const warning = await this.autosave(entry);
+    const tmp = uniqueTmp(autosavePath(entry.path));
+    const written = vctEncoder()
+      .encode(entry.session.file)
+      .then((bytes) => writeTmp(this.fs, tmp, bytes))
+      .then(
+        () => ({}),
+        (error: unknown) => ({ error }),
+      );
+    return (entry.autosaveJob = { tmp, version: entry.session.version, stale: false, written });
+  }
+
+  /** Puts a written autosave in place, inside the path's lock. Returns the warning if it failed. */
+  private async finishAutosave(entry: Entry, job: AutosaveJob): Promise<string | undefined> {
+    const result = await job.written;
+    entry.autosaveJob = undefined;
+    if (job.stale) {
+      await removeIfExists(this.fs, job.tmp).catch(() => undefined);
+      return undefined;
+    }
+    let warning: string | undefined;
+    try {
+      if ("error" in result) throw result.error;
+      await commitTmp(this.fs, job.tmp, autosavePath(entry.path));
+    } catch (e) {
+      warning = this.autosaveFailed(entry, e);
+    }
     entry.autosaveWarning = warning;
     this.emit({
       type: "autosaved",
       path: entry.path,
-      version: entry.session.version,
+      version: job.version,
       ...(warning !== undefined ? { warning } : {}),
     });
     return warning;
   }
 
-  /** Writes `<path>.autosave`. Returns the warning for the operation's result if it failed. */
-  private async autosave(entry: Entry): Promise<string | undefined> {
-    const auto = autosavePath(entry.path);
-    try {
-      await writeAtomic(this.fs, auto, writeVct(entry.session.file), uniqueTmp(auto));
-      return undefined;
-    } catch (e) {
-      const detail = `${auto}: ${e instanceof Error ? e.message : String(e)}`;
-      if (!this.warned.has(entry.path)) {
-        this.warned.add(entry.path);
-        const message = `vector: autosave of ${entry.path} failed: ${detail}`;
-        if (this.deps.log) this.deps.log(message);
-        else process.stderr.write(`${message}\n`);
-      }
-      return `No se pudo escribir el autosave: ${detail}`;
+  /** Leaves every edit in the autosave, now. Call it inside the path's lock. Returns the warning if it failed. */
+  private async flushAutosave(entry: Entry): Promise<string | undefined> {
+    let warning: string | undefined;
+    if (entry.autosaveJob !== undefined) warning = await this.finishAutosave(entry, entry.autosaveJob);
+    if (entry.autosaveDue !== true) return warning;
+    const job = this.startAutosave(entry);
+    return job === undefined ? warning : this.finishAutosave(entry, job);
+  }
+
+  /** Logs the failure (once per path) and returns the warning for the user. */
+  private autosaveFailed(entry: Entry, e: unknown): string {
+    const detail = `${autosavePath(entry.path)}: ${e instanceof Error ? e.message : String(e)}`;
+    if (!this.warned.has(entry.path)) {
+      this.warned.add(entry.path);
+      const message = `vector: autosave of ${entry.path} failed: ${detail}`;
+      if (this.deps.log) this.deps.log(message);
+      else process.stderr.write(`${message}\n`);
     }
+    return `No se pudo escribir el autosave: ${detail}`;
   }
 
   // ---------- close ----------

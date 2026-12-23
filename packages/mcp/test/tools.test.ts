@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { createServer } from "node:net";
 import { readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -177,9 +177,11 @@ describe("tools (local backend)", () => {
     const client = await connect(new LocalBackend(new Workspace({ systemFonts: fonts(), fs, autosaveDelayMs: 0, log: () => undefined })));
     await call(client, "create_document", { path, name: "W", width: 10, height: 10, colorMode: "rgb" });
     // Written a moment after the edit: the failure is told by the next one.
-    await call(client, "create_node", { path, node: rect });
-    await new Promise((r) => setTimeout(r, 50));
-    const r = await call(client, "create_node", { path, node: rect });
+    let r = await call(client, "create_node", { path, node: rect });
+    await vi.waitFor(async () => {
+      r = await call(client, "create_node", { path, node: rect });
+      expect(json(r).warning).toBeDefined();
+    }, 4000);
     expect(r.isError).toBe(false);
     expect(json(r).warning).toBe(`No se pudo escribir el autosave: ${path}.autosave: disco lleno`);
   });

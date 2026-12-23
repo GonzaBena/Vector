@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import * as nodeFs from "node:fs/promises";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -200,9 +200,10 @@ describe("autosave", () => {
     await w.handle(createOp(p));
     await w.handle({ op: "createNode", path: p, node: { type: "rect" } });
     await w.handle({ op: "undo", path: p });
-    await autosaved(w);
-    const auto = readVct(new Uint8Array(await readFile(`${p}.autosave`)));
-    expect(auto.document.layers[0]!.children).toHaveLength(0);
+    await vi.waitFor(async () => {
+      const auto = readVct(new Uint8Array(await readFile(`${p}.autosave`)));
+      expect(auto.document.layers[0]!.children).toHaveLength(0);
+    });
   });
 
   it("a successful autosave adds no warning", async () => {
@@ -343,6 +344,66 @@ describe("deferred autosave", () => {
     await new Promise((r) => setTimeout(r, 80));
     expect(events.filter((e) => e.type === "autosaved")).toEqual([]);
     expect((await readdir(dir)).filter((n) => n.includes(".autosave"))).toEqual([]);
+  });
+
+  /** A workspace whose autosave writes wait for `release()`; `started` resolves when one begins. */
+  function held() {
+    let release!: () => void;
+    let begin!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const started = new Promise<void>((r) => (begin = r));
+    const w = workspace({
+      writeFile: async (path, d) => {
+        if (path.includes(".autosave")) {
+          begin();
+          await gate;
+        }
+        return nodeFs.writeFile(path, d);
+      },
+    });
+    return { w, started, release };
+  }
+  const leftovers = async (p: string) => (await readdir(dirname(p))).filter((n) => n.endsWith(".tmp"));
+
+  it("edits made while it is being written do not wait for it, and get their own", async () => {
+    const p = join(await tmp(), "a.vct");
+    const { w, started, release } = held();
+    await w.handle(createOp(p));
+    await add(w, p, "rect");
+    await started;
+    await add(w, p, "ellipse"); // would hang here if it waited
+    const first = autosaved(w);
+    release();
+    expect((await first).version).toBe(1);
+    expect((await autosaved(w)).version).toBe(2);
+    expect(await nodesIn(`${p}.autosave`)).toEqual(["rect", "ellipse"]);
+    expect(await leftovers(p)).toEqual([]);
+  });
+
+  it("a save while it is being written wins: no autosave nor tmp is left", async () => {
+    const p = join(await tmp(), "a.vct");
+    const { w, started, release } = held();
+    await w.handle(createOp(p));
+    await add(w, p, "rect");
+    await started;
+    await w.handle({ op: "save", path: p });
+    release();
+    await w.handle({ op: "close", path: p });
+    expect((await readdir(dirname(p))).filter((n) => n !== "a.vct")).toEqual([]);
+  });
+
+  it("closing while it is being written leaves the last edits and no tmp", async () => {
+    const p = join(await tmp(), "a.vct");
+    const { w, started, release } = held();
+    await w.handle(createOp(p));
+    await add(w, p, "rect");
+    await started;
+    await add(w, p, "ellipse");
+    const closed = w.handle({ op: "close", path: p });
+    release();
+    await closed;
+    expect(await nodesIn(`${p}.autosave`)).toEqual(["rect", "ellipse"]);
+    expect(await leftovers(p)).toEqual([]);
   });
 
   it("the warning goes away once an autosave is written", async () => {
