@@ -33,6 +33,7 @@ import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { SideDock } from "./ui/SideDock";
 import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
+import { installKeepInView } from "./ui/keep-in-view";
 import { Toasts, useLastAiEdit } from "./ui/Toasts";
 import { selectionSwatches, Toolbar } from "./ui/Toolbar";
 import { ViewContext, ViewState } from "./view/view-state";
@@ -65,6 +66,7 @@ export function App({ registry, store, api = serverApi }: Props) {
   const [view] = useState(() => new ViewState());
   const [flows] = useState(() => new FileFlows(store, api));
   useEffect(() => flows.start(), [flows]);
+  useEffect(() => installKeepInView(), []);
   useEffect(() => {
     const desktop = (
       window as {

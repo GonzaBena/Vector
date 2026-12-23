@@ -8008,3 +8008,9 @@ dialog.dlg.new-dlg > .db {
   background: var(--accent, #3b6fe0);
   color: #fff;
 }
+
+/* Submenus that would overflow the right edge open to the left instead (see ui/keep-in-view.ts). */
+.menu.submenu[data-flip="left"] {
+  left: auto;
+  right: calc(100% + 4px);
+}

@@ -50,7 +50,8 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
   useLayoutEffect(() => {
     const el = rootRef.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
+    // offsetWidth/Height: layout size, unaffected by the open animation's scale().
+    const r = { width: el.offsetWidth, height: el.offsetHeight };
     const pad = 6;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
