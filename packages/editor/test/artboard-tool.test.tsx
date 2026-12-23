@@ -202,6 +202,37 @@ describe("ContextBar and PropertiesPanel document editing", () => {
     expect(view.getSnapshot().tool).toBe("select");
   });
 
+  it("edits the active artboard (not the page) in the bar and the panel; fit-to-content is page-only", async () => {
+    const doc = createDocument({ width: 100, height: 50 });
+    doc.artboards.push({ id: "b", name: "Lomo", x: 150, y: 10, width: 60, height: 40 });
+    const { store, view } = setupUI(doc);
+    act(() => view.setTool("artboard"));
+    act(() => view.setActiveArtboard("b"));
+
+    const props = screen.getByRole("group", { name: "Documento" });
+    expect(within(props).getByText("Lomo · 60 × 40 mm")).toBeTruthy();
+    const bar = screen.getByRole("textbox", { name: "Ancho de hoja" }) as HTMLInputElement;
+    expect(bar.value).toBe("60");
+    expect(screen.getByText("Lomo", { selector: ".what" })).toBeTruthy();
+    expect((within(props).getByRole("button", { name: "Ajustar al contenido" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await commitInput(bar, "80");
+    expect(store.getSnapshot().document!.artboards[1]).toMatchObject({ x: 150, y: 10, width: 80, height: 40 });
+    expect(store.getSnapshot().document!.page).toEqual({ width: 100, height: 50 });
+
+    // Anchor at the bottom-right: the frame grows left/up, keeping that corner.
+    fireEvent.click(within(props).getByRole("button", { name: "Abajo derecha" }));
+    await commitInput(within(props).getByRole("textbox", { name: "Alto de página" }), "60");
+    expect(store.getSnapshot().document!.artboards[1]).toMatchObject({ x: 150, y: -10, width: 80, height: 60 });
+
+    fireEvent.click(within(props).getByRole("button", { name: "Invertir orientación" }));
+    await settle();
+    expect(store.getSnapshot().document!.artboards[1]).toMatchObject({ width: 60, height: 80 });
+
+    act(() => view.setActiveArtboard(store.getSnapshot().document!.artboards[0]!.id));
+    expect((within(props).getByRole("button", { name: "Ajustar al contenido" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("resizes from chosen 3x3 anchor in PropertiesPanel and fits to content", async () => {
     const doc = createDocument({ width: 100, height: 80 });
     const r = createRect({ width: 30, height: 20, transform: { x: 10, y: 15, rotation: 0, scaleX: 1, scaleY: 1 } });

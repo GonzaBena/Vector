@@ -6,7 +6,6 @@ import {
   isEditable,
   moveCommands,
   resizeCommands,
-  resizePageAnchorCommands,
   rotateCommands,
   selectionBox,
   type Command,
@@ -16,6 +15,7 @@ import {
 } from "@vector/core";
 import type { FileFlows } from "../actions/file";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import { activeArtboardOf, resizeArtboardCommands } from "../edit/artboard-size";
 import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { MeasureText } from "../tools/types";
@@ -91,7 +91,7 @@ const GEOMETRY: Geometry[] = [
 export function ContextBar({ selection, measure, flows }: Props) {
   const store = useDocStore();
   const view = useView();
-  const { snap, tool, zoomMode, pageAnchor } = useViewSnapshot();
+  const { snap, tool, zoomMode, pageAnchor, activeArtboard } = useViewSnapshot();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   const scope = useSyncExternalStore(selection.onChange, () => selection.scope);
@@ -157,17 +157,24 @@ export function ContextBar({ selection, measure, flows }: Props) {
     return true;
   };
 
+  const art = doc !== null ? activeArtboardOf(doc, activeArtboard) : null;
+  const artId = art?.id ?? "";
+  const isPage = doc === null || artId === doc.artboards[0]!.id;
+  const several = doc !== null && doc.artboards.length > 1;
+  const sizeLabel = isPage ? "Tamaño de página" : "Tamaño de mesa";
+
   const commitPageSide = (axis: "width" | "height", text: string): boolean => {
     const n = size.parse(text);
     if (n === null || n <= 0) return false;
     void execGuardedEdit(
       store,
       (d) => {
-        const width = axis === "width" ? n : d.page.width;
-        const height = axis === "height" ? n : d.page.height;
-        return resizePageAnchorCommands(d, width, height, pageAnchor);
+        const cur = activeArtboardOf(d, artId);
+        const width = axis === "width" ? n : cur.width;
+        const height = axis === "height" ? n : cur.height;
+        return resizeArtboardCommands(d, cur.id, width, height, pageAnchor);
       },
-      "Tamaño de página",
+      sizeLabel,
     );
     return true;
   };
@@ -177,16 +184,19 @@ export function ContextBar({ selection, measure, flows }: Props) {
     if (!preset) return;
     void execGuardedEdit(
       store,
-      (d) => resizePageAnchorCommands(d, preset.width, preset.height, pageAnchor),
-      "Tamaño de página",
+      (d) => resizeArtboardCommands(d, artId, preset.width, preset.height, pageAnchor),
+      sizeLabel,
     );
   };
 
   const flipPage = () => {
     void execGuardedEdit(
       store,
-      (d) => resizePageAnchorCommands(d, d.page.height, d.page.width, "center"),
-      "Orientación de página",
+      (d) => {
+        const cur = activeArtboardOf(d, artId);
+        return resizeArtboardCommands(d, cur.id, cur.height, cur.width, "center");
+      },
+      isPage ? "Orientación de página" : "Orientación de mesa",
     );
   };
 
@@ -202,14 +212,14 @@ export function ContextBar({ selection, measure, flows }: Props) {
     <div className="contextbar">
       {editingArtboard && (
         <>
-          <span className="what">Hoja</span>
+          <span className="what">{several && art ? art.name : "Hoja"}</span>
           <label>
             An{" "}
             <Field
               label="Ancho de hoja"
               number={size}
               style={{ width: 74 }}
-              value={size.format(doc.page.width)}
+              value={size.format(art!.width)}
               onCommit={(t) => commitPageSide("width", t)}
             />
           </label>
@@ -219,14 +229,14 @@ export function ContextBar({ selection, measure, flows }: Props) {
               label="Alto de hoja"
               number={size}
               style={{ width: 74 }}
-              value={size.format(doc.page.height)}
+              value={size.format(art!.height)}
               onCommit={(t) => commitPageSide("height", t)}
             />
           </label>
           <select
             className="vin artboard-preset"
             aria-label="Formato de página"
-            value={matchingPresetId(doc.page)}
+            value={matchingPresetId(art!)}
             onChange={(e) => applyPreset(e.target.value)}
           >
             <option value="custom" disabled>
@@ -243,12 +253,12 @@ export function ContextBar({ selection, measure, flows }: Props) {
             className="btn ctx-btn"
             aria-label="Invertir orientación"
             title="Invertir orientación"
-            disabled={Math.abs(doc.page.width - doc.page.height) < EPS}
+            disabled={Math.abs(art!.width - art!.height) < EPS}
             onClick={flipPage}
           >
             ⇄
           </button>
-          <button type="button" className="btn ctx-btn" onClick={fitContent}>
+          <button type="button" className="btn ctx-btn" disabled={!isPage} title={isPage ? undefined : "Solo para la primera mesa (la página)"} onClick={fitContent}>
             Ajustar al contenido
           </button>
           <button type="button" className="btn pri ctx-btn" onClick={() => view.setTool("select")}>

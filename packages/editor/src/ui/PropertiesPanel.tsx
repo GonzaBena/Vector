@@ -7,7 +7,6 @@ import {
   fitPageToContentCommands,
   isEditable,
   PAGE_ANCHORS,
-  resizePageAnchorCommands,
   type Color,
   type ColorMode,
   type Command,
@@ -24,6 +23,7 @@ import type { FileFlows } from "../actions/file";
 import { colorModeWarning, convertColorMode } from "../actions/settings";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
+import { activeArtboardOf, resizeArtboardCommands } from "../edit/artboard-size";
 import { execGuardedEdit } from "../edit/run-edit";
 import { pendingGuards } from "../actions/registry";
 import type { Selection } from "../edit/selection";
@@ -127,6 +127,7 @@ export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
         flows={flows}
         tool={viewSnap?.tool ?? "select"}
         viewAnchor={viewSnap?.pageAnchor}
+        viewActive={viewSnap?.activeArtboard}
         measure={measure?.current ?? measureFrame}
       />
     );
@@ -690,6 +691,7 @@ function DocumentProps({
   flows,
   tool,
   viewAnchor,
+  viewActive,
   measure,
 }: {
   doc: VectorDocument;
@@ -698,8 +700,13 @@ function DocumentProps({
   flows: FileFlows | undefined;
   tool: string;
   viewAnchor: PageAnchor | undefined;
+  viewActive?: string | null | undefined;
   measure: MeasureText;
 }) {
+  const art = activeArtboardOf(doc, viewActive);
+  const isPage = art.id === doc.artboards[0]!.id;
+  const several = doc.artboards.length > 1;
+  const sizeLabel = isPage ? "Tamaño de página" : "Tamaño de mesa";
   const [asking, setAsking] = useState<ColorMode | null>(null);
   const [localAnchor, setLocalAnchor] = useState<PageAnchor>("nw");
   const anchor = viewAnchor ?? localAnchor;
@@ -717,11 +724,12 @@ function DocumentProps({
     void execGuardedEdit(
       store,
       (d) => {
-        const width = axis === "width" ? n : d.page.width;
-        const height = axis === "height" ? n : d.page.height;
-        return resizePageAnchorCommands(d, width, height, anchor);
+        const cur = activeArtboardOf(d, art.id);
+        const width = axis === "width" ? n : cur.width;
+        const height = axis === "height" ? n : cur.height;
+        return resizeArtboardCommands(d, cur.id, width, height, anchor);
       },
-      "Tamaño de página",
+      sizeLabel,
     );
     return true;
   };
@@ -730,15 +738,18 @@ function DocumentProps({
     if (!preset) return;
     void execGuardedEdit(
       store,
-      (d) => resizePageAnchorCommands(d, preset.width, preset.height, anchor),
-      "Tamaño de página",
+      (d) => resizeArtboardCommands(d, art.id, preset.width, preset.height, anchor),
+      sizeLabel,
     );
   };
   const flipPage = () => {
     void execGuardedEdit(
       store,
-      (d) => resizePageAnchorCommands(d, d.page.height, d.page.width, "center"),
-      "Orientación de página",
+      (d) => {
+        const cur = activeArtboardOf(d, art.id);
+        return resizeArtboardCommands(d, cur.id, cur.height, cur.width, "center");
+      },
+      isPage ? "Orientación de página" : "Orientación de mesa",
     );
   };
   const fitContent = () => {
@@ -748,7 +759,7 @@ function DocumentProps({
       "Ajustar página al contenido",
     );
   };
-  const mini = previewDimensions(doc.page.width, doc.page.height, 26);
+  const mini = previewDimensions(art.width, art.height, 26);
 
   // Outside the artboard tool, show a compact document summary card and delegate full editing to
   // the dedicated wide modal (`DocumentDialog`), keeping the right sidebar uncluttered.
@@ -768,6 +779,7 @@ function DocumentProps({
                 </span>
                 <span className="doc-card-dims">
                   <span>{`${mmShort(doc.page.width)} × ${mmShort(doc.page.height)} mm`}</span>
+                  {several && <span className="doc-mode-pill">{`${doc.artboards.length} mesas`}</span>}
                   <span className="doc-mode-pill">{doc.colorMode.toUpperCase()}</span>
                 </span>
               </div>
@@ -807,8 +819,8 @@ function DocumentProps({
           <span className="prop-value">{doc.name}</span>
         </div>
         <div className="prop-row">
-          <span>Página</span>
-          <span className="prop-value">{`${mmShort(doc.page.width)} × ${mmShort(doc.page.height)} mm`}</span>
+          <span>{several ? "Mesa" : "Página"}</span>
+          <span className="prop-value">{`${several ? `${art.name} · ` : ""}${mmShort(art.width)} × ${mmShort(art.height)} mm`}</span>
         </div>
         <div className="page-dims">
           <label className="page-dim">
@@ -816,7 +828,7 @@ function DocumentProps({
             <Field
               label="Ancho de página"
               number={size}
-              value={size.format(doc.page.width)}
+              value={size.format(art.width)}
               onCommit={(t) => commitSide("width", t)}
             />
           </label>
@@ -825,7 +837,7 @@ function DocumentProps({
             <Field
               label="Alto de página"
               number={size}
-              value={size.format(doc.page.height)}
+              value={size.format(art.height)}
               onCommit={(t) => commitSide("height", t)}
             />
           </label>
@@ -834,7 +846,7 @@ function DocumentProps({
           <select
             className="vin"
             aria-label="Formato de página"
-            value={matchingPresetId(doc.page)}
+            value={matchingPresetId(art)}
             onChange={(e) => applyPreset(e.target.value)}
           >
             <option value="custom" disabled>
@@ -851,7 +863,7 @@ function DocumentProps({
             className="btn"
             aria-label="Invertir orientación"
             title="Invertir orientación"
-            disabled={Math.abs(doc.page.width - doc.page.height) < 1e-9}
+            disabled={Math.abs(art.width - art.height) < 1e-9}
             onClick={flipPage}
           >
             ⇄
@@ -874,7 +886,13 @@ function DocumentProps({
           </div>
         </div>
         <div className="page-actions">
-          <button type="button" className="btn" onClick={fitContent}>
+          <button
+            type="button"
+            className="btn"
+            disabled={!isPage}
+            title={isPage ? undefined : "Solo para la primera mesa (la página)"}
+            onClick={fitContent}
+          >
             Ajustar al contenido
           </button>
           {view !== null && (
