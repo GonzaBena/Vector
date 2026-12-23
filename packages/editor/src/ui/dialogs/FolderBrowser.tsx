@@ -43,19 +43,22 @@ export function useFolder(
   const [error, setError] = useState<string | null>(null);
   const [listedKinds, setListedKinds] = useState<string | null>(null);
   const live = useRef(true);
+  /** The last listing asked for: an earlier one that arrives after it is outdated. */
+  const asked = useRef(0);
   const go = useCallback(
     (dir?: string, fallback = false) => {
       const { kinds: want, remember } = latest.current;
+      const request = ++asked.current;
       (want === DEFAULT_KINDS ? flows.api.listDir(dir) : flows.api.listDir(dir, want)).then(
         (l) => {
-          if (!live.current) return;
+          if (!live.current || request !== asked.current) return;
           setListing(l);
           setListedKinds(want.join(","));
           setError(null);
           (remember ?? ((d: string) => flows.rememberDir(d)))(l.dir);
         },
         (e: unknown) => {
-          if (!live.current) return;
+          if (!live.current || request !== asked.current) return;
           if (fallback && dir !== undefined) return go(undefined);
           const code = e instanceof ApiError ? e.code : "";
           setError(code === "FILE_NOT_FOUND" ? "No se encontró esa carpeta" : code === "INVALID_PATH" ? "Escribí una ruta absoluta" : "No se pudo leer la carpeta");
@@ -103,12 +106,18 @@ type Props = {
 export function FolderBrowser({ folder, selected, onSelect, onActivate, label = "Carpeta" }: Props) {
   const { listing, error, go } = folder;
   const [text, setText] = useState(listing?.dir ?? "");
+  /** The path was typed and not entered yet: a listing that arrives meanwhile must not replace it. */
+  const typing = useRef(false);
   useEffect(() => {
-    if (listing) setText(listing.dir);
+    if (listing && !typing.current) setText(listing.dir);
   }, [listing]);
+  const move = (dir: string) => {
+    typing.current = false;
+    go(dir);
+  };
 
   const activate = (e: DirEntry) => {
-    if (e.kind === "dir") go(joinPath(listing!.dir, e.name));
+    if (e.kind === "dir") move(joinPath(listing!.dir, e.name));
     else onActivate?.(e);
   };
 
@@ -126,7 +135,7 @@ export function FolderBrowser({ folder, selected, onSelect, onActivate, label = 
       activate(entries[i]!);
     } else if (ev.key === "Backspace" && listing?.parent) {
       ev.preventDefault();
-      go(listing.parent);
+      move(listing.parent);
     }
   };
 
@@ -138,7 +147,7 @@ export function FolderBrowser({ folder, selected, onSelect, onActivate, label = 
           className="btn"
           aria-label="Subir una carpeta"
           disabled={!listing?.parent}
-          onClick={() => listing?.parent && go(listing.parent)}
+          onClick={() => listing?.parent && move(listing.parent)}
         >
           ↑
         </button>
@@ -147,12 +156,15 @@ export function FolderBrowser({ folder, selected, onSelect, onActivate, label = 
           aria-label={label}
           value={text}
           spellCheck={false}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            typing.current = true;
+            setText(e.target.value);
+          }}
           onKeyDown={(e) => {
             if (e.key !== "Enter") return;
             e.preventDefault();
             e.stopPropagation();
-            go(text.trim());
+            move(text.trim());
           }}
         />
       </div>
