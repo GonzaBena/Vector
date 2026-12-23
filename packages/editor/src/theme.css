@@ -488,6 +488,10 @@ label:has(> input:disabled) {
 .contextbar .doc-label {
   color: var(--text);
   font-weight: 500;
+  white-space: nowrap;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .contextbar .zoom-mode {
   display: inline-flex;
