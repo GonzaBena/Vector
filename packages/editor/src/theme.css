@@ -2346,6 +2346,33 @@ select.vin {
 .bar-step .affix {
   width: 58px;
 }
+.bar-color {
+  padding: 0 5px;
+}
+.bar-swatch {
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border-radius: 4px;
+  border: 1px solid #6b7280;
+}
+.bar-swatch.stroke {
+  position: relative;
+}
+/* The stroke's swatch is a ring. */
+.bar-swatch.stroke::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 1px;
+  background: var(--menu-bg);
+}
+.bar-swatch[data-kind="none"] {
+  background: linear-gradient(135deg, var(--field-bg) 44%, #e05555 45%, #e05555 55%, var(--field-bg) 56%);
+}
+.bar-swatch[data-kind="mixed"] {
+  background: repeating-linear-gradient(45deg, #555 0 3px, var(--field-bg) 3px 6px);
+}
 .floating-bar .font-current {
   width: 132px;
   overflow: hidden;

@@ -27,6 +27,9 @@ type Props = {
 const CHANNELS = ["c", "m", "y", "k"] as const;
 const MIXED_BG = "repeating-linear-gradient(45deg,#555 0 3px,#1a1b1f 3px 6px)";
 
+/** Every object gets `color`, keeping its own opacity. */
+export const recolor = (color: Color): ColorUpdate => (c) => ({ ...color, a: c?.a ?? color.a });
+
 /** The one value all of `values` share; undefined if they differ (or there are none). */
 export function common<T>(values: T[]): T | undefined {
   const first = values[0];
@@ -52,9 +55,6 @@ export function ColorField({ mode, colors, what, noneLabel, onChange, onPreview,
   const hex = (c: Color) => formatHex(convertColor(c, "rgb") as { r: number; g: number; b: number });
   const swatch = shared((c) => toCssColor(c));
   const background = allNone ? NONE_BG : swatch === null ? MIXED_BG : swatch;
-
-  /** Every object gets `color`, keeping its own opacity. */
-  const toAll = (color: Color): ColorUpdate => (c) => ({ ...color, a: c?.a ?? color.a });
 
   return (
     <div className="color-row">
@@ -109,8 +109,8 @@ export function ColorField({ mode, colors, what, noneLabel, onChange, onPreview,
           title={`Color de ${what}`}
           mode={mode}
           initial={set[0] ?? null}
-          onPreview={(color) => onPreview(color && toAll(color))}
-          onApply={(color) => onChange(toAll(color))}
+          onPreview={(color) => onPreview(color && recolor(color))}
+          onApply={(color) => onChange(recolor(color))}
           onClose={() => setPicking(false)}
         />
       )}

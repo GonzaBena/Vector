@@ -10,7 +10,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { findNode } from "@vector/core";
+import { findNode, type TextNode, type VectorDocument } from "@vector/core";
 import { inTextField, type ActionContext, type ActionRegistry, type EditorState } from "../../actions/registry";
 import type { FontSupport, MeasureText } from "../../tools/types";
 import { nodeEdits } from "../../edit/node-edits";
@@ -21,6 +21,7 @@ import { useModalOpen } from "../dialogs/Dialog";
 import { useTextFonts } from "../use-text-fonts";
 import { BarIcon, Caret, Dots, Grip } from "./icons";
 import { barItems, barKind, moreItems, selectionScreenBox, type BarItem, type BarKind } from "./items";
+import { shapeEntries, StylePicker, textColorEntry, type Picking } from "./StyleControls";
 import { textEntries } from "./TextControls";
 
 type Props = {
@@ -43,11 +44,36 @@ export function FloatingToolbar(props: Props) {
   const doc = state.doc.document;
   const kind = doc === null ? null : barKind(doc, state.selection);
   const { tool, layout } = state.view;
-  if (kind === null || modal || dragging || !layout.floatingBar.visible) return null;
-  if (tool !== "select" && !(tool === "text" && kind === "text")) return null;
+  // The colour being picked. It lives here because the bar goes away while the picker is open; it
+  // belongs to the objects it was opened for.
+  const key = kind === null ? "" : `${kind} ${state.selection.join(" ")}`;
+  const [picking, setPicking] = useState<{ key: string; what: Picking } | null>(null);
+  useEffect(() => setPicking((p) => (p === null || p.key === key ? p : null)), [key]);
+  if (doc === null || kind === null) return null;
+
+  const nodes = state.selection.flatMap((id) => findNode(doc, id)?.node ?? []);
+  const shown = !modal && !dragging && layout.floatingBar.visible && (tool === "select" || (tool === "text" && kind === "text"));
+  const onPick = (what: Picking) => setPicking({ key, what });
   // Keyed by the selection: an open menu belongs to the objects it was opened for.
-  const key = `${kind} ${state.selection.join(" ")}`;
-  return kind === "text" ? <TextBar key={key} {...props} /> : <Bar key={key} kind={kind} {...props} />;
+  const bar =
+    kind === "text" ? (
+      <TextBar key={key} doc={doc} texts={nodes.filter((n) => n.type === "text")} onPick={onPick} {...props} />
+    ) : (
+      <Bar
+        key={key}
+        kind={kind}
+        {...(kind === "shape" ? { controls: shapeEntries(doc, nodes, nodeEdits(ctx.store, state.selection), onPick) } : {})}
+        {...props}
+      />
+    );
+  return (
+    <>
+      {shown && bar}
+      {picking?.key === key && (
+        <StylePicker doc={doc} nodes={nodes} what={picking.what} edit={nodeEdits(ctx.store, state.selection)} onClose={() => setPicking(null)} />
+      )}
+    </>
+  );
 }
 
 /** One thing in the bar, and what stands for it in ⋯ when it does not fit (`keep`: it always stays). */
@@ -63,16 +89,10 @@ const CHROME = 24;
 const GAP = 2;
 
 /** The bar of one or more texts. */
-function TextBar(props: Props) {
-  const { state, ctx, fonts } = props;
-  const doc = state.doc.document!;
-  const texts = state.selection.flatMap((id) => {
-    const node = findNode(doc, id)?.node;
-    return node?.type === "text" ? [node] : [];
-  });
-  const { apply } = nodeEdits(ctx.store, state.selection);
-  const font = useTextFonts({ doc, texts, fonts: fonts.current, apply });
-  return <Bar kind="text" controls={textEntries(texts, font, apply)} {...props} />;
+function TextBar({ doc, texts, onPick, ...props }: Props & { doc: VectorDocument; texts: TextNode[]; onPick(what: Picking): void }) {
+  const { apply } = nodeEdits(props.ctx.store, props.state.selection);
+  const font = useTextFonts({ doc, texts, fonts: props.fonts.current, apply });
+  return <Bar kind="text" controls={[...textEntries(texts, font, apply), textColorEntry(doc, texts, onPick)]} {...props} />;
 }
 
 function Bar({ kind, controls = [], registry, state, ctx, measure }: Props & { kind: BarKind; controls?: Entry[] }) {
