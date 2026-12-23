@@ -53,10 +53,52 @@ export function applyTextTransform(content: string, transform?: TextTransform): 
   }
 }
 
-/** Shapes `text` into OpenType glyphs, explicitly passing feature flags to avoid opentype.js default-array quirk. */
+/** Shapes the whole `text`, explicitly passing feature flags to avoid opentype.js default-array quirk. */
+function shapeWhole(font: Font, text: string, ligatures: boolean): Glyph[] {
+  return font.stringToGlyphs(text, { features: { liga: ligatures, rlig: ligatures } });
+}
+
+/**
+ * Text whose words shape the same alone as in a sentence: Latin, Greek, Cyrillic, punctuation and
+ * symbols. Arabic and Thai, combining marks and variation selectors may depend on what is around.
+ */
+const WORD_BY_WORD = /^[\u0000-\u02ff\u0370-\u0482\u048a-\u052f\u1e00-\u1fff\u2010-\u2027\u2030-\u205e\u20a0-\u20cf\u2100-\u2bff]*$/;
+
+/** Words kept per face and ligature setting; past it the cache starts over. */
+const WORD_CACHE_MAX = 5_000;
+type WordCache = { space: Glyph; words: Map<string, Glyph[]> };
+const wordCaches = new WeakMap<Font, { on?: WordCache; off?: WordCache }>();
+
+function wordCacheOf(font: Font, ligatures: boolean): WordCache {
+  let both = wordCaches.get(font);
+  if (!both) wordCaches.set(font, (both = {}));
+  return (both[ligatures ? "on" : "off"] ??= { space: shapeWhole(font, " ", ligatures)[0]!, words: new Map() });
+}
+
+/**
+ * Shapes `text` into OpenType glyphs. Shaping is by far the slowest part of a layout, and breaking
+ * lines or shrinking asks for the same words over and over: each word is shaped once per face.
+ */
 export function shapeGlyphs(font: Font, text: string, ligatures: boolean): Glyph[] {
   if (text === "") return [];
-  return font.stringToGlyphs(text, { features: { liga: ligatures, rlig: ligatures } });
+  if (text.length === 1 || !WORD_BY_WORD.test(text)) return shapeWhole(font, text, ligatures);
+  const { space, words } = wordCacheOf(font, ligatures);
+  const out: Glyph[] = [];
+  const parts = text.split(" ");
+  for (let i = 0; i < parts.length; i++) {
+    const word = parts[i]!;
+    if (i > 0) out.push(space);
+    if (word === "") continue;
+    let glyphs = words.get(word);
+    if (!glyphs) {
+      // With a space after it: opentype.js skips some substitutions on a text of a single character.
+      glyphs = shapeWhole(font, `${word} `, ligatures).slice(0, -1);
+      if (words.size >= WORD_CACHE_MAX) words.clear();
+      words.set(word, glyphs);
+    }
+    for (const g of glyphs) out.push(g);
+  }
+  return out;
 }
 
 function forEachPositionedGlyph(
