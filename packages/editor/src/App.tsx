@@ -33,6 +33,7 @@ import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { SideDock } from "./ui/SideDock";
 import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
+import { FloatingToolbar } from "./ui/floating/FloatingToolbar";
 import { installKeepInView } from "./ui/keep-in-view";
 import { Toasts, useLastAiEdit } from "./ui/Toasts";
 import { selectionSwatches, Toolbar } from "./ui/Toolbar";
@@ -286,6 +287,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           )}
           <div className="canvas-stage">
             <CanvasView selection={selection} registry={actions} flows={flows} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
+            {hasDoc && <FloatingToolbar registry={actions} state={state} ctx={ctx} measure={measure} />}
             <Toasts />
           </div>
         </main>

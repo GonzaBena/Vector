@@ -1,0 +1,290 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import { inTextField, type ActionContext, type ActionRegistry, type EditorState } from "../../actions/registry";
+import type { MeasureText } from "../../tools/types";
+import { RULER_SIZE } from "../../view/draw";
+import { fitCount, placeBar } from "../../view/floating-bar";
+import { ContextMenu, type ContextMenuEntry } from "../ContextMenu";
+import { useModalOpen } from "../dialogs/Dialog";
+import { BarIcon, Caret, Dots, Grip } from "./icons";
+import { barItems, barKind, moreItems, selectionScreenBox, type BarItem, type BarKind } from "./items";
+
+type Props = {
+  registry: ActionRegistry;
+  state: EditorState;
+  ctx: ActionContext;
+  measure: { current: MeasureText };
+};
+
+/**
+ * The most used actions of the selected objects, in a small bar next to them on the canvas. It
+ * follows the selection, or stays where the user dropped it. Nothing shows while a dialog is open,
+ * while something is dragged on the canvas, or with the drawing tools.
+ */
+export function FloatingToolbar(props: Props) {
+  const { state, ctx } = props;
+  const modal = useModalOpen();
+  const dragging = useSyncExternalStore(ctx.view.gesture.subscribe, ctx.view.gesture.get);
+  const doc = state.doc.document;
+  const kind = doc === null ? null : barKind(doc, state.selection);
+  const { tool, layout } = state.view;
+  if (kind === null || modal || dragging || !layout.floatingBar.visible) return null;
+  if (tool !== "select" && !(tool === "text" && kind === "text")) return null;
+  // Keyed by the selection: an open menu belongs to the objects it was opened for.
+  return <Bar key={`${kind} ${state.selection.join(" ")}`} kind={kind} {...props} />;
+}
+
+/** One thing in the bar, and what stands for it in ⋯ when it does not fit. */
+type Entry = { id: string; node: ReactNode; overflow: ContextMenuEntry[] };
+type OpenMenu = { id: string; x: number; y: number; keyboard: boolean };
+
+/** Side padding and borders of the bar plus the stage margins: what its content cannot use. */
+const CHROME = 26;
+
+function Bar({ kind, registry, state, ctx, measure }: Props & { kind: BarKind }) {
+  const { store, view } = ctx;
+  const { viewport, layout } = view;
+  const root = useRef<HTMLDivElement>(null);
+  const { pin } = state.view.layout.floatingBar;
+  const offset = state.view.rulers ? RULER_SIZE : 0;
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+
+  const build = [registry, state, ctx, measure.current] as const;
+  const items = barItems(kind, ...build);
+  const entries: Entry[] = items.map((item) => ({
+    id: item.id,
+    node: <ItemButton item={item} open={menu?.id === item.id} trigger={(e) => toggle(item.id, e)} />,
+    overflow: [{ id: item.id, label: item.label, disabled: item.disabled, ...(item.run ? { run: item.run } : {}), ...(item.menu ? { submenu: item.menu } : {}) }],
+  }));
+
+  // Every entry is drawn once to be measured; then only those that fit.
+  const signature = entries.map((e) => e.id).join(" ");
+  const [measured, setMeasured] = useState<{ signature: string; widths: number[]; fixed: number } | null>(null);
+  const room = useSyncExternalStore(viewport.onChange.bind(viewport), () => viewport.width);
+  const current = measured?.signature === signature ? measured : null;
+  const count = current === null || room <= 0 ? entries.length : fitCount(current.widths, current.fixed, room - CHROME);
+  useLayoutEffect(() => {
+    if (current !== null) return;
+    const width = (selector: string) => Array.from(root.current!.querySelectorAll<HTMLElement>(selector), (el) => el.offsetWidth);
+    setMeasured({ signature, widths: width("[data-bar-entry]"), fixed: width(".bar-grip, .bar-more").reduce((a, b) => a + b, 0) });
+  });
+
+  // ---------- place
+
+  /** Where the bar is being dragged to, over the saved pin. */
+  const held = useRef<{ x: number; y: number } | null>(null);
+  const spot = useRef({ x: 0, y: 0 });
+  const place = useCallback(() => {
+    const el = root.current;
+    const doc = store.displayDocument;
+    if (el === null || doc === null) return;
+    const box = selectionScreenBox(doc, state.selection, viewport, measure.current);
+    const at = box && placeBar(box, { width: el.offsetWidth, height: el.offsetHeight }, viewport, held.current ?? pin);
+    // Hidden, not unmounted: panning back shows it again without rendering.
+    el.style.visibility = at === null ? "hidden" : "";
+    if (at === null) return;
+    spot.current = { x: at.left, y: at.top };
+    el.style.transform = `translate(${Math.round(at.left + offset)}px, ${Math.round(at.top + offset)}px)`;
+  }, [store, viewport, measure, state.selection, pin, offset]);
+  useLayoutEffect(place);
+  useEffect(() => {
+    const offs = [viewport.onChange(place), store.subscribe(place)];
+    const seen = new ResizeObserver(place);
+    seen.observe(root.current!);
+    return () => {
+      offs.forEach((off) => off());
+      seen.disconnect();
+    };
+  }, [viewport, store, place]);
+
+  // ---------- drag
+
+  const press = useRef<{ id: number; x: number; y: number; from: { x: number; y: number } } | null>(null);
+  const onGripDown = (e: PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    press.current = { id: e.pointerId, x: e.clientX, y: e.clientY, from: spot.current };
+  };
+  const onGripMove = (e: PointerEvent) => {
+    const p = press.current;
+    if (p === null || p.id !== e.pointerId) return;
+    const dx = e.clientX - p.x;
+    const dy = e.clientY - p.y;
+    if (held.current === null && Math.hypot(dx, dy) < 4) return;
+    held.current = { x: p.from.x + dx, y: p.from.y + dy };
+    place();
+  };
+  const endDrag = (keep: boolean) => {
+    const moved = held.current !== null;
+    press.current = null;
+    held.current = null;
+    if (!moved) return;
+    // `spot` is already within the canvas.
+    if (keep) layout.setFloatingBarPin(spot.current);
+    else place();
+  };
+
+  // ---------- menus
+
+  /** The menu the current press has just closed: its button must not open it again. */
+  const closing = useRef<string | null>(null);
+  const swallow = useRef<string | null>(null);
+  const closeMenu = useCallback(() => {
+    setMenu((m) => {
+      if (m === null) return m;
+      closing.current = m.id;
+      setTimeout(() => (closing.current = null), 0);
+      return null;
+    });
+  }, []);
+  const toggle = (id: string, e: MouseEvent<HTMLElement>) => {
+    if (swallow.current === id) {
+      swallow.current = null;
+      return;
+    }
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu(menu?.id === id ? null : { id, x: r.left, y: r.bottom + 6, keyboard: e.detail === 0 });
+  };
+  // A menu closed from the keyboard gives the focus back to its button.
+  const lastMenu = useRef<OpenMenu | null>(null);
+  useEffect(() => {
+    const was = lastMenu.current;
+    lastMenu.current = menu;
+    if (menu === null && was?.keyboard && document.activeElement === document.body) {
+      root.current?.querySelector<HTMLElement>(`[data-menu="${was.id}"]`)?.focus();
+    }
+  }, [menu]);
+  const hidden = entries.slice(count).flatMap((e) => e.overflow);
+  const menuItems = (): ContextMenuEntry[] => {
+    if (menu!.id !== "more") return items.find((i) => i.id === menu!.id)?.menu ?? [];
+    const more = moreItems(kind, ...build);
+    return hidden.length > 0 ? [...hidden, { kind: "separator" }, ...more] : more;
+  };
+
+  // ---------- keyboard and focus
+
+  const stops = () => Array.from(root.current!.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)"));
+  /** One tab stop for the whole bar: the last button used, else the first after the handle. */
+  const lastStop = useRef<HTMLElement | null>(null);
+  const setTabStop = useCallback(() => {
+    const all = stops();
+    const kept = lastStop.current !== null && all.includes(lastStop.current) ? lastStop.current : (all[1] ?? all[0]);
+    for (const el of all) el.tabIndex = el === kept ? 0 : -1;
+  }, []);
+  useLayoutEffect(setTabStop);
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.defaultPrevented) return;
+    if (e.key === "Escape") {
+      (document.activeElement as HTMLElement | null)?.blur();
+    } else {
+      if (inTextField(e.target)) return;
+      const all = stops();
+      const i = all.indexOf(document.activeElement as HTMLElement);
+      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: -1 }[e.key];
+      if (to !== undefined) all.at(to % all.length)?.focus();
+      // Up and Down do nothing here, but must not move the object either.
+      else if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  /** The mouse uses the bar without focusing it: the keys keep going to the canvas. */
+  const onMouseDown = (e: MouseEvent) => {
+    if (inTextField(e.target)) return;
+    e.preventDefault();
+    // What was being typed in a panel's field is committed, as with any other press outside it.
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement) active.blur();
+  };
+
+  return (
+    <>
+      <div
+        ref={root}
+        className="floating-bar"
+        role="toolbar"
+        aria-label="Acciones del objeto"
+        onKeyDown={onKeyDown}
+        onFocus={(e) => {
+          lastStop.current = e.target;
+          setTabStop();
+        }}
+        onMouseDown={onMouseDown}
+        onPointerDownCapture={(e) => {
+          const trigger = (e.target as HTMLElement).closest<HTMLElement>("[data-menu]")?.dataset.menu ?? null;
+          swallow.current = trigger !== null && trigger === closing.current ? trigger : null;
+        }}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <button
+          type="button"
+          className="bar-grip"
+          aria-label="Mover la barra"
+          title={pin === null ? "Arrastrá para dejarla fija en un lugar" : "Fija en este lugar · doble clic para que siga al objeto"}
+          onPointerDown={onGripDown}
+          onPointerMove={onGripMove}
+          onPointerUp={() => endDrag(true)}
+          onPointerCancel={() => endDrag(false)}
+          onDoubleClick={() => layout.setFloatingBarPin(null)}
+        >
+          <Grip />
+        </button>
+        {entries.slice(0, count).map((e) => (
+          <span key={e.id} className="bar-entry" data-bar-entry="">
+            {e.node}
+          </span>
+        ))}
+        <button
+          type="button"
+          className="bar-btn bar-more"
+          data-menu="more"
+          aria-label="Más acciones"
+          title="Más acciones"
+          aria-haspopup="menu"
+          aria-expanded={menu?.id === "more"}
+          onClick={(e) => toggle("more", e)}
+        >
+          <Dots />
+        </button>
+      </div>
+      {menu !== null && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          label={menu.id === "more" ? "Más acciones" : (items.find((i) => i.id === menu.id)?.label ?? "")}
+          items={menuItems()}
+          takeFocus={menu.keyboard}
+          onClose={closeMenu}
+        />
+      )}
+    </>
+  );
+}
+
+function ItemButton({ item, open, trigger }: { item: BarItem; open: boolean; trigger(e: MouseEvent<HTMLElement>): void }) {
+  const opens = item.menu !== undefined;
+  return (
+    <button
+      type="button"
+      className="bar-btn"
+      title={item.tip}
+      disabled={item.disabled}
+      {...(opens ? { "data-menu": item.id, "aria-haspopup": "menu" as const, "aria-expanded": open } : {})}
+      onClick={opens ? trigger : item.run}
+    >
+      {item.icon && <BarIcon name={item.icon} />}
+      <span>{item.label}</span>
+      {opens && <Caret />}
+    </button>
+  );
+}

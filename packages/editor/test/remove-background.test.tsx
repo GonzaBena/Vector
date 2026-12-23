@@ -130,7 +130,7 @@ describe("Quitar fondo UI (RemoveBackgroundDialog)", () => {
   it("opens from ImageSection, runs AI mode, switches to Color mode, and commits replaceImageAsset with crop", async () => {
     const { ops } = mountWithImage();
 
-    const btn = await screen.findByRole("button", { name: /Quitar fondo/ });
+    const btn = within(await screen.findByRole("group", { name: "Imagen" })).getByRole("button", { name: /Quitar fondo/ });
     fireEvent.click(btn);
 
     const dlg = screen.getByRole("dialog", { name: "Quitar fondo" });

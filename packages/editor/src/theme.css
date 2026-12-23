@@ -2268,6 +2268,84 @@ select.vin {
   background: var(--border-2);
 }
 
+/* ---------- floating toolbar (next to the selection) ---------- */
+
+.floating-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 0 4px 0 2px;
+  box-sizing: border-box;
+  width: max-content;
+  background: var(--menu-bg);
+  border: 1px solid var(--btn-border);
+  border-radius: 8px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  white-space: nowrap;
+  user-select: none;
+  transition: opacity var(--dur-fast) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .floating-bar {
+    transition: none;
+  }
+}
+.bar-entry {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.bar-btn,
+.bar-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  flex: none;
+}
+.bar-more {
+  padding: 0 6px;
+}
+.bar-grip {
+  min-width: 18px;
+  padding: 0 5px;
+  color: var(--text-dim);
+  cursor: grab;
+  touch-action: none;
+}
+.bar-grip:active {
+  cursor: grabbing;
+}
+.bar-btn:not(:disabled):hover,
+.bar-btn[aria-expanded="true"],
+.bar-grip:hover {
+  background: var(--btn-border);
+  color: var(--text);
+}
+.bar-btn:disabled {
+  opacity: 0.4;
+}
+.bar-btn:focus-visible,
+.bar-grip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
 /* ---------- notices (top right of the canvas) ---------- */
 
 .toasts {

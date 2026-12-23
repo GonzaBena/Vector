@@ -27,6 +27,10 @@ type Props = {
   x: number;
   y: number;
   items: ContextMenuEntry[];
+  /** Names the menu (default: "Menú contextual"). */
+  label?: string;
+  /** Focuses the first item: opened with the keyboard. */
+  takeFocus?: boolean;
   onClose(): void;
 };
 
@@ -40,7 +44,7 @@ const itemsOf = (menu: HTMLElement): HTMLElement[] =>
  * window edges. Supports submenus, keyboard navigation (arrows/Enter/Esc), and closes on outside
  * pointerdown, wheel, blur, or Escape.
  */
-export function ContextMenu({ x, y, items, onClose }: Props) {
+export function ContextMenu({ x, y, items, label = "Menú contextual", takeFocus = false, onClose }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
   const [sub, setSub] = useState<string | null>(null);
@@ -59,6 +63,10 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
     const top = r.height > 0 && y + r.height > vh - pad ? Math.max(pad, vh - r.height - pad) : Math.max(pad, y);
     setPos({ left, top });
   }, [x, y, items]);
+
+  useLayoutEffect(() => {
+    if (takeFocus && rootRef.current) (itemsOf(rootRef.current)[0] ?? rootRef.current).focus();
+  }, [takeFocus]);
 
   useLayoutEffect(() => {
     if (!focusSub.current) return;
@@ -155,7 +163,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
       ref={rootRef}
       className="menu context-menu"
       role="menu"
-      aria-label="Menú contextual"
+      aria-label={label}
       tabIndex={-1}
       style={{ left: pos.left, top: pos.top }}
       onKeyDown={onMenuKey}
