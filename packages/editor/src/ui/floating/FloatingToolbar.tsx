@@ -10,20 +10,25 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { findNode } from "@vector/core";
 import { inTextField, type ActionContext, type ActionRegistry, type EditorState } from "../../actions/registry";
-import type { MeasureText } from "../../tools/types";
+import type { FontSupport, MeasureText } from "../../tools/types";
+import { nodeEdits } from "../../edit/node-edits";
 import { RULER_SIZE } from "../../view/draw";
 import { fitCount, placeBar } from "../../view/floating-bar";
 import { ContextMenu, type ContextMenuEntry } from "../ContextMenu";
 import { useModalOpen } from "../dialogs/Dialog";
+import { useTextFonts } from "../use-text-fonts";
 import { BarIcon, Caret, Dots, Grip } from "./icons";
 import { barItems, barKind, moreItems, selectionScreenBox, type BarItem, type BarKind } from "./items";
+import { textEntries } from "./TextControls";
 
 type Props = {
   registry: ActionRegistry;
   state: EditorState;
   ctx: ActionContext;
   measure: { current: MeasureText };
+  fonts: { current: FontSupport | undefined };
 };
 
 /**
@@ -41,17 +46,36 @@ export function FloatingToolbar(props: Props) {
   if (kind === null || modal || dragging || !layout.floatingBar.visible) return null;
   if (tool !== "select" && !(tool === "text" && kind === "text")) return null;
   // Keyed by the selection: an open menu belongs to the objects it was opened for.
-  return <Bar key={`${kind} ${state.selection.join(" ")}`} kind={kind} {...props} />;
+  const key = `${kind} ${state.selection.join(" ")}`;
+  return kind === "text" ? <TextBar key={key} {...props} /> : <Bar key={key} kind={kind} {...props} />;
 }
 
-/** One thing in the bar, and what stands for it in ⋯ when it does not fit. */
-type Entry = { id: string; node: ReactNode; overflow: ContextMenuEntry[] };
+/** One thing in the bar, and what stands for it in ⋯ when it does not fit (`keep`: it always stays). */
+export type Entry = { id: string; node: ReactNode; overflow: ContextMenuEntry[]; keep?: boolean };
+/** In the font list, which has its own keys and focus. */
+const inPopup = (el: HTMLElement) => el.closest(".font-pop") !== null;
+
 type OpenMenu = { id: string; x: number; y: number; keyboard: boolean };
 
 /** Side padding and borders of the bar plus the stage margins: what its content cannot use. */
-const CHROME = 26;
+const CHROME = 24;
+/** Between the bar's entries. */
+const GAP = 2;
 
-function Bar({ kind, registry, state, ctx, measure }: Props & { kind: BarKind }) {
+/** The bar of one or more texts. */
+function TextBar(props: Props) {
+  const { state, ctx, fonts } = props;
+  const doc = state.doc.document!;
+  const texts = state.selection.flatMap((id) => {
+    const node = findNode(doc, id)?.node;
+    return node?.type === "text" ? [node] : [];
+  });
+  const { apply } = nodeEdits(ctx.store, state.selection);
+  const font = useTextFonts({ doc, texts, fonts: fonts.current, apply });
+  return <Bar kind="text" controls={textEntries(texts, font, apply)} {...props} />;
+}
+
+function Bar({ kind, controls = [], registry, state, ctx, measure }: Props & { kind: BarKind; controls?: Entry[] }) {
   const { store, view } = ctx;
   const { viewport, layout } = view;
   const root = useRef<HTMLDivElement>(null);
@@ -61,21 +85,24 @@ function Bar({ kind, registry, state, ctx, measure }: Props & { kind: BarKind })
 
   const build = [registry, state, ctx, measure.current] as const;
   const items = barItems(kind, ...build);
-  const entries: Entry[] = items.map((item) => ({
+  const actions: Entry[] = items.map((item) => ({
     id: item.id,
     node: <ItemButton item={item} open={menu?.id === item.id} trigger={(e) => toggle(item.id, e)} />,
     overflow: [{ id: item.id, label: item.label, disabled: item.disabled, ...(item.run ? { run: item.run } : {}), ...(item.menu ? { submenu: item.menu } : {}) }],
   }));
+
+  const entries = [...controls, ...actions];
 
   // Every entry is drawn once to be measured; then only those that fit.
   const signature = entries.map((e) => e.id).join(" ");
   const [measured, setMeasured] = useState<{ signature: string; widths: number[]; fixed: number } | null>(null);
   const room = useSyncExternalStore(viewport.onChange.bind(viewport), () => viewport.width);
   const current = measured?.signature === signature ? measured : null;
-  const count = current === null || room <= 0 ? entries.length : fitCount(current.widths, current.fixed, room - CHROME);
+  const fits = current === null || room <= 0 ? entries.length : fitCount(current.widths, current.fixed, room - CHROME);
+  const count = Math.max(fits, entries.filter((e) => e.keep).length);
   useLayoutEffect(() => {
     if (current !== null) return;
-    const width = (selector: string) => Array.from(root.current!.querySelectorAll<HTMLElement>(selector), (el) => el.offsetWidth);
+    const width = (selector: string) => Array.from(root.current!.querySelectorAll<HTMLElement>(selector), (el) => el.offsetWidth + GAP);
     setMeasured({ signature, widths: width("[data-bar-entry]"), fixed: width(".bar-grip, .bar-more").reduce((a, b) => a + b, 0) });
   });
 
@@ -93,6 +120,10 @@ function Bar({ kind, registry, state, ctx, measure }: Props & { kind: BarKind })
     // Hidden, not unmounted: panning back shows it again without rendering.
     el.style.visibility = at === null ? "hidden" : "";
     if (at === null) return;
+    // Lists of the bar's controls open towards the side with more room.
+    const below = viewport.height - at.top - el.offsetHeight;
+    el.toggleAttribute("data-low", at.top > below);
+    el.style.setProperty("--room", `${Math.round(Math.max(at.top, below))}px`);
     spot.current = { x: at.left, y: at.top };
     el.style.transform = `translate(${Math.round(at.left + offset)}px, ${Math.round(at.top + offset)}px)`;
   }, [store, viewport, measure, state.selection, pin, offset]);
@@ -173,7 +204,9 @@ function Bar({ kind, registry, state, ctx, measure }: Props & { kind: BarKind })
 
   // ---------- keyboard and focus
 
-  const stops = () => Array.from(root.current!.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)"));
+  const stops = () => Array.from(root.current!.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)")).filter(
+      (el) => !inPopup(el),
+    );
   /** One tab stop for the whole bar: the last button used, else the first after the handle. */
   const lastStop = useRef<HTMLElement | null>(null);
   const setTabStop = useCallback(() => {
@@ -200,7 +233,7 @@ function Bar({ kind, registry, state, ctx, measure }: Props & { kind: BarKind })
   };
   /** The mouse uses the bar without focusing it: the keys keep going to the canvas. */
   const onMouseDown = (e: MouseEvent) => {
-    if (inTextField(e.target)) return;
+    if (inTextField(e.target) || inPopup(e.target as HTMLElement)) return;
     e.preventDefault();
     // What was being typed in a panel's field is committed, as with any other press outside it.
     const active = document.activeElement;
@@ -216,6 +249,7 @@ function Bar({ kind, registry, state, ctx, measure }: Props & { kind: BarKind })
         aria-label="Acciones del objeto"
         onKeyDown={onKeyDown}
         onFocus={(e) => {
+          if (inPopup(e.target)) return;
           lastStop.current = e.target;
           setTabStop();
         }}

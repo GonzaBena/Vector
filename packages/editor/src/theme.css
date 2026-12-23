@@ -2321,6 +2321,52 @@ select.vin {
 .bar-more {
   padding: 0 6px;
 }
+.bar-toggle {
+  padding: 0 7px;
+}
+.bar-toggle[aria-pressed="true"] {
+  background: var(--active);
+}
+.bar-toggle.bold {
+  font-weight: 700;
+}
+.bar-toggle.italic {
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+}
+.bar-group,
+.bar-step {
+  display: flex;
+  align-items: center;
+}
+.bar-step-btn {
+  min-width: 22px;
+  padding: 0 5px;
+}
+.bar-step .affix {
+  width: 58px;
+}
+.floating-bar .font-current {
+  width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.floating-bar .font-pop {
+  top: 100%;
+  right: auto;
+  width: 240px;
+  box-sizing: border-box;
+}
+.floating-bar[data-low] .font-pop {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 4px;
+  transform-origin: bottom center;
+}
+/* The list gives way, so its search and upload rows stay within the canvas. */
+.floating-bar .font-pop ul {
+  max-height: clamp(48px, calc(var(--room, 300px) - 110px), 220px);
+}
 .bar-grip {
   min-width: 18px;
   padding: 0 5px;

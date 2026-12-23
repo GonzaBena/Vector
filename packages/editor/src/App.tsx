@@ -287,7 +287,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           )}
           <div className="canvas-stage">
             <CanvasView selection={selection} registry={actions} flows={flows} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
-            {hasDoc && <FloatingToolbar registry={actions} state={state} ctx={ctx} measure={measure} />}
+            {hasDoc && <FloatingToolbar registry={actions} state={state} ctx={ctx} measure={measure} fonts={fonts} />}
             <Toasts />
           </div>
         </main>
