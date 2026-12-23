@@ -562,3 +562,79 @@ test("a dialog that is leaving lets the page be used, and opens afresh", async (
   await expect(page.locator("dialog.dlg")).toHaveCount(1);
   expect(await page.locator("dialog.dlg").evaluate((el) => el.matches(":modal"))).toBe(true);
 });
+
+test("floating toolbar: image → Calcar…, follows the view, hides under a dialog", async ({ page }) => {
+  const dir = await tmp();
+  const path = join(dir, "barra.vct");
+  await copyFile(redPng, join(dir, "rojo.png"));
+  await page.goto(server.url);
+  await createAndSave(page, dir, "barra", { width: "297", height: "210" });
+  const mcp = await McpClient.connect(server);
+
+  await page.keyboard.press("Control+i");
+  const importDialog = page.getByRole("dialog", { name: "Importar" });
+  const folder = importDialog.getByRole("textbox", { name: "Carpeta", exact: true });
+  await folder.fill(dir);
+  await folder.press("Enter");
+  await importDialog.getByRole("option", { name: /rojo\.png/ }).click();
+  await importDialog.getByRole("button", { name: "Importar", exact: true }).click();
+  await expect(importDialog).toBeHidden();
+  const imageNode = async () =>
+    allNodes(layerNodes((await serverState(mcp, path)).document)).find((n) => n.type === "image") as
+      | (SceneNode & { width: number; height: number })
+      | undefined;
+  await expect.poll(async () => (await imageNode()) !== undefined).toBe(true);
+  const image = (await imageNode())!;
+  // Big enough to see, away from the page's edges.
+  const sized = await mcp.request({ op: "updateNode", path, id: image.id, patch: { width: 80, height: 40, transform: { x: 100, y: 60 } } });
+  expect(sized.ok).toBe(true);
+
+  const canvas = page.getByRole("img", { name: "Lienzo" });
+  const stage = (await canvas.boundingBox())!;
+  await page.keyboard.press("v");
+  await page.keyboard.press("Control+1");
+  await page.mouse.click(stage.x + 5, stage.y + stage.height - 5);
+  await blur(page);
+  await page.keyboard.press("Control+a");
+
+  const bar = page.getByRole("toolbar", { name: "Acciones del objeto" });
+  await expect(bar).toBeVisible();
+  const at = (await bar.boundingBox())!;
+  expect(at.x).toBeGreaterThanOrEqual(stage.x);
+  expect(at.x + at.width).toBeLessThanOrEqual(stage.x + stage.width);
+  expect(at.y + at.height).toBeLessThanOrEqual(stage.y + stage.height);
+
+  // Its middle, 12 px up, is the image's bottom edge: a click just above it picks the image.
+  await page.mouse.click(stage.x + 5, stage.y + stage.height - 5);
+  await expect(bar).toBeHidden();
+  await page.mouse.click(at.x + at.width / 2, at.y - 12 - 6);
+  await expect(bar).toBeVisible();
+
+  // It follows the view.
+  await page.mouse.move(stage.x + 60, stage.y + 60);
+  await page.mouse.wheel(0, 50);
+  await expect.poll(async () => Math.round(at.y - (await bar.boundingBox())!.y)).toBe(50);
+
+  // One click opens the dialog, and nothing is left over it.
+  await bar.getByRole("button", { name: "Calcar…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Calco de imagen" });
+  await expect(dialog).toBeVisible();
+  await expect(bar).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancelar" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(bar).toBeVisible();
+
+  // Dragged by its handle, it stays there.
+  const grip = (await bar.getByRole("button", { name: "Mover la barra" }).boundingBox())!;
+  await page.mouse.move(grip.x + 8, grip.y + 14);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 108, grip.y + 94, { steps: 4 });
+  await page.mouse.up();
+  const pinned = (await bar.boundingBox())!;
+  await page.mouse.move(stage.x + 60, stage.y + 60);
+  await page.mouse.wheel(0, 50);
+  await page.waitForTimeout(100);
+  expect((await bar.boundingBox())!.y).toBeCloseTo(pinned.y, 0);
+  await bar.getByRole("button", { name: "Mover la barra" }).dblclick();
+  await expect.poll(async () => Math.round((await bar.boundingBox())!.y - pinned.y)).not.toBe(0);
+});
