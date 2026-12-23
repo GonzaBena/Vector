@@ -204,3 +204,14 @@ describe("Tamaño de imagen", () => {
     expect(after.bindings).toEqual([binding]);
   });
 });
+
+describe("Reemplazar imagen", () => {
+  it("is in the Imagen menu, only for one image, and opens the picker", async () => {
+    mount([createImage("img1", { width: 40, height: 30 })]);
+    expect(menuItem(/Reemplazar imagen/).disabled).toBe(true);
+    fireEvent.click(within(nav()).getByRole("button", { name: "Imagen" }));
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    pick(/Reemplazar imagen/);
+    expect(await screen.findByRole("dialog", { name: "Reemplazar imagen" })).toBeTruthy();
+  });
+});

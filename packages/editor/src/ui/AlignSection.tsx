@@ -18,7 +18,7 @@ import { measureFrame, type MeasureText } from "../tools/types";
 type Props = { selection: Selection; measure?: { current: MeasureText } };
 
 /** Each icon draws two bars and the line they align to, in a 16 × 16 box. */
-const ALIGN: { mode: AlignMode; label: string; icon: string }[] = [
+export const ALIGN: { mode: AlignMode; label: string; icon: string }[] = [
   { mode: "left", label: "Alinear a la izquierda", icon: "M2 2v12 M4 4h9 M4 9h5" },
   { mode: "hcenter", label: "Centrar horizontalmente", icon: "M8 2v12 M3 4h10 M5 9h6" },
   { mode: "right", label: "Alinear a la derecha", icon: "M14 2v12 M3 4h9 M7 9h5" },

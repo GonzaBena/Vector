@@ -376,3 +376,17 @@ describe("clipping masks", () => {
     expect(id({ key: "&", code: "Digit7", ctrlKey: true })).toBe("object.clip");
   });
 });
+
+describe("Entrar al grupo", () => {
+  it("goes inside the one selected group; needs exactly one group", async () => {
+    const { fake, selection, a, action, run, state } = setup();
+    selection.set([a.id]);
+    expect(action("object.enter").enabled(state())).toBe(false);
+    const g = createGroup([createRect({ name: "x" })]);
+    await fake.exec([{ type: "createNode", parentId: fake.doc.layers[0]!.id, node: g } as Command], "Grupo");
+    selection.set([g.id]);
+    await run("object.enter");
+    expect(selection.scope).toBe(g.id);
+    expect(selection.ids).toEqual([]);
+  });
+});

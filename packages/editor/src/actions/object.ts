@@ -145,6 +145,19 @@ export function registerObjectActions(r: ActionRegistry): void {
       },
     },
     {
+      // What a double click on the group does; not in a menu.
+      id: "object.enter",
+      label: "Entrar al grupo",
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && x.ids.length === 1 && findNode(x.doc, x.ids[0]!)?.node.type === "group";
+      },
+      run: ({ selection }) => {
+        const [id] = selection.ids;
+        if (id !== undefined) selection.enter(id);
+      },
+    },
+    {
       id: "object.clip",
       label: "Crear máscara de recorte",
       menu: "objeto",

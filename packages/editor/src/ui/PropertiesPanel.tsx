@@ -5,11 +5,9 @@ import {
   defaultStyle,
   findNode,
   fitPageToContentCommands,
-  isEditable,
   PAGE_ANCHORS,
   type Color,
   type ColorMode,
-  type Command,
   type Gradient,
   type ImageNode,
   type PageAnchor,
@@ -20,12 +18,13 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import type { FileFlows } from "../actions/file";
+import { replaceImage } from "../actions/image";
 import { colorModeWarning, convertColorMode } from "../actions/settings";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { activeArtboardOf, resizeArtboardCommands } from "../edit/artboard-size";
+import { nodeEdits, type Edits, type PatchFor } from "../edit/node-edits";
 import { execGuardedEdit } from "../edit/run-edit";
-import { pendingGuards } from "../actions/registry";
 import type { Selection } from "../edit/selection";
 import { mmShort } from "../view/format";
 import { useOptionalView, type ViewState } from "../view/view-state";
@@ -34,7 +33,7 @@ import { ColorField, common, type ColorUpdate } from "./ColorField";
 import { EffectsSection } from "./EffectsSection";
 import { Field } from "./Field";
 import { GradientEditor } from "./GradientEditor";
-import { ImageSection, replaceImagePatch } from "./ImageSection";
+import { ImageSection } from "./ImageSection";
 import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
 import { previewDimensions } from "./dialogs/PagePreview";
 import { TextSection } from "./TextSection";
@@ -51,9 +50,6 @@ type Props = {
   flows?: FileFlows;
 };
 
-/** What a node's properties become; null leaves it as it is. */
-type PatchFor = (node: SceneNode, doc: VectorDocument) => Record<string, unknown> | null;
-
 const FILLED = new Set<SceneNode["type"]>(["rect", "ellipse", "path", "text"]);
 const STROKED = new Set<SceneNode["type"]>(["rect", "ellipse", "line", "path", "text"]);
 
@@ -63,44 +59,6 @@ const JOINS: [Stroke["join"], string][] = [["miter", "Inglete"], ["round", "Redo
 const RADIUS_LABELS = ["Superior izquierda", "Superior derecha", "Inferior derecha", "Inferior izquierda"];
 
 const sameColor = (a: Color | null, b: Color | null) => JSON.stringify(a) === JSON.stringify(b);
-
-/**
- * The commands that apply `patchFor` to the objects of `ids` still editable in `doc` (one that was
- * deleted or locked meanwhile is skipped; hidden ones are kept).
- */
-function commandsFor(doc: VectorDocument, ids: readonly string[], patchFor: PatchFor): Command[] {
-  const out: Command[] = [];
-  for (const id of ids) {
-    const node = isEditable(doc, id) ? findNode(doc, id)?.node : undefined;
-    const patch = node && patchFor(node, doc);
-    if (patch) out.push({ type: "updateNode", id, patch });
-  }
-  return out;
-}
-
-/** Edits of the selected objects: each `apply` is one exec (one undo step) built at its turn. */
-function edits(store: DocStore, ids: readonly string[]) {
-  return {
-    apply(label: string, patchFor: PatchFor): Promise<void> {
-      return execGuardedEdit(store, (doc) => commandsFor(doc, ids, patchFor), label).then((sent) => {
-        // A preview that ends in nothing to send (back to the old value) must not stay on screen.
-        if (!sent && store.getSnapshot().preview !== null) store.setPreview(null);
-      });
-    },
-    preview(patchFor: PatchFor | null): void {
-      const show = () => {
-        const doc = store.getSnapshot().document;
-        const commands = patchFor && doc ? commandsFor(doc, ids, patchFor) : [];
-        store.setPreview(commands.length > 0 ? commands : null);
-      };
-      // Not while a text being typed is committing: its preview must not be replaced.
-      const pending = pendingGuards();
-      if (pending === null) show();
-      else void pending.then(show);
-    },
-  };
-}
-type Edits = ReturnType<typeof edits>;
 
 /**
  * Properties of the selection (corner radius, fill, stroke, opacity); with nothing selected, the
@@ -136,11 +94,12 @@ export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
   return (
     <SelectionProps
       key={ids.join(" ")}
+      store={store}
       doc={doc}
       nodes={nodes}
       ids={ids}
       selection={selection}
-      edit={edits(store, ids)}
+      edit={nodeEdits(store, ids)}
       measure={measure?.current ?? measureFrame}
       fonts={fonts?.current}
       flows={flows}
@@ -153,6 +112,7 @@ export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
 const NOOP_SUBSCRIBE = () => () => {};
 
 type SelectionPropsProps = {
+  store: DocStore;
   doc: VectorDocument;
   nodes: SceneNode[];
   ids: readonly string[];
@@ -165,7 +125,7 @@ type SelectionPropsProps = {
   onAnchor(next: PageAnchor): void;
 };
 
-function SelectionProps({ doc, nodes, ids, selection, edit, measure, fonts, flows, anchor, onAnchor }: SelectionPropsProps) {
+function SelectionProps({ store, doc, nodes, ids, selection, edit, measure, fonts, flows, anchor, onAnchor }: SelectionPropsProps) {
   const texts = nodes.filter((n): n is TextNode => n.type === "text");
   const rects = nodes.every((n) => n.type === "rect") ? (nodes as RectNode[]) : [];
   const filled = nodes.filter((n) => FILLED.has(n.type));
@@ -182,15 +142,7 @@ function SelectionProps({ doc, nodes, ids, selection, edit, measure, fonts, flow
           onFit={(fit) => void edit.apply("Ajuste de imagen", (n) => (n.type === "image" && n.fit !== fit ? { fit } : null))}
           {...(flows
             ? {
-                onReplace: () =>
-                  flows.show({
-                    kind: "import",
-                    title: "Reemplazar imagen",
-                    confirmLabel: "Reemplazar",
-                    pickImage: (assetId) => {
-                      void edit.apply("Reemplazar imagen", (n, d) => replaceImagePatch(n, d, assetId));
-                    },
-                  }),
+                onReplace: () => replaceImage(flows, store, ids),
                 onRemoveBg: () => flows.show({ kind: "removeBackground" }),
                 onTrace: () => flows.show({ kind: "imageTrace" }),
               }
