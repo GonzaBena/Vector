@@ -666,6 +666,10 @@ function mountSurface(m: Mount): () => void {
 
   const onDown = (e: PointerEvent) => {
     if (gesture !== null || (e.button !== 0 && e.button !== 1)) return;
+    // A value being typed in a field is committed now, to the objects it was typed for: the press may
+    // change the selection, and the field would go away with it before its own blur.
+    const typing = document.activeElement;
+    if (typing instanceof HTMLInputElement) typing.blur();
     if (e.button === 0 && !spaceHeld) {
       const start = pointer(e);
       const grabbed = guideUnder(start.screen);

@@ -1,7 +1,6 @@
 import {
   alignCommands,
   alignTargets,
-  applyToPoint,
   findNode,
   isSelectable,
   selectionBox,
@@ -12,6 +11,7 @@ import {
 import { shortcutLabel, type ActionContext, type ActionRegistry, type EditorState } from "../../actions/registry";
 import { execGuardedEdit } from "../../edit/run-edit";
 import type { MeasureText } from "../../tools/types";
+import { frameGeometry, ROTATE_RADIUS_PX } from "../../view/handles";
 import type { Viewport } from "../../view/viewport";
 import { ALIGN } from "../AlignSection";
 import { actionEntry, effectsSubmenu, orderSubmenu, type ContextMenuEntry, type ContextMenuItem } from "../ContextMenu";
@@ -134,7 +134,10 @@ export function moreItems(kind: BarKind, ...[registry, state, ctx, measure]: Bui
   ].flat();
 }
 
-/** The selection as seen on the canvas (CSS px of the viewport): the upright box around its turned outline. */
+/**
+ * The selection as seen on the canvas (CSS px of the viewport): the upright box around its turned
+ * outline, taller where the rotation circle sticks out above or below, so the bar leaves it free.
+ */
 export function selectionScreenBox(
   doc: VectorDocument,
   ids: readonly string[],
@@ -143,12 +146,9 @@ export function selectionScreenBox(
 ): Box | null {
   const sel = selectionBox(doc, [...ids], measure);
   if (sel === null) return null;
-  const { x, y, width, height } = sel.box;
-  const corners = [[x, y], [x + width, y], [x, y + height], [x + width, y + height]].map(([cx, cy]) =>
-    viewport.toScreen(applyToPoint(sel.matrix, { x: cx!, y: cy! })),
-  );
+  const { corners, rotate } = frameGeometry(sel, viewport);
   const xs = corners.map((p) => p.x);
-  const ys = corners.map((p) => p.y);
+  const ys = [...corners.map((p) => p.y), rotate.y - ROTATE_RADIUS_PX, rotate.y + ROTATE_RADIUS_PX];
   const left = Math.min(...xs);
   const top = Math.min(...ys);
   return { x: left, y: top, width: Math.max(...xs) - left, height: Math.max(...ys) - top };

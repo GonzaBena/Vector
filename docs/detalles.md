@@ -18,7 +18,7 @@ no entra cuando el lienzo es angosto.
 
 - **Moverla:** se arrastra de los puntitos y queda fija en ese lugar, para cualquier selección y también al
   volver a abrir el editor. Doble clic en los puntitos: vuelve a seguir al objeto.
-- **Apagarla:** `Ventana › Barra flotante`. `Ventana › Restablecer` la vuelve a mostrar y a soltar.
+- **Apagarla:** `Ventana › Barra flotante`. `Ventana › Restablecer disposición` la vuelve a mostrar y a soltar.
 - **Se esconde sola** con un diálogo abierto, mientras se arrastra algo en el lienzo y con las herramientas de
   dibujo (con Texto sigue para los textos).
 - **Teclado:** con el foco en la barra, ← y → pasan de un botón a otro y `Esc` la deja. Un clic no le da el foco:

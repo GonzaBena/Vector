@@ -72,6 +72,17 @@ describe("text controls", () => {
     expect(sent()).toEqual([[{ type: "updateNode", id: "t1", patch: { font: { family: "Noto Serif", weight: 400, style: "normal", size: 30 } } }]]);
   });
 
+  it("a size still being typed is kept when the canvas is pressed elsewhere", async () => {
+    const { store } = await open(text("t1"));
+    act(() => size().focus());
+    fireEvent.change(size(), { target: { value: "40" } });
+    fireEvent.pointerDown(canvas(), { button: 0, pointerId: 1, clientX: 60, clientY: 700 });
+    fireEvent.pointerUp(canvas(), { pointerId: 1, clientX: 60, clientY: 700 });
+    await settle();
+    expect(bar()).toBeNull();
+    expect((store.doc.layers[0]!.children[0] as TextNode).font.size).toBe(40);
+  });
+
   it("says why a style is not available", async () => {
     await open(text("t1", "Solo"));
     expect(button("Negrita").disabled).toBe(true);

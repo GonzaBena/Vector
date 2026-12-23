@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createDocument, createEllipse, createGroup, createImage, createLine, createPath, createRect, createReference, createText,
-  nodeBounds, type SceneNode,
+  nodeBounds, selectionBox, type SceneNode,
 } from "@vector/core";
 import { defaultRegistry } from "../src/App";
 import { FileFlows } from "../src/actions/file";
@@ -11,6 +11,7 @@ import { Selection } from "../src/edit/selection";
 import { measureFrame } from "../src/tools/types";
 import type { ContextMenuEntry, ContextMenuItem } from "../src/ui/ContextMenu";
 import { barItems, barKind, moreItems, selectionScreenBox } from "../src/ui/floating/items";
+import { frameGeometry, ROTATE_RADIUS_PX } from "../src/view/handles";
 import { ViewState } from "../src/view/view-state";
 import { PX_PER_MM, Viewport } from "../src/view/viewport";
 import { FakeDocStore } from "./fake-doc-store";
@@ -125,6 +126,19 @@ describe("selectionScreenBox", () => {
       expect(b.height).toBeCloseTo(40 * PX_PER_MM);
       expect(b.x).toBeCloseTo(seen.x * PX_PER_MM);
       expect(b.y).toBeCloseTo(seen.y * PX_PER_MM);
+    }
+  });
+
+  it("takes in the rotation circle, above or (turned 180°) below, so the bar never covers it", () => {
+    const vp = new Viewport();
+    for (const rotation of [0, 180]) {
+      const r = createRect({ width: 40, height: 20, transform: at(100, 50, rotation) });
+      const { doc } = setup([r]);
+      const b = selectionScreenBox(doc, [r.id], vp, measureFrame)!;
+      const { rotate } = frameGeometry(selectionBox(doc, [r.id], measureFrame)!, vp);
+      expect(b.y).toBeLessThanOrEqual(rotate.y - ROTATE_RADIUS_PX);
+      expect(b.y + b.height).toBeGreaterThanOrEqual(rotate.y + ROTATE_RADIUS_PX);
+      expect(b.width).toBeCloseTo(40 * PX_PER_MM);
     }
   });
 });

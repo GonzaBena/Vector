@@ -689,4 +689,10 @@ test("floating toolbar: a text's bold, size and colour are saved, and undo one b
 
   for (let i = 0; i < 3; i++) await page.keyboard.press("Control+z");
   await expect.poll(async () => { const t = (await textNode())!; return { font: t.font, style: t.style }; }).toEqual({ font: before.font, style: before.style });
+
+  // A size typed and not confirmed is kept when the user clicks away on the canvas.
+  await bar.getByRole("textbox", { name: "Tamaño" }).fill("40");
+  await page.mouse.click(stage.x + 5, stage.y + stage.height - 5);
+  await expect(bar).toHaveCount(0);
+  await expect.poll(async () => (await textNode())!.font.size).toBe(40);
 });
