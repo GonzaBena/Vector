@@ -9,6 +9,7 @@ import { SystemFonts } from "../src/fonts/system";
 import { Workspace, type WorkspaceEvent } from "../src/workspace";
 import { canonicalPath } from "../src/paths";
 import type { FsFacade } from "../src/fs";
+import { vctEncoder } from "../src/vct-encoder";
 import { VectorError } from "../src/protocol";
 
 const fontFx = (n: string) => fileURLToPath(new URL(`../../core/test/fixtures/fonts/${n}`, import.meta.url));
@@ -447,6 +448,21 @@ describe("save", () => {
     expect(await exists(`${p}.autosave`)).toBe(false);
     expect(await exists(`${p}.tmp`)).toBe(false);
     expect(w.isDirty(p)).toBe(false);
+  });
+
+  it("builds the file with the shared encoder, off the server's thread", async () => {
+    const p = join(await tmp(), "a.vct");
+    const w = workspace();
+    await w.handle(createOp(p));
+    const encode = vi.spyOn(vctEncoder(), "encode");
+    try {
+      await w.handle({ op: "save", path: p });
+      expect(encode).toHaveBeenCalledTimes(1);
+      expect(encode.mock.calls[0]![0].preview).toBeDefined();
+      expect(vctEncoder().usingWorker).toBe(true);
+    } finally {
+      encode.mockRestore();
+    }
   });
 
   it("embeds the fonts the text nodes need", async () => {

@@ -3,7 +3,6 @@ import {
   findNode,
   newFromTemplate,
   readVct,
-  writeVct,
   type TraceOptions,
   type TracePreviewResult,
   type VctFile,
@@ -846,11 +845,12 @@ export class Workspace {
 
   // ---------- save ----------
 
-  /** Renders the 256 px preview (white background) and zips the file with it. */
+  /** Renders the 256 px preview (white background) and has the file zipped with it, off this thread. */
   private async encode(file: VctFile): Promise<{ bytes: Uint8Array; preview: Uint8Array }> {
     const { renderPreviewPng } = await import("./render/png");
     const png = await renderPreviewPng(file);
-    return { bytes: writeVct({ document: file.document, assets: file.assets, preview: png }), preview: png };
+    const bytes = await vctEncoder().encode({ document: file.document, assets: file.assets, preview: png });
+    return { bytes, preview: png };
   }
 
   private async save(op: Of<"save">): Promise<SaveResult> {

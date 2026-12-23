@@ -37,7 +37,12 @@ describe("VctEncoder", () => {
 
   it("a file that cannot be built fails with its reason, and the next one works", async () => {
     const { e, failures } = encoder();
-    await expect(e.encode({ ...file(), assets: new Map() })).rejects.toThrow(/MISSING_ASSET/);
+    await expect(e.encode({ ...file(), assets: new Map() })).rejects.toMatchObject({
+      name: "VctError",
+      code: "MISSING_ASSET",
+      detail: "a1",
+      message: "MISSING_ASSET: a1",
+    });
     expect(readVct(await e.encode(file())).document.name).toBe("Caja");
     expect(failures).toEqual([]);
   });

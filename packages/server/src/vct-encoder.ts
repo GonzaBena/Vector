@@ -1,10 +1,12 @@
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { writeVct, type VctFile } from "@vector/core";
+import { VctError, writeVct, type VctErrorCode, type VctFile } from "@vector/core";
 
 export type EncodeRequest = { id: number; file: VctFile };
-export type EncodeReply = { id: number; bytes: Uint8Array } | { id: number; error: string };
+export type EncodeReply =
+  | { id: number; bytes: Uint8Array }
+  | { id: number; error: string; vct?: { code: VctErrorCode; detail?: string } };
 
 type Job = { file: VctFile; resolve: (bytes: Uint8Array) => void; reject: (e: Error) => void };
 
@@ -87,7 +89,7 @@ export class VctEncoder {
       const job = this.jobs.get(reply.id);
       this.jobs.delete(reply.id);
       if (this.jobs.size === 0) worker.unref();
-      if ("error" in reply) job?.reject(new Error(reply.error));
+      if ("error" in reply) job?.reject(reply.vct ? new VctError(reply.vct.code, reply.vct.detail) : new Error(reply.error));
       else job?.resolve(reply.bytes);
     });
     worker.on("error", (e) => this.fail(e));
