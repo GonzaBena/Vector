@@ -49,6 +49,22 @@ export function FloatingToolbar(props: Props) {
   const key = kind === null ? "" : `${kind} ${state.selection.join(" ")}`;
   const [picking, setPicking] = useState<{ key: string; what: Picking } | null>(null);
   useEffect(() => setPicking((p) => (p === null || p.key === key ? p : null)), [key]);
+  // The bar goes away under a dialog, so the dialog cannot give the focus back to the button that
+  // opened it with the keyboard: it is done here when the bar returns for the same objects.
+  const focused = useRef<string | null>(null);
+  const covered = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (modal) {
+      covered.current ??= key;
+      return;
+    }
+    if (covered.current === null) return;
+    const same = covered.current === key;
+    covered.current = null;
+    const id = focused.current;
+    focused.current = null;
+    if (same && id !== null) document.querySelector<HTMLElement>(`.floating-bar [data-bar-entry="${id}"] button`)?.focus();
+  }, [modal, key]);
   if (doc === null || kind === null) return null;
 
   const nodes = state.selection.flatMap((id) => findNode(doc, id)?.node ?? []);
@@ -57,11 +73,12 @@ export function FloatingToolbar(props: Props) {
   // Keyed by the selection: an open menu belongs to the objects it was opened for.
   const bar =
     kind === "text" ? (
-      <TextBar key={key} doc={doc} texts={nodes.filter((n) => n.type === "text")} onPick={onPick} {...props} />
+      <TextBar key={key} doc={doc} texts={nodes.filter((n) => n.type === "text")} onPick={onPick} focused={focused} {...props} />
     ) : (
       <Bar
         key={key}
         kind={kind}
+        focused={focused}
         {...(kind === "shape" ? { controls: shapeEntries(doc, nodes, nodeEdits(ctx.store, state.selection), onPick) } : {})}
         {...props}
       />
@@ -81,6 +98,10 @@ export type Entry = { id: string; node: ReactNode; overflow: ContextMenuEntry[];
 /** In the font list, which has its own keys and focus. */
 const inPopup = (el: HTMLElement) => el.closest(".font-pop") !== null;
 
+/** The entry whose button has the focus; it stays while the focus is in a dialog or menu opened from it. */
+type Focused = { focused: { current: string | null } };
+const inOverlay = (el: Element | null) => el !== null && el.closest("dialog, .context-menu") !== null;
+
 type OpenMenu = { id: string; x: number; y: number; keyboard: boolean };
 
 /** Side padding and borders of the bar plus the stage margins: what its content cannot use. */
@@ -89,13 +110,13 @@ const CHROME = 24;
 const GAP = 2;
 
 /** The bar of one or more texts. */
-function TextBar({ doc, texts, onPick, ...props }: Props & { doc: VectorDocument; texts: TextNode[]; onPick(what: Picking): void }) {
+function TextBar({ doc, texts, onPick, ...props }: Props & Focused & { doc: VectorDocument; texts: TextNode[]; onPick(what: Picking): void }) {
   const { apply } = nodeEdits(props.ctx.store, props.state.selection);
   const font = useTextFonts({ doc, texts, fonts: props.fonts.current, apply });
   return <Bar kind="text" controls={[...textEntries(texts, font, apply), textColorEntry(doc, texts, onPick)]} {...props} />;
 }
 
-function Bar({ kind, controls = [], registry, state, ctx, measure }: Props & { kind: BarKind; controls?: Entry[] }) {
+function Bar({ kind, controls = [], registry, state, ctx, measure, focused }: Props & Focused & { kind: BarKind; controls?: Entry[] }) {
   const { store, view } = ctx;
   const { viewport, layout } = view;
   const root = useRef<HTMLDivElement>(null);
@@ -123,7 +144,7 @@ function Bar({ kind, controls = [], registry, state, ctx, measure }: Props & { k
   useLayoutEffect(() => {
     if (current !== null) return;
     const width = (selector: string) => Array.from(root.current!.querySelectorAll<HTMLElement>(selector), (el) => el.offsetWidth + GAP);
-    setMeasured({ signature, widths: width("[data-bar-entry]"), fixed: width(".bar-grip, .bar-more").reduce((a, b) => a + b, 0) });
+    setMeasured({ signature, widths: width(".bar-entry:not(.bar-more)"), fixed: width(".bar-grip, .bar-more").reduce((a, b) => a + b, 0) });
   });
 
   // ---------- place
@@ -213,8 +234,10 @@ function Bar({ kind, controls = [], registry, state, ctx, measure }: Props & { k
     lastMenu.current = menu;
     if (menu === null && was?.keyboard && document.activeElement === document.body) {
       root.current?.querySelector<HTMLElement>(`[data-menu="${was.id}"]`)?.focus();
+    } else if (menu === null && was !== null && !inOverlay(document.activeElement) && !root.current?.contains(document.activeElement)) {
+      focused.current = null;
     }
-  }, [menu]);
+  }, [menu, focused]);
   const hidden = entries.slice(count).flatMap((e) => e.overflow);
   const menuItems = (): ContextMenuEntry[] => {
     if (menu!.id !== "more") return items.find((i) => i.id === menu!.id)?.menu ?? [];
@@ -272,7 +295,11 @@ function Bar({ kind, controls = [], registry, state, ctx, measure }: Props & { k
         onFocus={(e) => {
           if (inPopup(e.target)) return;
           lastStop.current = e.target;
+          focused.current = e.target.closest<HTMLElement>("[data-bar-entry]")?.dataset.barEntry ?? null;
           setTabStop();
+        }}
+        onBlur={(e) => {
+          if (!inOverlay(e.relatedTarget)) focused.current = null;
         }}
         onMouseDown={onMouseDown}
         onPointerDownCapture={(e) => {
@@ -295,22 +322,24 @@ function Bar({ kind, controls = [], registry, state, ctx, measure }: Props & { k
           <Grip />
         </button>
         {entries.slice(0, count).map((e) => (
-          <span key={e.id} className="bar-entry" data-bar-entry="">
+          <span key={e.id} className="bar-entry" data-bar-entry={e.id}>
             {e.node}
           </span>
         ))}
-        <button
-          type="button"
-          className="bar-btn bar-more"
-          data-menu="more"
-          aria-label="Más acciones"
-          title="Más acciones"
-          aria-haspopup="menu"
-          aria-expanded={menu?.id === "more"}
-          onClick={(e) => toggle("more", e)}
-        >
-          <Dots />
-        </button>
+        <span className="bar-entry bar-more" data-bar-entry="more">
+          <button
+            type="button"
+            className="bar-btn"
+            data-menu="more"
+            aria-label="Más acciones"
+            title="Más acciones"
+            aria-haspopup="menu"
+            aria-expanded={menu?.id === "more"}
+            onClick={(e) => toggle("more", e)}
+          >
+            <Dots />
+          </button>
+        </span>
       </div>
       {menu !== null && (
         <ContextMenu

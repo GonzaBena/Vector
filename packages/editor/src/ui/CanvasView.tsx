@@ -115,6 +115,9 @@ function sizeCanvas(c: HTMLCanvasElement, w: number, h: number, dpr: number): vo
 const inFloatingBar = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && target.closest(".floating-bar") !== null;
 
+/** An open context menu (also the floating toolbar's) takes the keys: its Escape must not reach the tool. */
+const contextMenuOpen = (): boolean => document.querySelector(".context-menu") !== null;
+
 /** Wheel delta in px (lines and pages converted). */
 function wheelPx(e: WheelEvent, page: number): [number, number] {
   const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? page : 1;
@@ -911,7 +914,7 @@ function mountSurface(m: Mount): () => void {
   };
   const onKeyDown = (e: KeyboardEvent) => {
     onAlt(e);
-    if (inTextField(e.target) || inFloatingBar(e.target) || modalOpen()) return;
+    if (inTextField(e.target) || inFloatingBar(e.target) || modalOpen() || contextMenuOpen()) return;
     if (e.code === "Space") {
       e.preventDefault();
       if (!spaceHeld) {

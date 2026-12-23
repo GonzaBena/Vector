@@ -2318,7 +2318,7 @@ select.vin {
   color: var(--text);
   flex: none;
 }
-.bar-more {
+.bar-more > .bar-btn {
   padding: 0 6px;
 }
 .bar-toggle {

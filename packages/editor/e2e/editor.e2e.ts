@@ -624,6 +624,15 @@ test("floating toolbar: image → Calcar…, follows the view, hides under a dia
   await expect(dialog).toBeHidden();
   await expect(bar).toBeVisible();
 
+  // Opened with the keyboard, the dialog gives the focus back to its button.
+  await bar.getByRole("button", { name: "Calcar…" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(bar.getByRole("button", { name: "Calcar…" })).toBeFocused();
+  await blur(page);
+
   // Dragged by its handle, it stays there.
   const grip = (await bar.getByRole("button", { name: "Mover la barra" }).boundingBox())!;
   await page.mouse.move(grip.x + 8, grip.y + 14);

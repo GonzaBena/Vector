@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, createEvent, fireEvent, screen, within } from "@testing-library/react";
-import { createImage, createRect, createText } from "@vector/core";
+import { createGroup, createImage, createRect, createText } from "@vector/core";
 import { LAYOUT_KEY } from "../src/view/layout-state";
 import { bar, canvas, fakeLayout, mountEditor, selectAll, settle } from "./floating-support";
 
@@ -190,5 +190,47 @@ describe("keyboard and focus", () => {
     expect(menu.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(document.activeElement).toBe(button("Más acciones"));
+  });
+
+  it("Escape in ⋯ only closes the menu, also inside a group", async () => {
+    mountEditor([createGroup([rect("r1")], { id: "g1" })]);
+    selectAll();
+    press(button("Entrar"));
+    await settle();
+    selectAll();
+    await settle();
+    press(button("Más acciones"));
+    fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Más acciones" })).toBeNull();
+    expect(button("A trayecto")).toBeTruthy();
+  });
+
+  it("a dialog opened with the keyboard gives the focus back to its button", async () => {
+    mountEditor([image()]);
+    selectAll();
+    act(() => button("Calcar…").focus());
+    fireEvent.click(button("Calcar…"), { detail: 0 });
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Calco de imagen" })).getByRole("button", { name: "Cancelar" }));
+    await vi.waitFor(() => expect(document.activeElement).toBe(button("Calcar…")));
+  });
+
+  it("so does the colour picker, also when opened from ⋯", async () => {
+    fakeLayout(190);
+    mountEditor([rect()]);
+    selectAll();
+    act(() => button("Más acciones").focus());
+    fireEvent.click(button("Más acciones"), { detail: 0 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Relleno…" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Color de relleno" })).getByRole("button", { name: "Cancelar" }));
+    await vi.waitFor(() => expect(document.activeElement).toBe(button("Más acciones")));
+  });
+
+  it("a dialog opened with the mouse leaves the focus out of the bar", async () => {
+    mountEditor([image()]);
+    selectAll();
+    press(button("Calcar…"));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Calco de imagen" })).getByRole("button", { name: "Cancelar" }));
+    await vi.waitFor(() => expect(bar()).toBeTruthy());
+    expect(bar()!.contains(document.activeElement)).toBe(false);
   });
 });

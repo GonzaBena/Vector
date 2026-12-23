@@ -104,3 +104,30 @@ describe("stepSize", () => {
     expect(sizes()).toEqual([14]);
   });
 });
+
+it("a font uploaded in one place reaches the others that show the same list", async () => {
+  const doc = createDocument();
+  const t = text("Nueva");
+  doc.layers[0]!.children = [t];
+  let families = FAMILIES;
+  const fonts = {
+    ensureFont: async () => true,
+    listFonts: async () => families,
+    uploadFont: async (name: string) => {
+      families = [...FAMILIES, { family: "Nueva", faces: [face(400), face(700)] }];
+      return { family: "Nueva", weight: 400, style: "normal" as const, name };
+    },
+  };
+  const use = () => renderHook(() => useTextFonts({ doc, texts: [t], fonts, apply: async () => {} }));
+  const panel = use();
+  const bar = use();
+  await settle();
+  expect(bar.result.current.hasBold).toBe(false);
+  expect(bar.result.current.missing).toEqual(["Nueva"]);
+  await act(() => panel.result.current.upload(new File([new Uint8Array([0])], "Nueva.ttf")));
+  for (const h of [panel, bar]) {
+    expect(h.result.current.system).toContain("Nueva");
+    expect(h.result.current.hasBold).toBe(true);
+    expect(h.result.current.missing).toEqual([]);
+  }
+});

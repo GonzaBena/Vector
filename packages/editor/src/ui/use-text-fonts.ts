@@ -35,6 +35,9 @@ function closest(weights: number[], want: number): number {
   });
 }
 
+/** Every mounted user of the font list: the panel and the floating toolbar show the same fonts. */
+const uploads = new Set<(refreshed: FontFamily[], uploaded: string) => void>();
+
 type Options = {
   doc: VectorDocument;
   /** The selected texts. */
@@ -81,6 +84,15 @@ export function useTextFonts({ doc, texts, fonts, apply }: Options): TextFonts {
       live = false;
     };
   }, [list]);
+
+  useEffect(() => {
+    const onUpload = (refreshed: FontFamily[], uploaded: string) => {
+      setSystem(refreshed);
+      setUnavailable((u) => (u.has(uploaded) ? new Set([...u].filter((f) => f !== uploaded)) : u));
+    };
+    uploads.add(onUpload);
+    return () => void uploads.delete(onUpload);
+  }, []);
 
   const embedded = [...new Set(Object.values(doc.assets).flatMap((a) => (a.kind === "font" && a.family ? [a.family] : [])))];
   const known = system ?? [];
@@ -143,13 +155,7 @@ export function useTextFonts({ doc, texts, fonts, apply }: Options): TextFonts {
     const uploader = fonts?.uploadFont ?? uploadFont;
     const uploaded = await uploader(file.name, toBase64(bytes));
     const refreshed = await list({ refresh: true }).catch(() => known);
-    setSystem(refreshed);
-    setUnavailable((u) => {
-      if (!u.has(uploaded.family)) return u;
-      const next = new Set(u);
-      next.delete(uploaded.family);
-      return next;
-    });
+    for (const tell of [...uploads]) tell(refreshed, uploaded.family);
     pickFamily(uploaded.family, refreshed);
   };
 
