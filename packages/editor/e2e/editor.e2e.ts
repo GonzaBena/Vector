@@ -638,3 +638,55 @@ test("floating toolbar: image → Calcar…, follows the view, hides under a dia
   await bar.getByRole("button", { name: "Mover la barra" }).dblclick();
   await expect.poll(async () => Math.round((await bar.boundingBox())!.y - pinned.y)).not.toBe(0);
 });
+
+test("floating toolbar: a text's bold, size and colour are saved, and undo one by one", async ({ page }) => {
+  const dir = await tmp();
+  const path = join(dir, "texto.vct");
+  await page.goto(server.url);
+  await createAndSave(page, dir, "texto", { width: "297", height: "210", mode: "RGB" });
+  const mcp = await McpClient.connect(server);
+  const canvas = page.getByRole("img", { name: "Lienzo" });
+  const stage = (await canvas.boundingBox())!;
+  const at = { x: stage.x + stage.width / 2, y: stage.y + stage.height / 2 };
+  const textNode = async () =>
+    allNodes(layerNodes((await serverState(mcp, path)).document)).find((n): n is TextNode => n.type === "text");
+
+  await page.keyboard.press("t");
+  await page.mouse.click(at.x, at.y);
+  await page.keyboard.type("Hola");
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await textNode())?.content).toBe("Hola");
+  const before = (await textNode())!;
+
+  // Touch it with Seleccionar.
+  await page.keyboard.press("v");
+  await page.mouse.click(stage.x + 5, stage.y + stage.height - 5);
+  const bar = page.getByRole("toolbar", { name: "Acciones del objeto" });
+  await expect(bar).toHaveCount(0);
+  await page.keyboard.press("Control+a");
+  await expect(bar).toBeVisible();
+
+  await bar.getByRole("button", { name: "Negrita" }).click();
+  await expect(bar.getByRole("button", { name: "Negrita" })).toHaveAttribute("aria-pressed", "true");
+  await bar.getByRole("button", { name: "Aumentar tamaño" }).click();
+  await expect(bar.getByRole("textbox", { name: "Tamaño" })).toHaveValue(String(before.font.size + 1));
+  await bar.getByRole("button", { name: "Color del texto" }).click();
+  const picker = page.getByRole("dialog", { name: "Color de relleno" });
+  await expect(bar).toHaveCount(0);
+  const hex = picker.getByRole("textbox", { name: /hex/i });
+  await hex.fill("#cc2200");
+  await hex.press("Tab");
+  await picker.getByRole("button", { name: "Aplicar" }).click();
+  await expect(bar).toBeVisible();
+  await expect.poll(async () => (await textNode())!.style.fill).toMatchObject({ space: "rgb", r: 204, g: 34, b: 0 });
+
+  await page.keyboard.press("Control+s");
+  await expect(page).toHaveTitle("texto.vct — Vector");
+  const saved = allNodes(layerNodes(readVct(new Uint8Array(await readFile(path))).document)).find((n): n is TextNode => n.type === "text")!;
+  expect(saved.font.weight).toBeGreaterThanOrEqual(600);
+  expect(saved.font.size).toBe(before.font.size + 1);
+  expect(saved.style.fill).toMatchObject({ r: 204, g: 34, b: 0 });
+
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Control+z");
+  await expect.poll(async () => { const t = (await textNode())!; return { font: t.font, style: t.style }; }).toEqual({ font: before.font, style: before.style });
+});

@@ -13,6 +13,7 @@ import { startServer, SystemFonts, Workspace } from "@vector/server";
 const fontFx = (n: string) => fileURLToPath(new URL(`../../core/test/fixtures/fonts/${n}`, import.meta.url));
 const fonts = new SystemFonts([
   { family: "Noto Sans", weight: 400, style: "normal", path: fontFx("NotoSans-Regular.ttf") },
+  { family: "Noto Sans", weight: 700, style: "normal", path: fontFx("NotoSans-Bold.ttf") },
 ]);
 
 export type Server = Awaited<ReturnType<typeof startServer>>;
