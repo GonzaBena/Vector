@@ -10,18 +10,21 @@ export function resolveProjectDir(fromUrl: string = import.meta.url, env: NodeJS
   if (env.VECTOR_PROJECT_DIR && env.VECTOR_PROJECT_DIR.trim() !== "") {
     return resolve(env.VECTOR_PROJECT_DIR.trim());
   }
-  let dir = dirname(fileURLToPath(fromUrl));
-  for (let i = 0; i < 8; i++) {
-    if (
-      existsSync(join(dir, "pnpm-workspace.yaml")) ||
-      existsSync(join(dir, ".agents", "skills", "vector", "SKILL.md")) ||
-      existsSync(join(dir, "server", "dist", "index.mjs"))
-    ) {
-      return dir;
+  const start = dirname(fileURLToPath(fromUrl));
+  // Repo root first: a built `packages/server/dist` must not make `packages/` look like the root.
+  // The bundled-app layout (`<root>/server/dist/index.mjs`) is only the fallback.
+  const markers = [
+    (d: string) => existsSync(join(d, "pnpm-workspace.yaml")) || existsSync(join(d, ".agents", "skills", "vector", "SKILL.md")),
+    (d: string) => existsSync(join(d, "server", "dist", "index.mjs")),
+  ];
+  for (const found of markers) {
+    let dir = start;
+    for (let i = 0; i < 8; i++) {
+      if (found(dir)) return dir;
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
     }
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
   }
   return resolve(dirname(fileURLToPath(fromUrl)), "../../..");
 }
