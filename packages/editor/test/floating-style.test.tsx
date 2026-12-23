@@ -125,6 +125,13 @@ describe("stroke", () => {
     expect(first().style.stroke!.width).toBe(0);
   });
 
+  it("− on an object without a stroke does nothing", async () => {
+    const { store, first } = await open([rect({ stroke: null })]);
+    await click(button("Reducir grosor"));
+    expect(store.execs).toEqual([]);
+    expect(first().style.stroke).toBeNull();
+  });
+
   it("an object without a stroke gets the default one, a step wider", async () => {
     const { store, first } = await open([rect({ stroke: null })]);
     const base = createLine().style.stroke!;

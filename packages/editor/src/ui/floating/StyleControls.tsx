@@ -63,9 +63,11 @@ export function shapeEntries(doc: VectorDocument, nodes: SceneNode[], edit: Edit
             return true;
           }}
           onStep={(direction) =>
-            void edit.apply(
-              "Trazo",
-              strokePatch((s) => ({ ...s, width: Math.max(0, Math.round((s.width + direction * WIDTH_STEP) * 1e6) / 1e6) })),
+            void edit.apply("Trazo", (node, d) =>
+              // There is nothing to make thinner without a stroke (the default one would be added at 0 mm).
+              direction < 0 && node.style.stroke === null
+                ? null
+                : strokePatch((s) => ({ ...s, width: Math.max(0, Math.round((s.width + direction * WIDTH_STEP) * 1e6) / 1e6) }))(node, d),
             )
           }
         />

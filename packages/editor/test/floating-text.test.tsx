@@ -83,6 +83,17 @@ describe("text controls", () => {
     expect((store.doc.layers[0]!.children[0] as TextNode).font.size).toBe(40);
   });
 
+  it("Escape in a field drops what was typed and leaves the bar; the text stays selected", async () => {
+    const { store } = await open(text("t1"));
+    act(() => size().focus());
+    fireEvent.change(size(), { target: { value: "40" } });
+    fireEvent.keyDown(size(), { key: "Escape", code: "Escape" });
+    await settle();
+    expect(document.activeElement).toBe(document.body);
+    expect(size().value).toBe("12");
+    expect(store.execs).toEqual([]);
+  });
+
   it("says why a style is not available", async () => {
     await open(text("t1", "Solo"));
     expect(button("Negrita").disabled).toBe(true);

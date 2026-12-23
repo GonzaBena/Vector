@@ -236,7 +236,8 @@ function Bar({ kind, controls = [], registry, state, ctx, measure }: Props & { k
   }, []);
   useLayoutEffect(setTabStop);
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.defaultPrevented) return;
+    // A field handles Escape itself (it drops what was typed); then it leaves the bar like the buttons.
+    if (e.defaultPrevented && !(e.key === "Escape" && inTextField(e.target))) return;
     if (e.key === "Escape") {
       (document.activeElement as HTMLElement | null)?.blur();
     } else {
