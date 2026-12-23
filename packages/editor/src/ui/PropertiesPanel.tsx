@@ -2,11 +2,9 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   defaultLinearGradient,
   defaultRadialGradient,
-  defaultStyle,
   findNode,
   fitPageToContentCommands,
   PAGE_ANCHORS,
-  type Color,
   type ColorMode,
   type Gradient,
   type ImageNode,
@@ -26,10 +24,11 @@ import { activeArtboardOf, resizeArtboardCommands } from "../edit/artboard-size"
 import { nodeEdits, type Edits, type PatchFor } from "../edit/node-edits";
 import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
+import { colorStroke, FILLED, fillPatch, STROKED, strokePatch } from "../edit/style-patches";
 import { mmShort } from "../view/format";
 import { useOptionalView, type ViewState } from "../view/view-state";
 import { BindButton, bindState, BoundChip } from "./BindButton";
-import { ColorField, common, type ColorUpdate } from "./ColorField";
+import { ColorField, common } from "./ColorField";
 import { EffectsSection } from "./EffectsSection";
 import { Field } from "./Field";
 import { GradientEditor } from "./GradientEditor";
@@ -50,15 +49,10 @@ type Props = {
   flows?: FileFlows;
 };
 
-const FILLED = new Set<SceneNode["type"]>(["rect", "ellipse", "path", "text"]);
-const STROKED = new Set<SceneNode["type"]>(["rect", "ellipse", "line", "path", "text"]);
-
 const CAPS: [Stroke["cap"], string][] = [["butt", "Recto"], ["round", "Redondo"], ["square", "Cuadrado"]];
 const JOINS: [Stroke["join"], string][] = [["miter", "Inglete"], ["round", "Redonda"], ["bevel", "Bisel"]];
 
 const RADIUS_LABELS = ["Superior izquierda", "Superior derecha", "Inferior derecha", "Inferior izquierda"];
-
-const sameColor = (a: Color | null, b: Color | null) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * Properties of the selection (corner radius, fill, stroke, opacity); with nothing selected, the
@@ -161,15 +155,6 @@ function SelectionProps({ store, doc, nodes, ids, selection, edit, measure, font
   );
 }
 
-function fillPatch(update: ColorUpdate): PatchFor {
-  return (node) => {
-    if (!FILLED.has(node.type)) return null;
-    const next = update(node.style.fill);
-    if (sameColor(next, node.style.fill) && !node.style.fillGradient) return null;
-    return { style: node.style.fillGradient ? { fill: next, fillGradient: null } : { fill: next } };
-  };
-}
-
 function gradientPatch(next: Gradient | null): PatchFor {
   return (node) => {
     if (!FILLED.has(node.type)) return null;
@@ -270,17 +255,6 @@ function FillGroup({
       )}
     </div>
   );
-}
-
-/** A stroke edit: objects without a stroke get the default one first (unless `change` removes it). */
-function strokePatch(change: (s: Stroke) => Stroke | null): PatchFor {
-  return (node, doc) => {
-    if (!STROKED.has(node.type)) return null;
-    const cur = node.style.stroke;
-    const next = change(cur ?? defaultStyle("line", doc.colorMode).stroke!);
-    if (next === null) return cur === null ? null : { style: { stroke: null } };
-    return JSON.stringify(next) === JSON.stringify(cur) ? null : { style: { stroke: next } };
-  };
 }
 
 function RadiusGroup({ doc, rects, edit }: { doc: VectorDocument; rects: RectNode[]; edit: Edits }) {
@@ -541,15 +515,6 @@ function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNo
       )}
     </div>
   );
-}
-
-function colorStroke(update: ColorUpdate): PatchFor {
-  return (node, doc) => {
-    const had = node.style.stroke?.color ?? null;
-    const color = update(had);
-    if (color === null) return strokePatch(() => null)(node, doc);
-    return strokePatch((s) => ({ ...s, color }))(node, doc);
-  };
 }
 
 function OpacityRow({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNode[]; edit: Edits }) {

@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import {
   type SceneNode,
   type TextAlign,
@@ -8,16 +7,13 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { pendingGuards } from "../actions/registry";
-import { toBase64 } from "../edit/clipboard";
-import { listFonts, uploadFont, type FontFamily } from "../net/api";
-import { setLastFont } from "../tools/text";
 import type { FontSupport, MeasureText } from "../tools/types";
 import { common } from "./ColorField";
 import { Field } from "./Field";
 import { FontPicker } from "./FontPicker";
 import { fontSize, lineHeight, paragraphSpacing, spacingPercent } from "./fields";
+import { useTextFonts } from "./use-text-fonts";
 
-type Face = FontFamily["faces"][number];
 type PatchFor = (node: SceneNode) => Record<string, unknown> | null;
 
 type Props = {
@@ -35,7 +31,7 @@ const WEIGHT_NAMES: Record<number, string> = {
 };
 const weightLabel = (w: number) => (WEIGHT_NAMES[w] ? `${w} ${WEIGHT_NAMES[w]}` : String(w));
 
-const ALIGNS: { value: TextAlign; label: string; paths: string }[] = [
+export const ALIGNS: { value: TextAlign; label: string; paths: string }[] = [
   { value: "left", label: "Izquierda", paths: "M2 3.5h12M2 7h8.5M2 10.5h11M2 14h6.5" },
   { value: "center", label: "Centro", paths: "M2 3.5h12M3.75 7h8.5M2.5 10.5h11M4.75 14h6.5" },
   { value: "right", label: "Derecha", paths: "M2 3.5h12M5.5 7h8.5M3 10.5h11M7.5 14h6.5" },
@@ -58,28 +54,6 @@ const TEXT_CASES: { value: TextTransform; label: string; glyph: string }[] = [
 const asText = (n: SceneNode): TextNode | null => (n.type === "text" ? n : null);
 const pctToEm = (pct: number) => Math.round(pct * 1e4) / 1e6;
 
-/** The faces of `family`: those embedded in `doc` and those the server has. */
-function facesOf(doc: VectorDocument, system: FontFamily[], family: string): Face[] {
-  const out: Face[] = [];
-  const add = (f: Face) => {
-    if (!out.some((o) => o.weight === f.weight && o.style === f.style)) out.push(f);
-  };
-  for (const a of Object.values(doc.assets)) {
-    if (a.kind === "font" && a.family === family) add({ weight: a.weight ?? 400, style: a.style ?? "normal" });
-  }
-  system.find((s) => s.family === family)?.faces.forEach(add);
-  return out;
-}
-
-/** The weight in `weights` nearest `want` (a tie goes to the heavier). */
-function closest(weights: number[], want: number): number {
-  return weights.reduce((best, w) => {
-    const d = Math.abs(w - want);
-    const bd = Math.abs(best - want);
-    return d < bd || (d === bd && w > best) ? w : best;
-  });
-}
-
 /**
  * Typography controls for the selected text objects: font family, weight, italic, size, line
  * height, character/word/paragraph spacing, horizontal & vertical alignment, text case,
@@ -92,89 +66,8 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
     await pendingGuards();
     return applyNow(label, patchFor);
   };
-  /** Families whose face could not be loaded (neither embedded nor on the server). */
-  const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(new Set());
-  const [system, setSystem] = useState<FontFamily[] | null>(null);
-  const list = fonts?.listFonts ?? listFonts;
-  useEffect(() => {
-    let live = true;
-    list().then((f) => live && setSystem(f), () => {});
-    return () => {
-      live = false;
-    };
-  }, [list]);
-
-  const embedded = [...new Set(Object.values(doc.assets).flatMap((a) => (a.kind === "font" && a.family ? [a.family] : [])))];
-  const known = system ?? [];
-  const family = common(texts.map((t) => t.font.family));
+  const { embedded, system, family, weights, missing, hasItalic, italic, ...font } = useTextFonts({ doc, texts, fonts, apply });
   const weight = common(texts.map((t) => t.font.weight));
-  const italic = common(texts.map((t) => t.font.style === "italic"));
-  const families = [...new Set(texts.map((t) => t.font.family))];
-  const faces = families.flatMap((f) => facesOf(doc, known, f));
-  const hasItalic = faces.some((f) => f.style === "italic");
-  const shownStyle = italic === undefined ? null : italic ? "italic" : "normal";
-  const weights = [
-    ...new Set([...faces.filter((f) => shownStyle === null || f.style === shownStyle).map((f) => f.weight), ...texts.map((t) => t.font.weight)]),
-  ].sort((a, b) => a - b);
-  const missing = families.filter(
-    (f) => unavailable.has(f) || (system !== null && !embedded.includes(f) && !system.some((s) => s.family === f)),
-  );
-
-  /** Applies a font change; then makes sure each new face is loaded (the exec does not wait for it). */
-  const setFont = (label: string, change: (t: TextNode) => Partial<TextNode["font"]>) => {
-    const picked: TextNode["font"][] = [];
-    void apply(label, (node) => {
-      const t = asText(node);
-      if (!t) return null;
-      const font = { ...t.font, ...change(t) };
-      if (JSON.stringify(font) === JSON.stringify(t.font)) return null;
-      picked.push(font);
-      return { font };
-    }).then(() => {
-      if (picked[0]) setLastFont(picked[0]);
-      for (const f of picked) {
-        void fonts?.ensureFont(f.family, f.weight, f.style).then(
-          (ok) => ok || setUnavailable((u) => new Set(u).add(f.family)),
-          () => {},
-        );
-      }
-    }).catch(() => {});
-  };
-
-  /** `t`'s font with the face of its family nearest the wanted weight and style (as asked when the family has none). */
-  const snap = (t: TextNode, weight: number, style: "normal" | "italic"): TextNode["font"] => {
-    const fs = facesOf(doc, known, t.font.family);
-    if (fs.length === 0) return { ...t.font, weight, style };
-    const st = style === "italic" && fs.some((f) => f.style === "italic") ? "italic" : "normal";
-    const same = fs.filter((f) => f.style === st);
-    return { ...t.font, style: st, weight: same.length > 0 ? closest(same.map((f) => f.weight), weight) : weight };
-  };
-
-  const pickFamily = (name: string, pool: FontFamily[] = known) =>
-    setFont("Fuente", (t) => {
-      const fs = facesOf(doc, pool, name);
-      if (fs.length === 0) return { family: name };
-      const style = t.font.style === "italic" && fs.some((f) => f.style === "italic") ? "italic" : "normal";
-      const same = fs.filter((f) => f.style === style);
-      return { family: name, style, weight: closest(same.map((f) => f.weight), t.font.weight) };
-    });
-
-  const handleUploadFont = async (file: File) => {
-    const bytes = typeof file.arrayBuffer === "function"
-      ? new Uint8Array(await file.arrayBuffer())
-      : new Uint8Array(await new Response(file).arrayBuffer());
-    const uploader = fonts?.uploadFont ?? uploadFont;
-    const uploaded = await uploader(file.name, toBase64(bytes));
-    const refreshed = await list({ refresh: true }).catch(() => known);
-    setSystem(refreshed);
-    setUnavailable((u) => {
-      if (!u.has(uploaded.family)) return u;
-      const next = new Set(u);
-      next.delete(uploaded.family);
-      return next;
-    });
-    pickFamily(uploaded.family, refreshed);
-  };
 
   const patch = (label: string, change: (t: TextNode) => Record<string, unknown> | null) =>
     void apply(label, (n) => {
@@ -227,9 +120,9 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
         <FontPicker
           value={family ?? null}
           embedded={embedded}
-          system={known.map((f) => f.family)}
-          onPick={(name) => pickFamily(name)}
-          onUpload={handleUploadFont}
+          system={system}
+          onPick={font.pickFamily}
+          onUpload={font.upload}
         />
         <div className="font-style-row">
           <select
@@ -238,7 +131,7 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
             value={weight === undefined ? "" : String(weight)}
             onChange={(e) => {
               const w = Number(e.target.value);
-              if (w > 0) setFont("Fuente", (t) => snap(t, w, t.font.style));
+              if (w > 0) font.setWeight(w);
             }}
           >
             {weight === undefined && <option value="" disabled>mixto</option>}
@@ -253,10 +146,7 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
               checked={italic === true}
               disabled={!hasItalic && texts.every((t) => t.font.style !== "italic")}
               ref={(el) => void (el && (el.indeterminate = italic === undefined))}
-              onChange={(e) => {
-                const style = e.target.checked ? "italic" : "normal";
-                setFont("Fuente", (t) => snap(t, t.font.weight, style));
-              }}
+              onChange={(e) => font.setItalic(e.target.checked)}
             />
             <span>Cursiva</span>
           </label>
@@ -276,7 +166,7 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
               onCommit={(text) => {
                 const n = fontSize.parse(text);
                 if (n === null) return false;
-                setFont("Tamaño del texto", () => ({ size: n }));
+                font.setSize(n);
                 return true;
               }}
             />
