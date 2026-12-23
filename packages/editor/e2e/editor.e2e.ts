@@ -400,11 +400,12 @@ test("3c polish: preferences, context menu, layer drag reorder, continue open pe
   const capa1 = layers.getByRole("treeitem").filter({ hasText: "Capa 1" }).first();
   const capa2 = layers.getByRole("treeitem").filter({ hasText: "Capa 2" }).first();
   await expect(capa2).toBeVisible();
-  const b1 = (await capa1.boundingBox())!;
+  // By its name: a press on the row's buttons (fold, label color) does not start a drag.
+  const b1 = (await capa1.getByText("Capa 1", { exact: true }).boundingBox())!;
   const b2 = (await capa2.boundingBox())!;
-  await page.mouse.move(b1.x + 20, b1.y + b1.height / 2);
+  await page.mouse.move(b1.x + b1.width / 2, b1.y + b1.height / 2);
   await page.mouse.down();
-  await page.mouse.move(b2.x + 20, b2.y + 4, { steps: 6 });
+  await page.mouse.move(b1.x + b1.width / 2, b2.y + 4, { steps: 6 });
   await page.mouse.up();
   await expect
     .poll(async () => (await serverState(mcp, path)).document.layers.map((l) => l.name))
@@ -536,4 +537,28 @@ test("in-RAM new documents, unsaved close prompt, and multi-tab bar above the to
   await expect(ask).toBeHidden();
   await expect(tabBar.getByRole("tab")).toHaveCount(1);
   await expect(page).toHaveTitle("primero.vct — Vector");
+});
+
+test("a dialog that is leaving lets the page be used, and opens afresh", async ({ page }) => {
+  await page.goto(server.url);
+  await page.getByRole("button", { name: "Nuevo…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Nuevo documento" });
+  const name = dialog.getByRole("textbox", { name: "Nombre", exact: true });
+  const initial = await name.inputValue();
+  await name.fill("escrito y cancelado");
+
+  // Within one task, so that the exit animation is surely running.
+  const during = await page.evaluate(async () => {
+    const el = document.querySelector<HTMLDialogElement>("dialog.dlg")!;
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Cancelar")!.click();
+    while (!el.hasAttribute("data-closing")) await new Promise(requestAnimationFrame);
+    const animating = el.getAnimations().length > 0;
+    const modal = el.matches(":modal");
+    [...document.querySelectorAll("button")].find((b) => b.textContent?.trim().startsWith("Nuevo…"))!.click();
+    return { animating, modal };
+  });
+  expect(during).toEqual({ animating: true, modal: false });
+  await expect(name).toHaveValue(initial);
+  await expect(page.locator("dialog.dlg")).toHaveCount(1);
+  expect(await page.locator("dialog.dlg").evaluate((el) => el.matches(":modal"))).toBe(true);
 });

@@ -135,11 +135,23 @@ export function Dialog({
       unmountingRef.current = true;
       removeFromModalStack(el);
       if (presence.managed) presence.registerDialog(null);
-      if (typeof el.close === "function" && el.open) el.close();
+      // Already closed by the exit animation: the focus went back then, and may be elsewhere by now.
+      if (!el.hasAttribute("open")) return;
+      if (typeof el.close === "function") el.close();
       if (back?.isConnected) back.focus();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- registerDialog is stable
   }, [lightDismiss]);
+
+  // Leaves the modal state as soon as the exit begins: an open modal keeps the whole page inert, so
+  // what was pressed on the canvas during the animation was lost. The CSS transitions of `display`
+  // and `overlay` keep the closed dialog painted, in the top layer, until the exit ends.
+  useLayoutEffect(() => {
+    if (!isClosing) return;
+    const el = ref.current!;
+    removeFromModalStack(el);
+    if (typeof el.close === "function" && el.open) el.close();
+  }, [isClosing]);
 
   // Native cancel (Esc or `closedby="any"` light-dismiss) routes through requestCancel so exit animates cleanly.
   useEffect(() => {

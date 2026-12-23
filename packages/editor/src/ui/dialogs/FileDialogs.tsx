@@ -38,6 +38,11 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
   const [rendered, setRendered] = useState<FlowDialog | null>(liveDialog);
   const [closing, setClosing] = useState(false);
   const dialogElRef = useRef<HTMLDialogElement | null>(null);
+  // Which opening this is: a dialog asked for while the last one is still leaving starts afresh.
+  const [opening, setOpening] = useState({ live: liveDialog !== null, n: 0 });
+  if (opening.live !== (liveDialog !== null)) {
+    setOpening({ live: liveDialog !== null, n: opening.n + (liveDialog !== null ? 1 : 0) });
+  }
 
   const registerDialog = useCallback((el: HTMLDialogElement | null) => {
     dialogElRef.current = el;
@@ -207,5 +212,5 @@ export function FileDialogs({ flows, registry, view, selection, measure }: Props
       break;
   }
 
-  return <DialogPresenceContext.Provider value={presenceValue}>{content}</DialogPresenceContext.Provider>;
+  return <DialogPresenceContext.Provider key={opening.n} value={presenceValue}>{content}</DialogPresenceContext.Provider>;
 }
