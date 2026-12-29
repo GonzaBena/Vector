@@ -1,4 +1,5 @@
 import { deleteCommands, duplicateCommands, findNode, isEditable, isSelectable, moveCommands, type VectorDocument } from "@vector/core";
+import { isDimensionNodeId } from "../edit/dimension";
 import { execEdit, queueEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { Action, ActionRegistry, EditorState } from "./registry";
@@ -110,9 +111,14 @@ export function registerEditActions(r: ActionRegistry): void {
           }
           const prefs = view.getSnapshot().prefs;
           const step = far ? prefs.nudgeShiftMm : prefs.nudgeMm;
-          return execEdit(store, (doc) => moveCommands(doc, live(doc, selection), x * step, y * step), "Mover").then(
-            () => undefined,
-          );
+          return execEdit(
+            store,
+            (doc) => {
+              const movable = live(doc, selection).filter((id) => !isDimensionNodeId(doc, id));
+              return movable.length > 0 ? moveCommands(doc, movable, x * step, y * step) : [];
+            },
+            "Mover",
+          ).then(() => undefined);
         },
       });
     }

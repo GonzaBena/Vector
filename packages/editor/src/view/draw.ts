@@ -498,6 +498,12 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
   if (overlay.selection) drawSelection(ctx, frameGeometry(overlay.selection, viewport), overlay.label, overlay.selectionColor ?? ACCENT);
   if (overlay.snapVisuals) drawSnapMarksAndCenters(ctx, overlay.snapVisuals, viewport);
   if (overlay.artboard) drawArtboard(ctx, overlay.artboard, viewport);
+  if (overlay.lasso) drawLasso(ctx, overlay.lasso, viewport);
+  if (overlay.brushStroke) drawBrushStroke(ctx, overlay.brushStroke, viewport);
+  if (overlay.cursorCircle) drawCursorCircle(ctx, overlay.cursorCircle, viewport);
+  if (overlay.measure) drawMeasure(ctx, overlay.measure, viewport);
+  if (overlay.dimensionPreview) drawDimensionPreview(ctx, overlay.dimensionPreview, viewport);
+  if (overlay.dimensionHandle) drawDimensionHandle(ctx, overlay.dimensionHandle, viewport);
   if (overlay.hint) drawHint(ctx, overlay.hint, viewport);
 }
 
@@ -1109,5 +1115,283 @@ function drawArtboard(ctx: CanvasRenderingContext2D, ab: NonNullable<Overlay["ar
   if (ab.label !== undefined) {
     drawSizePill(ctx, g, ab.label);
   }
+  ctx.restore();
+}
+
+/** Dashed freehand lasso selection loop. */
+function drawLasso(ctx: CanvasRenderingContext2D, points: readonly Point[], viewport: Viewport): void {
+  if (points.length < 2) return;
+  ctx.save();
+  ctx.beginPath();
+  points.forEach((p, i) => {
+    const s = viewport.toScreen(p);
+    if (i === 0) ctx.moveTo(s.x, s.y);
+    else ctx.lineTo(s.x, s.y);
+  });
+  ctx.closePath();
+  ctx.fillStyle = "rgba(76, 141, 255, 0.12)";
+  ctx.fill();
+  ctx.strokeStyle = ACCENT;
+  ctx.lineWidth = 1.25;
+  ctx.setLineDash([5, 4]);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Live freehand brush or eraser stroke preview. */
+function drawBrushStroke(
+  ctx: CanvasRenderingContext2D,
+  s: NonNullable<Overlay["brushStroke"]>,
+  viewport: Viewport,
+): void {
+  if (s.points.length === 0) return;
+  const pxW = Math.max(1, s.widthMm * viewport.pxPerMm());
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = pxW;
+  ctx.strokeStyle = s.kind === "eraser" ? "rgba(255, 92, 118, 0.32)" : (s.color ?? ACCENT);
+  ctx.beginPath();
+  if (s.points.length === 1) {
+    const p = viewport.toScreen(s.points[0]!);
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(p.x + 0.01, p.y);
+  } else {
+    s.points.forEach((pt, i) => {
+      const p = viewport.toScreen(pt);
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+  }
+  ctx.stroke();
+  if (s.kind === "eraser") {
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(255, 92, 118, 0.85)";
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Circular radius indicator under cursor for Brush/Eraser tools. */
+function drawCursorCircle(
+  ctx: CanvasRenderingContext2D,
+  c: NonNullable<Overlay["cursorCircle"]>,
+  viewport: Viewport,
+): void {
+  const sp = viewport.toScreen(c.center);
+  const r = Math.max(3, c.radiusMm * viewport.pxPerMm());
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+  ctx.strokeStyle = c.kind === "eraser" ? "rgba(255, 92, 118, 0.9)" : ACCENT;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(sp.x, sp.y, Math.max(1.5, r - 1), 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+  ctx.lineWidth = 0.75;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Ruler measurement line with perpendicular ticks, endpoint crosshairs, and floating distance/angle pill. */
+function drawMeasure(
+  ctx: CanvasRenderingContext2D,
+  m: NonNullable<Overlay["measure"]>,
+  viewport: Viewport,
+): void {
+  const a = viewport.toScreen(m.from);
+  const b = viewport.toScreen(m.to);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  const color = "#22d3ee";
+
+  ctx.save();
+  // Faint right-triangle delta legs when diagonal.
+  if (Math.abs(dx) > 4 && Math.abs(dy) > 4) {
+    ctx.strokeStyle = "rgba(34, 211, 238, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+
+  // Main line.
+  ctx.setLineDash([]);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.stroke();
+
+  // Perpendicular end ticks.
+  if (len > 2) {
+    const nx = (-dy / len) * 6;
+    const ny = (dx / len) * 6;
+    ctx.beginPath();
+    ctx.moveTo(a.x - nx, a.y - ny);
+    ctx.lineTo(a.x + nx, a.y + ny);
+    ctx.moveTo(b.x - nx, b.y - ny);
+    ctx.lineTo(b.x + nx, b.y + ny);
+    ctx.stroke();
+  }
+
+  // Endpoint dots.
+  ctx.fillStyle = "#ffffff";
+  for (const pt of [a, b]) {
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Floating readout pill at midpoint.
+  const midX = (a.x + b.x) / 2;
+  const midY = (a.y + b.y) / 2 - 14;
+  const text = `${mmShort(m.distMm)} mm · ${Math.round(m.angleDeg * 10) / 10}°  (ΔX ${mmShort(m.dxMm)}, ΔY ${mmShort(m.dyMm)})`;
+  ctx.font = LABEL_FONT;
+  const w = ctx.measureText(text).width + 2 * LABEL_PAD;
+  const px = Math.max(4, Math.min(viewport.width - w - 4, midX - w / 2));
+  const py = Math.max(4, Math.min(viewport.height - LABEL_H - 4, midY - LABEL_H / 2));
+  ctx.fillStyle = "#0e1726";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(px, py, w, LABEL_H, 4);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#e0f7fa";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, px + w / 2, py + LABEL_H / 2);
+  ctx.restore();
+}
+
+/** Live technical dimension (cota) preview while choosing perpendicular extension offset. */
+function drawDimensionPreview(
+  ctx: CanvasRenderingContext2D,
+  d: NonNullable<Overlay["dimensionPreview"]>,
+  viewport: Viewport,
+): void {
+  const dx = d.to.x - d.from.x;
+  const dy = d.to.y - d.from.y;
+  const lenMm = Math.hypot(dx, dy);
+  if (lenMm < 1e-4) return;
+  const ux = dx / lenMm;
+  const uy = dy / lenMm;
+  // Local +Y unit vector perpendicular to from->to.
+  const nx = -uy;
+  const ny = ux;
+  const off = d.offsetMm;
+  const sign = off >= 0 ? 1 : -1;
+  const absOff = Math.abs(off);
+  const gap = absOff > 2 ? sign * 1.5 : 0;
+  const overhang = sign * 2;
+
+  const pA = { x: d.from.x + nx * off, y: d.from.y + ny * off };
+  const pB = { x: d.to.x + nx * off, y: d.to.y + ny * off };
+  const sA = viewport.toScreen(pA);
+  const sB = viewport.toScreen(pB);
+  const color = "#22d3ee";
+
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.25;
+
+  // Extension lines.
+  if (absOff > 0.35) {
+    const e1a = viewport.toScreen({ x: d.from.x + nx * gap, y: d.from.y + ny * gap });
+    const e1b = viewport.toScreen({ x: d.from.x + nx * (off + overhang), y: d.from.y + ny * (off + overhang) });
+    const e2a = viewport.toScreen({ x: d.to.x + nx * gap, y: d.to.y + ny * gap });
+    const e2b = viewport.toScreen({ x: d.to.x + nx * (off + overhang), y: d.to.y + ny * (off + overhang) });
+    ctx.setLineDash([4, 2]);
+    ctx.beginPath();
+    ctx.moveTo(e1a.x, e1a.y);
+    ctx.lineTo(e1b.x, e1b.y);
+    ctx.moveTo(e2a.x, e2a.y);
+    ctx.lineTo(e2b.x, e2b.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Main dimension line.
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(sA.x, sA.y);
+  ctx.lineTo(sB.x, sB.y);
+  ctx.stroke();
+
+  // Filled arrowheads.
+  const arrowPx = Math.min(10, Math.max(5, Math.hypot(sB.x - sA.x, sB.y - sA.y) * 0.2));
+  const halfPx = arrowPx * 0.4;
+  const sdx = sB.x - sA.x;
+  const sdy = sB.y - sA.y;
+  const sLen = Math.hypot(sdx, sdy);
+  if (sLen > 4) {
+    const sux = sdx / sLen;
+    const suy = sdy / sLen;
+    const snx = -suy;
+    const sny = sux;
+    ctx.beginPath();
+    ctx.moveTo(sA.x, sA.y);
+    ctx.lineTo(sA.x + sux * arrowPx + snx * halfPx, sA.y + suy * arrowPx + sny * halfPx);
+    ctx.lineTo(sA.x + sux * arrowPx - snx * halfPx, sA.y + suy * arrowPx - sny * halfPx);
+    ctx.closePath();
+    ctx.moveTo(sB.x, sB.y);
+    ctx.lineTo(sB.x - sux * arrowPx + snx * halfPx, sB.y - suy * arrowPx + sny * halfPx);
+    ctx.lineTo(sB.x - sux * arrowPx - snx * halfPx, sB.y - suy * arrowPx - sny * halfPx);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Floating pill showing dimension length + separation distance.
+  const midX = (sA.x + sB.x) / 2;
+  const midY = (sA.y + sB.y) / 2 - 14;
+  const pillText = `${d.label}  ·  sep. ${mmShort(Math.abs(off))} mm`;
+  ctx.font = LABEL_FONT;
+  const w = ctx.measureText(pillText).width + 2 * LABEL_PAD;
+  const px = Math.max(4, Math.min(viewport.width - w - 4, midX - w / 2));
+  const py = Math.max(4, Math.min(viewport.height - LABEL_H - 4, midY - LABEL_H / 2));
+  ctx.fillStyle = "#0e1726";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(px, py, w, LABEL_H, 4);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#e0f7fa";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(pillText, px + w / 2, py + LABEL_H / 2);
+  ctx.restore();
+}
+
+/** Interactive offset drag handle at the center of a selected dimension (cota). */
+function drawDimensionHandle(
+  ctx: CanvasRenderingContext2D,
+  h: NonNullable<Overlay["dimensionHandle"]>,
+  viewport: Viewport,
+): void {
+  const sp = viewport.toScreen(h.p);
+  const r = h.active ? 5.5 : 4.5;
+  ctx.save();
+  ctx.fillStyle = h.active ? "#22d3ee" : "#ffffff";
+  ctx.strokeStyle = "#0891b2";
+  ctx.lineWidth = 1.75;
+  ctx.beginPath();
+  ctx.moveTo(sp.x, sp.y - r);
+  ctx.lineTo(sp.x + r, sp.y);
+  ctx.lineTo(sp.x, sp.y + r);
+  ctx.lineTo(sp.x - r, sp.y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
   ctx.restore();
 }

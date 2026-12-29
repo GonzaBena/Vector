@@ -21,6 +21,7 @@ import { colorModeWarning, convertColorMode } from "../actions/settings";
 import type { DocStore } from "../doc/doc-store";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { activeArtboardOf, resizeArtboardCommands } from "../edit/artboard-size";
+import { isDimensionGroup, readDimensionInfo, updateDimensionOffsetCommands, type DimensionInfo } from "../edit/dimension";
 import { nodeEdits, type Edits, type PatchFor } from "../edit/node-edits";
 import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
@@ -38,7 +39,7 @@ import { TextSection } from "./TextSection";
 import { TransformSection } from "./TransformSection";
 import type { FontSupport, MeasureText } from "../tools/types";
 import { measureFrame } from "../tools/types";
-import { size } from "./fields";
+import { length, size } from "./fields";
 
 type Props = {
   selection: Selection;
@@ -84,22 +85,57 @@ export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
   }
   const nodes = ids.flatMap((id) => findNode(doc, id)?.node ?? []);
   if (nodes.length === 0) return <div className="props props-empty" />;
+  if (nodes.every(isDimensionGroup)) {
+    const dim = nodes.length === 1 ? readDimensionInfo(doc, nodes[0]!.id) : null;
+    if (!dim) return <div className="props props-empty" />;
+    return <DimensionProps key={dim.groupId} store={store} dim={dim} />;
+  }
+  const editableNodes = nodes.filter((n) => !isDimensionGroup(n));
+  const editableIds = editableNodes.map((n) => n.id);
   // Keyed by the selection: local state (the radius link, a slider drag) starts over with it.
   return (
     <SelectionProps
-      key={ids.join(" ")}
+      key={editableIds.join(" ")}
       store={store}
       doc={doc}
-      nodes={nodes}
-      ids={ids}
+      nodes={editableNodes}
+      ids={editableIds}
       selection={selection}
-      edit={nodeEdits(store, ids)}
+      edit={nodeEdits(store, editableIds)}
       measure={measure?.current ?? measureFrame}
       fonts={fonts?.current}
       flows={flows}
       anchor={transformAnchor}
       onAnchor={setTransformAnchor}
     />
+  );
+}
+
+function DimensionProps({ store, dim }: { store: DocStore; dim: DimensionInfo }) {
+  const commitOffset = (text: string): boolean => {
+    const n = length.parse(text);
+    if (n === null) return false;
+    void execGuardedEdit(store, (d) => updateDimensionOffsetCommands(d, dim.groupId, n), "Ajustar cota");
+    return true;
+  };
+  return (
+    <div className="props">
+      <div className="prop-group" role="group" aria-label={dim.name}>
+        <div className="fill-head">
+          <div className="prop-title">{dim.name}</div>
+          <span className="prop-sub">{`${mmShort(dim.lengthMm)} mm`}</span>
+        </div>
+        <div className="prop-field">
+          <span className="prop-sub">Separación</span>
+          <Field
+            label="Separación de cota"
+            number={length}
+            value={length.format(dim.offsetMm)}
+            onCommit={commitOffset}
+          />
+        </div>
+      </div>
+    </div>
   );
 }
 

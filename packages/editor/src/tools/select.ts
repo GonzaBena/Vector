@@ -23,10 +23,19 @@ import {
   type SnapVisuals,
   type VectorDocument,
 } from "@vector/core";
+import {
+  isDimensionGroup,
+  isDimensionNodeId,
+  isOverDimensionNumber,
+  readDimensionInfo,
+  signedPerpOffset,
+  updateDimensionOffsetCommands,
+  type DimensionInfo,
+} from "../edit/dimension";
 import { hasSnapVisuals, landedGuides, type Snapper } from "../edit/snapper";
 import { execEdit } from "../edit/run-edit";
 import { handleCursor, ROTATE_CURSOR } from "../view/cursors";
-import { degrees } from "../view/format";
+import { degrees, mmShort } from "../view/format";
 import { frameGeometry, handleAt, insideFrame, sizeLabel } from "../view/handles";
 import type { Tool, ToolContext, ToolPointer } from "./types";
 
@@ -42,12 +51,13 @@ type Grab =
   | { kind: "move"; ids: string[]; source: SnapSource | null }
   | { kind: "resize"; ids: string[]; handle: Handle; /** The handle's page point at the press. */ anchor: Point }
   | { kind: "rotate"; ids: string[]; center: Point; rotation: number }
+  | { kind: "dimensionOffset"; ids: [string]; dim: DimensionInfo; grabDeltaMm: number }
   | { kind: "marquee"; base: readonly string[] };
 
 /** What a press without a drag does. */
 type Click = { kind: "toggle" | "only"; id: string } | { kind: "clear" } | null;
 
-const LABELS = { move: "Mover", resize: "Escalar", rotate: "Rotar" } as const;
+const LABELS = { move: "Mover", resize: "Escalar", rotate: "Rotar", dimensionOffset: "Ajustar cota" } as const;
 
 /**
  * The commands of moving `ids` by a drag from `from` to `e` (Shift keeps the main axis) and the snap
@@ -284,6 +294,12 @@ export function selectTool(options: SelectOptions = {}): Tool {
         return { ...resizeDrag(doc, g.ids, g.handle, g.anchor, from, e, ctx, snapper), label: null };
       case "rotate":
         return { ...rotateDrag(doc, g.ids, g.center, g.rotation, from, e), guides: [] };
+      case "dimensionOffset": {
+        const raw = signedPerpOffset(g.dim.fromWorld, g.dim.toWorld, e.page) - g.grabDeltaMm;
+        const nextOff = e.shift ? Math.round(raw / 5) * 5 : Math.round(raw * 10) / 10;
+        const commands = updateDimensionOffsetCommands(doc, g.dim.groupId, nextOff);
+        return { commands, label: `Sep. ${mmShort(Math.abs(nextOff))} mm`, guides: [] };
+      }
     }
   };
 
@@ -298,7 +314,17 @@ export function selectTool(options: SelectOptions = {}): Tool {
       const doc = ctx.store.displayDocument;
       const ids = ctx.selection.ids;
       if (h.screen === null || doc === null || ids.length === 0) return "default";
-      const sel = selectionBox(doc, [...ids], ctx.measureText);
+      const padMm = (HIT_PX + 2) / ctx.viewport.pxPerMm();
+      const pagePt = ctx.viewport.toPage(h.screen);
+      if (ids.length === 1) {
+        const dim = readDimensionInfo(doc, ids[0]!);
+        if (dim) {
+          return isOverDimensionNumber(doc, dim, pagePt, ctx.measureText, padMm) ? "grab" : "default";
+        }
+      }
+      const transformIds = ids.filter((id) => !isDimensionNodeId(doc, id));
+      if (transformIds.length === 0) return "default";
+      const sel = selectionBox(doc, transformIds, ctx.measureText);
       return sel === null ? "default" : frameCursor(sel, h.screen, ctx.viewport);
     },
 
@@ -309,11 +335,25 @@ export function selectTool(options: SelectOptions = {}): Tool {
       start = e;
       let selected = ctx.selection.ids;
       const measureText = ctx.measureText;
+      const padMm = (HIT_PX + 2) / ctx.viewport.pxPerMm();
 
-      const sel = selected.length > 0 ? selectionBox(doc, [...selected], measureText) : null;
+      // If a single dimension is selected and the user presses on its number/handle, drag its perpendicular offset.
+      if (selected.length === 1 && !e.shift) {
+        const selectedDim = readDimensionInfo(doc, selected[0]!);
+        if (selectedDim && isOverDimensionNumber(doc, selectedDim, e.page, measureText, padMm)) {
+          const grabDeltaMm = signedPerpOffset(selectedDim.fromWorld, selectedDim.toWorld, e.page) - selectedDim.offsetMm;
+          grab = { kind: "dimensionOffset", ids: [selectedDim.groupId], dim: selectedDim, grabDeltaMm };
+          held = "grabbing";
+          watch(ctx, [selectedDim.groupId]);
+          return;
+        }
+      }
+
+      const transformSelected = selected.filter((id) => !isDimensionNodeId(doc, id));
+      const sel = transformSelected.length > 0 ? selectionBox(doc, transformSelected, measureText) : null;
       const handle = sel ? handleAt(frameGeometry(sel, ctx.viewport), e.screen) : null;
       if (sel && handle !== null) {
-        const ids = [...selected];
+        const ids = transformSelected;
         if (handle === "rotate") {
           const { box, matrix } = sel;
           const center = applyToPoint(matrix, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
@@ -344,6 +384,12 @@ export function selectTool(options: SelectOptions = {}): Tool {
       }
       if ((e.detail ?? 1) >= 2 && !e.shift && hit !== null) {
         const node = findNode(doc, hit)?.node;
+        if (node && isDimensionGroup(node)) {
+          // Dimensions cannot be entered as editable sub-groups.
+          ctx.selection.set([hit]);
+          reset();
+          return;
+        }
         if (node?.type === "group") {
           ctx.selection.enter(hit);
           const child = hitTest(doc, e.page, tol, measureText, { scope: hit });
@@ -362,9 +408,33 @@ export function selectTool(options: SelectOptions = {}): Tool {
         held = "default";
         return;
       }
+      // Pressing directly on an unselected dimension's number selects it and immediately allows dragging its offset.
+      if (!e.shift) {
+        const hitDim = readDimensionInfo(doc, hit);
+        if (hitDim) {
+          ctx.selection.set([hit]);
+          if (isOverDimensionNumber(doc, hitDim, e.page, measureText, padMm)) {
+            const grabDeltaMm = signedPerpOffset(hitDim.fromWorld, hitDim.toWorld, e.page) - hitDim.offsetMm;
+            grab = { kind: "dimensionOffset", ids: [hitDim.groupId], dim: hitDim, grabDeltaMm };
+            held = "grabbing";
+            watch(ctx, [hitDim.groupId]);
+            return;
+          }
+          // Clicking elsewhere on a dimension selects it without allowing free movement or scaling.
+          reset();
+          return;
+        }
+      }
       if (e.shift) {
         click = { kind: "toggle", id: hit };
-        const moveIds = selected.includes(hit) ? [...selected] : [...selected, hit];
+        const moveIds = (selected.includes(hit) ? [...selected] : [...selected, hit]).filter(
+          (id) => !isDimensionNodeId(doc, id),
+        );
+        if (moveIds.length === 0) {
+          // Toggle-only click on dimensions (no move grab).
+          grab = null;
+          return;
+        }
         grab = { kind: "move", ids: moveIds, source: snapSource(doc, moveIds, measureText) };
       } else {
         // A press on a selected object that another one covers still grabs the selection: a drag moves it,
@@ -376,7 +446,11 @@ export function selectTool(options: SelectOptions = {}): Tool {
         if (grabbed) click = { kind: "only", id: hit };
         else if (!selected.includes(hit)) ctx.selection.set([hit]);
         else if (selected.length > 1) click = { kind: "only", id: hit };
-        const moveIds = [...ctx.selection.ids];
+        const moveIds = ctx.selection.ids.filter((id) => !isDimensionNodeId(doc, id));
+        if (moveIds.length === 0) {
+          grab = null;
+          return;
+        }
         grab = { kind: "move", ids: moveIds, source: snapSource(doc, moveIds, measureText) };
       }
       held = "move";
@@ -401,6 +475,14 @@ export function selectTool(options: SelectOptions = {}): Tool {
       const { commands, label, guides, snapVisuals } = edit(doc, start.page, e, grab, ctx, snapper);
       ctx.store.setPreview(commands);
       const shown = ctx.store.displayDocument;
+      if (grab.kind === "dimensionOffset") {
+        const liveDim = shown ? readDimensionInfo(shown, grab.dim.groupId) : null;
+        ctx.setOverlay({
+          ...(liveDim ? { dimensionHandle: { p: liveDim.handleWorld, active: true } } : {}),
+          ...(label ? { hint: label } : {}),
+        });
+        return;
+      }
       const frame = shown && selectionBox(shown, grab.ids, ctx.measureText);
       const text = label ?? (frame ? sizeLabel(frame) : null);
       ctx.setOverlay({
@@ -411,7 +493,15 @@ export function selectTool(options: SelectOptions = {}): Tool {
     },
 
     onPointerUp(e, ctx) {
-      if (start === null || grab === null) return;
+      if (start === null) return;
+      if (grab === null) {
+        const c = click;
+        reset();
+        if (c?.kind === "toggle") ctx.selection.toggle(c.id);
+        else if (c?.kind === "only") ctx.selection.set([c.id]);
+        else if (c?.kind === "clear") ctx.selection.clear();
+        return;
+      }
       const g = grab;
       const c = click;
       const from = start.page;

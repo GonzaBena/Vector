@@ -13,6 +13,14 @@ export type ActivePaint = {
   fillGradient?: Gradient | null;
   stroke: Stroke | null;
 };
+export type Measurement = {
+  from: Point;
+  to: Point;
+  distMm: number;
+  dxMm: number;
+  dyMm: number;
+  angleDeg: number;
+};
 export type TabCamera = { zoom: number; panX: number; panY: number };
 
 export type ViewSnapshot = {
@@ -46,6 +54,14 @@ export type ViewSnapshot = {
   drawMode: DrawMode;
   /** Explicit paint style set by the user with no selection (null = use document color mode defaults). */
   activePaint: ActivePaint | null;
+  /** Freehand vector brush stroke width in mm. */
+  brushSize: number;
+  /** Freehand vector brush smoothing strength (0..100). */
+  brushSmooth: number;
+  /** Vector eraser diameter in mm. */
+  eraserSize: number;
+  /** Latest reading from the Measure tool (shown in ContextBar). */
+  measurement: Measurement | null;
   /** User preferences (nudge steps, grid spacing). */
   prefs: PreferencesData;
   /** The side panel's width and sections. */
@@ -132,6 +148,10 @@ export class ViewState {
       paintTarget: "fill",
       drawMode: "normal",
       activePaint: null,
+      brushSize: 2,
+      brushSmooth: 50,
+      eraserSize: 6,
+      measurement: null,
       prefs: prefs.getSnapshot(),
       layout: layout.getSnapshot(),
     };
@@ -240,6 +260,28 @@ export class ViewState {
 
   setActivePaint(activePaint: ActivePaint | null): void {
     this.update({ activePaint });
+  }
+
+  setBrushSize(mm: number): void {
+    if (!Number.isFinite(mm)) return;
+    const next = Math.round(Math.min(100, Math.max(0.2, mm)) * 10) / 10;
+    if (next !== this.snap.brushSize) this.update({ brushSize: next });
+  }
+
+  setBrushSmooth(pct: number): void {
+    if (!Number.isFinite(pct)) return;
+    const next = Math.round(Math.min(100, Math.max(0, pct)));
+    if (next !== this.snap.brushSmooth) this.update({ brushSmooth: next });
+  }
+
+  setEraserSize(mm: number): void {
+    if (!Number.isFinite(mm)) return;
+    const next = Math.round(Math.min(100, Math.max(0.5, mm)) * 10) / 10;
+    if (next !== this.snap.eraserSize) this.update({ eraserSize: next });
+  }
+
+  setMeasurement(measurement: Measurement | null): void {
+    this.update({ measurement });
   }
 
   saveTabCamera(tabId: string, cam: TabCamera): void {

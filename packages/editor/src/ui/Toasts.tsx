@@ -45,6 +45,7 @@ const ERROR_TEXT: Record<string, string> = {
   HUB_UNAVAILABLE: "No hay conexión con el servidor",
   NETWORK: "No hay conexión con el servidor",
   NODE_NOT_FOUND: "El objeto ya no existe",
+  FONT_NOT_FOUND: "No se encontró la fuente en el sistema",
   NOTHING_TO_UNDO: "No hay nada para deshacer",
   NOTHING_TO_REDO: "No hay nada para rehacer",
 };

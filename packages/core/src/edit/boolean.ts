@@ -995,6 +995,7 @@ function buildNormalizedPathNode(
     type: "path",
     transform: { x: minX, y: minY, rotation: 0, scaleX: 1, scaleY: 1 },
     opacity: sourceNode.opacity,
+    ...(sourceNode.blendMode ? { blendMode: sourceNode.blendMode } : {}),
     visible: sourceNode.visible,
     locked: false,
     style: JSON.parse(JSON.stringify(sourceNode.style)) as PathNode["style"],
@@ -1086,4 +1087,368 @@ export function booleanCommands(
   });
 
   return { commands, resultId: createdNode.id };
+}
+
+// ---------- 7. Vector Eraser (stroke boolean subtract & open-path trim) ----------
+
+type BBox2D = { minX: number; minY: number; maxX: number; maxY: number };
+
+function bboxOverlaps(a: BBox2D, b: BBox2D, pad = 0): boolean {
+  return (
+    a.minX - pad <= b.maxX &&
+    a.maxX + pad >= b.minX &&
+    a.minY - pad <= b.maxY &&
+    a.maxY + pad >= b.minY
+  );
+}
+
+function subpathsBBox(subs: readonly Subpath[]): BBox2D | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const include = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  };
+  for (const sub of subs) {
+    for (const seg of sub) {
+      if (seg.type === "M" || seg.type === "L") {
+        include(seg.x, seg.y);
+      } else if (seg.type === "C") {
+        include(seg.x1, seg.y1);
+        include(seg.x2, seg.y2);
+        include(seg.x, seg.y);
+      }
+    }
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+function simplifyEraserPolyline(points: readonly Point[], epsilon: number): Point[] {
+  if (points.length <= 2 || epsilon <= 0) return points.map((p) => ({ x: p.x, y: p.y }));
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const eps2 = epsilon * epsilon;
+  const stack: [number, number][] = [[0, points.length - 1]];
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    if (end - start <= 1) continue;
+    const a = points[start]!;
+    const b = points[end]!;
+    let maxD2 = -1;
+    let idx = -1;
+    for (let i = start + 1; i < end; i++) {
+      const d2 = pointToSegDistSq(points[i]!, a, b);
+      if (d2 > maxD2) {
+        maxD2 = d2;
+        idx = i;
+      }
+    }
+    if (maxD2 > eps2 && idx > start) {
+      keep[idx] = 1;
+      stack.push([start, idx], [idx, end]);
+    }
+  }
+  const out: Point[] = [];
+  for (let i = 0; i < points.length; i++) {
+    if (keep[i]) out.push({ x: points[i]!.x, y: points[i]!.y });
+  }
+  return out;
+}
+
+function polygonToSubpath(pts: readonly Point[]): Subpath {
+  const segs: Subpath = [];
+  if (pts.length < 3) return segs;
+  segs.push({ type: "M", x: pts[0]!.x, y: pts[0]!.y });
+  for (let i = 1; i < pts.length; i++) {
+    segs.push({ type: "L", x: pts[i]!.x, y: pts[i]!.y });
+  }
+  segs.push({ type: "Z" });
+  return segs;
+}
+
+/**
+ * Expands a freehand polyline into an array of convex rounded capsule subpaths (or a circle for a
+ * single point) of radius `radiusMm`. Each returned element is a single-subpath closed shape.
+ */
+export function strokeToCapsuleSubpaths(points: readonly Point[], radiusMm: number): Subpath[][] {
+  if (points.length === 0 || radiusMm <= 1e-4) return [];
+  const simplified = simplifyEraserPolyline(points, Math.max(0.2, radiusMm * 0.12));
+
+  const circleSubpath = (c: Point): Subpath[] => {
+    const steps = 16;
+    const pts: Point[] = [];
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      pts.push({ x: c.x + Math.cos(a) * radiusMm, y: c.y + Math.sin(a) * radiusMm });
+    }
+    return [polygonToSubpath(pts)];
+  };
+
+  if (simplified.length === 1) return [circleSubpath(simplified[0]!)];
+
+  const capsules: Subpath[][] = [];
+  const capSteps = 10;
+  for (let i = 0; i < simplified.length - 1; i++) {
+    const a = simplified[i]!;
+    const b = simplified[i + 1]!;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < 1e-4) continue;
+    const ang = Math.atan2(b.y - a.y, b.x - a.x);
+    const pts: Point[] = [];
+    for (let k = 0; k <= capSteps; k++) {
+      const theta = ang - Math.PI / 2 + (k / capSteps) * Math.PI;
+      pts.push({ x: b.x + Math.cos(theta) * radiusMm, y: b.y + Math.sin(theta) * radiusMm });
+    }
+    for (let k = 0; k <= capSteps; k++) {
+      const theta = ang + Math.PI / 2 + (k / capSteps) * Math.PI;
+      pts.push({ x: a.x + Math.cos(theta) * radiusMm, y: a.y + Math.sin(theta) * radiusMm });
+    }
+    capsules.push([polygonToSubpath(pts)]);
+  }
+  return capsules.length > 0 ? capsules : [circleSubpath(simplified[0]!)];
+}
+
+/**
+ * Subtracts `cutters` from `base`, returning one `PathNode["subpaths"]` per disconnected solid
+ * outer piece (with any interior holes grouped into their enclosing piece).
+ */
+function subtractIntoPieces(base: Subpath[], cutters: readonly Subpath[][]): PathNode["subpaths"][] {
+  const arr = buildArrangement([base, ...cutters]);
+  if (!arr) return [];
+
+  const halfEdges: DirectedHalfEdge[] = [];
+  for (const e of arr.edges) {
+    const keepPos = evalPredicate("subtract", e.posInside);
+    const keepNeg = evalPredicate("subtract", e.negInside);
+    if (keepPos === keepNeg) continue;
+    if (keepPos) {
+      halfEdges.push({ from: e.u, to: e.v, curved: e.curved, sourceIndex: 0, used: false });
+    } else {
+      halfEdges.push({ from: e.v, to: e.u, curved: e.curved, sourceIndex: 0, used: false });
+    }
+  }
+
+  const loops = stitchHalfEdges(arr.pool, halfEdges);
+  if (loops.length === 0) return [];
+
+  type Outer = { ring: Ring; area: number; subpaths: PathNode["subpaths"] };
+  const outers: Outer[] = [];
+  const holes: { loop: TracedLoop; subpath: PathNode["subpaths"][number] }[] = [];
+
+  for (const loop of loops) {
+    const sub = simplifyAndConvertLoop(loop.pts, loop.curved);
+    if (!sub) continue;
+    if (loop.signedArea2 > 0) {
+      outers.push({ ring: ringFromPoints(loop.pts), area: loop.signedArea2 * 0.5, subpaths: [sub] });
+    } else {
+      holes.push({ loop, subpath: sub });
+    }
+  }
+
+  for (const h of holes) {
+    const probe = h.loop.pts[0]!;
+    let parent: Outer | null = null;
+    for (const o of outers) {
+      if (pointInsideRings([o.ring], probe)) {
+        if (!parent || o.area < parent.area) parent = o;
+      }
+    }
+    if (parent) parent.subpaths.push(h.subpath);
+  }
+
+  return outers.map((o) => o.subpaths);
+}
+
+function distSqToPolyline(p: Point, poly: readonly Point[]): number {
+  if (poly.length === 1) return (p.x - poly[0]!.x) ** 2 + (p.y - poly[0]!.y) ** 2;
+  let best = Infinity;
+  for (let i = 0; i < poly.length - 1; i++) {
+    const d2 = pointToSegDistSq(p, poly[i]!, poly[i + 1]!);
+    if (d2 < best) best = d2;
+  }
+  return best;
+}
+
+function openSubpathToPolyline(sub: Subpath): Point[] {
+  const pts: Point[] = [];
+  const curved: boolean[] = [];
+  let cur: PolyPoint | null = null;
+  for (const seg of sub) {
+    if (seg.type === "M") {
+      cur = { x: seg.x, y: seg.y };
+      pts.push(cur);
+    } else if (seg.type === "L" && cur) {
+      const next = { x: seg.x, y: seg.y };
+      const len = Math.hypot(next.x - cur.x, next.y - cur.y);
+      const steps = Math.max(1, Math.ceil(len / 0.5));
+      for (let k = 1; k <= steps; k++) {
+        const t = k / steps;
+        pts.push({ x: cur.x + (next.x - cur.x) * t, y: cur.y + (next.y - cur.y) * t });
+      }
+      cur = next;
+    } else if (seg.type === "C" && cur) {
+      flattenCubic(cur, { x: seg.x1, y: seg.y1 }, { x: seg.x2, y: seg.y2 }, { x: seg.x, y: seg.y }, pts, curved);
+      cur = { x: seg.x, y: seg.y };
+    }
+  }
+  return pts;
+}
+
+function fitOpenRun(pts: readonly Point[]): PathPoint[] {
+  const simplified = simplifyEraserPolyline(pts, 0.15);
+  return simplified.map((p) => ({ x: p.x, y: p.y, in: null, out: null, kind: "corner" as const }));
+}
+
+function eraseOpenPathWorld(
+  worldSubs: readonly Subpath[],
+  eraserPts: readonly Point[],
+  radiusMm: number,
+): { touched: boolean; pieces: PathNode["subpaths"][] } {
+  const r2 = radiusMm * radiusMm;
+  let touched = false;
+  const pieces: PathNode["subpaths"][] = [];
+
+  for (const sub of worldSubs) {
+    const poly = openSubpathToPolyline(sub);
+    if (poly.length < 2) continue;
+    const inside = poly.map((p) => distSqToPolyline(p, eraserPts) <= r2);
+    if (!inside.some(Boolean)) {
+      const pts = fitOpenRun(poly);
+      if (pts.length >= 2) pieces.push([{ closed: false, points: pts }]);
+      continue;
+    }
+    touched = true;
+    let run: Point[] = [];
+    for (let i = 0; i < poly.length; i++) {
+      if (!inside[i]) {
+        run.push(poly[i]!);
+      } else if (run.length >= 2) {
+        const pts = fitOpenRun(run);
+        if (pts.length >= 2) pieces.push([{ closed: false, points: pts }]);
+        run = [];
+      } else {
+        run = [];
+      }
+    }
+    if (run.length >= 2) {
+      const pts = fitOpenRun(run);
+      if (pts.length >= 2) pieces.push([{ closed: false, points: pts }]);
+    }
+  }
+
+  return { touched, pieces };
+}
+
+/**
+ * Erases along `points` with circular radius `radiusMm` across selected editable shapes
+ * (or all editable shapes in visible unlocked layers when `targetIds` is empty).
+ * Closed shapes (`rect`, `ellipse`, closed `path`) use exact boolean subtraction and split into
+ * independent `PathNode`s if sliced apart; open `path` strokes are trimmed cleanly along the cut.
+ */
+export function eraseCommands(
+  doc: VectorDocument,
+  targetIds: readonly string[],
+  points: readonly Point[],
+  radiusMm: number,
+): { commands: Command[]; createdIds: string[]; deletedIds: string[] } {
+  if (points.length === 0 || radiusMm <= 1e-4) return { commands: [], createdIds: [], deletedIds: [] };
+
+  const capsules = strokeToCapsuleSubpaths(points, radiusMm).map((subpaths) => ({
+    subpaths,
+    bbox: subpathsBBox(subpaths)!,
+  }));
+  if (capsules.length === 0) return { commands: [], createdIds: [], deletedIds: [] };
+
+  const strokeBBox: BBox2D = {
+    minX: Math.min(...capsules.map((c) => c.bbox.minX)),
+    minY: Math.min(...capsules.map((c) => c.bbox.minY)),
+    maxX: Math.max(...capsules.map((c) => c.bbox.maxX)),
+    maxY: Math.max(...capsules.map((c) => c.bbox.maxY)),
+  };
+
+  // Collect candidate IDs (either the selection, or every editable shape in the document).
+  const candidateSet = new Set<string>();
+  const addTarget = (node: SceneNode) => {
+    if (!isEditable(doc, node.id)) return;
+    if (BOOLEAN_TYPES.has(node.type)) {
+      candidateSet.add(node.id);
+    } else if (node.type === "group") {
+      for (const child of node.children) addTarget(child);
+    }
+  };
+
+  if (targetIds.length > 0) {
+    for (const id of targetIds) {
+      const node = findNode(doc, id)?.node;
+      if (node) addTarget(node);
+    }
+  } else {
+    for (const layer of doc.layers) {
+      if (!layer.visible || layer.locked) continue;
+      for (const child of layer.children) addTarget(child);
+    }
+  }
+
+  if (candidateSet.size === 0) return { commands: [], createdIds: [], deletedIds: [] };
+
+  // Process in reverse document order so sibling indices stay valid after delete/insert.
+  const orderedIds = collectDocumentOrder(doc, candidateSet).reverse();
+  const commands: Command[] = [];
+  const createdIds: string[] = [];
+  const deletedIds: string[] = [];
+  const simplifiedEraser = simplifyEraserPolyline(points, Math.max(0.2, radiusMm * 0.12));
+
+  for (const id of orderedIds) {
+    const found = findNode(doc, id);
+    if (!found) continue;
+    const node = found.node as RectNode | EllipseNode | PathNode;
+    const world = nodeWorldMatrix(doc, id);
+    const shapeWorld = transformSubpaths(nodeToSubpaths(node), world);
+    const shapeBBox = subpathsBBox(shapeWorld);
+    if (!shapeBBox || !bboxOverlaps(shapeBBox, strokeBBox)) continue;
+
+    let toLocal: Matrix = IDENTITY;
+    if ("type" in found.parent && found.parent.type === "group") {
+      const inv = invert(nodeWorldMatrix(doc, found.parent.id));
+      if (inv) toLocal = inv;
+    }
+
+    const isOpenPath = node.type === "path" && node.subpaths.length > 0 && node.subpaths.every((sp) => !sp.closed);
+    if (isOpenPath) {
+      const { touched, pieces } = eraseOpenPathWorld(shapeWorld, simplifiedEraser, radiusMm);
+      if (!touched) continue;
+      commands.push({ type: "deleteNode", id });
+      deletedIds.push(id);
+      for (let i = 0; i < pieces.length; i++) {
+        const created = buildNormalizedPathNode(pieces[i]!, toLocal, node);
+        commands.push({ type: "createNode", parentId: found.parent.id, index: found.index + i, node: created });
+        createdIds.push(created.id);
+      }
+      continue;
+    }
+
+    const touchingCapsules = capsules
+      .filter((cap) => bboxOverlaps(cap.bbox, shapeBBox))
+      .filter((cap) => booleanSubpaths([shapeWorld, cap.subpaths], "intersect").length > 0)
+      .map((cap) => cap.subpaths);
+
+    if (touchingCapsules.length === 0) continue;
+
+    const pieces = subtractIntoPieces(shapeWorld, touchingCapsules);
+    commands.push({ type: "deleteNode", id });
+    deletedIds.push(id);
+    for (let i = 0; i < pieces.length; i++) {
+      const created = buildNormalizedPathNode(pieces[i]!, toLocal, node);
+      commands.push({ type: "createNode", parentId: found.parent.id, index: found.index + i, node: created });
+      createdIds.push(created.id);
+    }
+  }
+
+  return { commands, createdIds, deletedIds };
 }

@@ -204,11 +204,29 @@ const nodeBase = {
   bindings: z.array(BindingSchema),
 };
 
+export const DimensionAnchorSchema = z.object({
+  nodeId: z.string().min(1),
+  mode: z.enum(["ratio", "pathPoint", "linePoint", "local"]),
+  x: z.number(),
+  y: z.number(),
+  subpath: z.number().int().min(0).optional(),
+  point: z.number().int().min(0).optional(),
+});
+
+export const DimensionMetaSchema = z.object({
+  from: PointSchema,
+  to: PointSchema,
+  offsetMm: z.number(),
+  anchorA: DimensionAnchorSchema.optional(),
+  anchorB: DimensionAnchorSchema.optional(),
+});
+
 // Explicit annotation: TypeScript cannot infer a recursive discriminated union by itself.
-type GroupNodeShape = z.infer<z.ZodObject<typeof nodeBase>> & {
+type GroupNodeShape = z.infer<typeof nodeBaseObj> & {
   type: "group";
   clip: boolean;
   labelColor?: string | undefined;
+  dimension?: z.infer<typeof DimensionMetaSchema> | undefined;
   children: SceneNodeShape[];
 };
 type SceneNodeShape =
@@ -224,11 +242,14 @@ type SceneNodeShape =
 /** The color a layer or a group is tagged with in the layers panel (#rrggbb). */
 export const LabelColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 
+const nodeBaseObj = z.object(nodeBase);
+
 export const GroupNodeSchema = z.object({
   ...nodeBase,
   type: z.literal("group"),
   clip: z.boolean(),
   labelColor: LabelColorSchema.optional(),
+  dimension: DimensionMetaSchema.optional(),
   get children(): z.ZodArray<z.ZodType<SceneNodeShape>> {
     return z.array(SceneNodeSchema);
   },

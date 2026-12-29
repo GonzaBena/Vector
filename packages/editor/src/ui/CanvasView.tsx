@@ -28,6 +28,7 @@ import type { FileFlows } from "../actions/file";
 import { dropPdfFile, dropSvgFile } from "../actions/import-export";
 import { actionGuards, inTextField, pendingGuards, type ActionRegistry } from "../actions/registry";
 import { imageMime } from "../edit/clipboard";
+import { isDimensionNodeId, readDimensionInfo } from "../edit/dimension";
 import { hasVariableDrag, placeVariable, VARIABLE_DRAG_MIME } from "../edit/place-variable";
 import { execGuardedEdit } from "../edit/run-edit";
 import { AssetCache } from "../doc/assets";
@@ -38,7 +39,11 @@ import { Snapper } from "../edit/snapper";
 import { BLINK_MS, registerTextEditing, TextEditing } from "../edit/text-edit";
 import { listFonts, uploadFont } from "../net/api";
 import { artboardTool } from "../tools/artboard";
+import { brushTool } from "../tools/brush";
+import { eraserTool } from "../tools/eraser";
 import { handTool } from "../tools/hand";
+import { lassoTool } from "../tools/lasso";
+import { measureTool } from "../tools/measure";
 import { deepestHit, nodesTool } from "../tools/nodes";
 import { penTool } from "../tools/pen";
 import { HIT_PX, onDoubleClickNode, selectTool } from "../tools/select";
@@ -143,7 +148,8 @@ function Surface({
 }) {
   const store = useDocStore();
   const view = useView();
-  const { rulers, tool, grid, prefs, guides: showGuides, guidesLocked } = useViewSnapshot();
+  const { rulers, tool, grid, prefs, guides: showGuides, guidesLocked, brushSize, eraserSize, measurement } =
+    useViewSnapshot();
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<HTMLCanvasElement>(null);
   const topRef = useRef<HTMLCanvasElement>(null);
@@ -193,7 +199,7 @@ function Surface({
 
   useEffect(() => {
     invalidateRef.current(true);
-  }, [rulers, tool, grid, prefs, showGuides]);
+  }, [rulers, tool, grid, prefs, showGuides, brushSize, eraserSize, measurement]);
 
   return (
     <>
@@ -335,9 +341,11 @@ function mountSurface(m: Mount): () => void {
         if (viewNow.grid) for (const a of doc.artboards) drawGrid(g, vp, a, viewNow.prefs.gridMm, viewNow.prefs.gridMajorEvery);
         if (viewNow.guides) drawDocGuides(g, shownGuides(doc), vp);
         const ids = m.selection.ids;
-        const frame = ids.length > 0 ? selectionBox(doc, [...ids], measureText) : null;
+        const transformIds = ids.filter((id) => !isDimensionNodeId(doc, id));
+        const selectedDim = ids.length === 1 ? readDimensionInfo(doc, ids[0]!) : null;
+        const frame = transformIds.length > 0 ? selectionBox(doc, transformIds, measureText) : null;
         const scoped = m.selection.scope !== null ? selectionBox(doc, [m.selection.scope], measureText) : null;
-        const selectionColor = selectionAccentColor(doc, ids);
+        const selectionColor = selectionAccentColor(doc, transformIds.length > 0 ? transformIds : ids);
         const scopeColor = m.selection.scope !== null ? selectionAccentColor(doc, [m.selection.scope]) : undefined;
         let clipMask: { subpaths: Subpath[]; color?: string } | undefined;
         const activeClipGroup = ((): GroupNode | null => {
@@ -376,8 +384,10 @@ function mountSurface(m: Mount): () => void {
           g,
           {
             overflow: visibleOverflow,
+            ...(selectedDim ? { dimensionHandle: { p: selectedDim.handleWorld } } : {}),
             ...tool?.overlay?.(ctx),
             ...overlay,
+            ...(hover.screen === null && gesture === null ? { cursorCircle: undefined } : {}),
             ...(shownFrame ? { selection: shownFrame } : {}),
             ...(selectionColor !== undefined ? { selectionColor } : {}),
             ...(scoped ? { scope: scoped } : {}),
@@ -470,12 +480,17 @@ function mountSurface(m: Mount): () => void {
   const tools: Partial<Record<CanvasToolId, Tool>> = {
     select: selectTool({ onDoubleClickNode: (node, c) => startTextEdit(m.editing, node, c) || onDoubleClickNode(node, c) }),
     nodes: nodesTool({ onDoubleClickText: (node, c) => startTextEdit(m.editing, node, c) }),
+    lasso: lassoTool(),
     rect: shapeTool("rect"),
     ellipse: shapeTool("ellipse"),
     line: shapeTool("line"),
     pen: penTool(),
+    brush: brushTool(),
+    eraser: eraserTool(),
     text: textTool(m.editing),
     artboard: artboardTool(),
+    measure: measureTool("measure"),
+    dimension: measureTool("dimension"),
     hand,
     zoom: zoomTool(),
   };
@@ -525,6 +540,11 @@ function mountSurface(m: Mount): () => void {
     zoomMode: () => view.getSnapshot().zoomMode,
     drawMode: () => view.getSnapshot().drawMode,
     activePaint: () => view.getSnapshot().activePaint,
+    brushSize: () => view.getSnapshot().brushSize,
+    brushSmooth: () => view.getSnapshot().brushSmooth,
+    eraserSize: () => view.getSnapshot().eraserSize,
+    measurement: () => view.getSnapshot().measurement,
+    setMeasurement: (measurement) => view.setMeasurement(measurement),
     activeArtboard: () => view.getSnapshot().activeArtboard,
     setActiveArtboard: (id) => view.setActiveArtboard(id),
     snapper: (exclude) => {
@@ -752,8 +772,19 @@ function mountSurface(m: Mount): () => void {
   };
   const onLeave = () => {
     view.cursor.set(null);
-    invalidate(false);
     hover.screen = null;
+    const t = activeTool()?.id;
+    if (gesture === null && (t === "brush" || t === "eraser" || t === "measure" || t === "dimension" || overlay?.cursorCircle)) {
+      if (t === "measure" || t === "dimension") {
+        overlay = null;
+      } else if (overlay?.cursorCircle) {
+        const { cursorCircle: _, ...rest } = overlay;
+        overlay = Object.keys(rest).length > 0 ? rest : null;
+      }
+      invalidate(true);
+    } else {
+      invalidate(false);
+    }
   };
   const onContextMenu = (e: MouseEvent) => {
     if (!m.registry) return;

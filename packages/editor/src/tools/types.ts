@@ -5,14 +5,29 @@ import type { Selection } from "../edit/selection";
 import type { Snapper } from "../edit/snapper";
 import type { ContextMenuEntry } from "../ui/ContextMenu";
 import type { PreferencesData } from "../view/preferences";
-import type { ActivePaint, DrawMode } from "../view/view-state";
+import type { ActivePaint, DrawMode, Measurement } from "../view/view-state";
 import type { Frame } from "../view/handles";
 import type { Viewport } from "../view/viewport";
 
 /** The toolbar's tools. */
-export type ToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "artboard" | "hand" | "zoom";
-/** The tools that act on the canvas in 3a. */
-export type CanvasToolId = "select" | "nodes" | "rect" | "ellipse" | "line" | "pen" | "text" | "artboard" | "hand" | "zoom";
+export type ToolId =
+  | "select"
+  | "nodes"
+  | "lasso"
+  | "rect"
+  | "ellipse"
+  | "line"
+  | "pen"
+  | "brush"
+  | "eraser"
+  | "text"
+  | "artboard"
+  | "measure"
+  | "dimension"
+  | "hand"
+  | "zoom";
+/** The tools that act on the canvas. */
+export type CanvasToolId = ToolId;
 
 /**
  * What a tool draws over the document: a selection box (page mm) and the measures label shown
@@ -42,6 +57,18 @@ export type Overlay = {
   selection?: Frame;
   /** Artboard/page frame shown while the Artboard tool is active (8 resize handles, no rotation). */
   artboard?: { box: Box; title: string; label?: string };
+  /** Freehand lasso selection polygon (page mm). */
+  lasso?: Point[];
+  /** Live freehand brush or eraser stroke preview (page mm). */
+  brushStroke?: { points: Point[]; widthMm: number; kind: "brush" | "eraser"; color?: string };
+  /** Circular cursor indicator for the eraser or brush tool (page mm). */
+  cursorCircle?: { center: Point; radiusMm: number; kind: "brush" | "eraser" };
+  /** Live measurement line & readout (page mm). */
+  measure?: Measurement;
+  /** Live technical dimension (cota) placement preview while choosing perpendicular offset (page mm). */
+  dimensionPreview?: { from: Point; to: Point; offsetMm: number; label: string };
+  /** Interactive handle on a selected dimension (cota) for dragging its offset distance. */
+  dimensionHandle?: { p: Point; active?: boolean };
 };
 
 export type ToolPointer = {
@@ -95,6 +122,14 @@ export type ToolContext = {
   drawMode?(): DrawMode;
   /** User-chosen default fill/stroke for newly drawn shapes (null = document defaults). */
   activePaint?(): ActivePaint | null;
+  /** Brush stroke width (mm) & smoothing (0..100). */
+  brushSize?(): number;
+  brushSmooth?(): number;
+  /** Eraser diameter (mm). */
+  eraserSize?(): number;
+  /** Latest Measure tool reading & setter (null clears). */
+  measurement?(): Measurement | null;
+  setMeasurement?(m: Measurement | null): void;
   /** The artboard the Artboard tool works on (absent or unknown id: the first one). */
   activeArtboard?(): string | null;
   setActiveArtboard?(id: string): void;

@@ -117,14 +117,51 @@ export function registerViewActions(r: ActionRegistry): void {
     },
     { id: "tool.select", label: "Seleccionar", shortcut: "V", enabled: () => true, run: ({ view }) => view.setTool("select") },
     { id: "tool.nodes", label: "Nodos", shortcut: "A", enabled: () => true, run: ({ view }) => view.setTool("nodes") },
+    { id: "tool.lasso", label: "Lazo", shortcut: "Q", enabled: () => true, run: ({ view }) => view.setTool("lasso") },
     { id: "tool.rect", label: "Rectángulo", shortcut: "M", enabled: () => true, run: ({ view }) => view.setTool("rect") },
     { id: "tool.ellipse", label: "Elipse", shortcut: "L", enabled: () => true, run: ({ view }) => view.setTool("ellipse") },
     { id: "tool.line", label: "Línea", shortcut: "\\", enabled: () => true, run: ({ view }) => view.setTool("line") },
     { id: "tool.pen", label: "Pluma", shortcut: "P", enabled: () => true, run: ({ view }) => view.setTool("pen") },
+    { id: "tool.brush", label: "Pincel", shortcut: "B", enabled: () => true, run: ({ view }) => view.setTool("brush") },
+    { id: "tool.eraser", label: "Goma", shortcut: "Shift+E", enabled: () => true, run: ({ view }) => view.setTool("eraser") },
     { id: "tool.text", label: "Texto", shortcut: "T", enabled: () => true, run: ({ view }) => view.setTool("text") },
     { id: "tool.artboard", label: "Mesa de trabajo", shortcut: "Shift+O", enabled: () => true, run: ({ view }) => view.setTool("artboard") },
+    { id: "tool.measure", label: "Medidas", shortcut: "K", enabled: () => true, run: ({ view }) => view.setTool("measure") },
+    { id: "tool.dimension", label: "Cota", shortcut: "Shift+K", enabled: () => true, run: ({ view }) => view.setTool("dimension") },
     { id: "tool.hand", label: "Mano", shortcut: "H", enabled: () => true, run: ({ view }) => view.setTool("hand") },
     { id: "tool.zoom", label: "Zoom", shortcut: "Z", enabled: () => true, run: ({ view }) => view.setTool("zoom") },
+    {
+      id: "tool.sizeDown",
+      label: "Reducir tamaño de pincel/goma",
+      shortcut: "[",
+      enabled: (s) => s.view.tool === "brush" || s.view.tool === "eraser",
+      run: ({ view }) => {
+        const snap = view.getSnapshot();
+        if (snap.tool === "brush") {
+          const step = snap.brushSize <= 2 ? 0.5 : snap.brushSize <= 10 ? 1 : 2;
+          view.setBrushSize(Math.round((snap.brushSize - step) * 10) / 10);
+        } else if (snap.tool === "eraser") {
+          const step = snap.eraserSize <= 4 ? 1 : snap.eraserSize <= 15 ? 2 : 5;
+          view.setEraserSize(Math.round((snap.eraserSize - step) * 10) / 10);
+        }
+      },
+    },
+    {
+      id: "tool.sizeUp",
+      label: "Aumentar tamaño de pincel/goma",
+      shortcut: "]",
+      enabled: (s) => s.view.tool === "brush" || s.view.tool === "eraser",
+      run: ({ view }) => {
+        const snap = view.getSnapshot();
+        if (snap.tool === "brush") {
+          const step = snap.brushSize < 2 ? 0.5 : snap.brushSize < 10 ? 1 : 2;
+          view.setBrushSize(Math.round((snap.brushSize + step) * 10) / 10);
+        } else if (snap.tool === "eraser") {
+          const step = snap.eraserSize < 4 ? 1 : snap.eraserSize < 15 ? 2 : 5;
+          view.setEraserSize(Math.round((snap.eraserSize + step) * 10) / 10);
+        }
+      },
+    },
     // Illustrator-style paint & drawing mode shortcuts.
     {
       id: "paint.toggleTarget",

@@ -1,4 +1,5 @@
 import { applyCommand, type ArtboardLayoutSpec as ArtboardsSpec, type Bleed, type ColorMode, type Command, type HistorySnapshot, type VectorDocument } from "@vector/core";
+import { syncPreviewDimensions } from "../edit/dimension";
 import { ApiError } from "../net/api";
 import {
   HubError,
@@ -691,7 +692,9 @@ export class DocStore {
         this.display = nextDoc;
       } else {
         try {
-          this.display = applyCommand(nextDoc, { type: "batch", commands: nextPreview }).doc;
+          const base = applyCommand(nextDoc, { type: "batch", commands: nextPreview }).doc;
+          const sync = syncPreviewDimensions(nextDoc, base, nextPreview);
+          this.display = sync.length > 0 ? applyCommand(base, { type: "batch", commands: sync }).doc : base;
         } catch {
           // The document moved under the preview (an edit from elsewhere, or our own exec landing).
           this.display = nextDoc;

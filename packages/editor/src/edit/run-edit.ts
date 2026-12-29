@@ -1,6 +1,7 @@
 import type { Command, VectorDocument } from "@vector/core";
 import { pendingGuards } from "../actions/registry";
 import type { DocStore } from "../doc/doc-store";
+import { withSyncedDimensions } from "./dimension";
 
 const queues = new WeakMap<DocStore, Promise<void>>();
 
@@ -27,8 +28,9 @@ export function execEdit(
   let done = false;
   return queueEdit(store, async () => {
     const doc = store.getSnapshot().document;
-    const commands = doc === null ? [] : build(doc);
-    if (commands.length === 0) return;
+    const raw = doc === null ? [] : build(doc);
+    if (raw.length === 0) return;
+    const commands = doc === null ? raw : withSyncedDimensions(doc, raw);
     await store.exec(commands, label);
     done = true;
   }).then(() => done);

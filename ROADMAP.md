@@ -6,19 +6,12 @@ Editor vectorial local-first (estilo Illustrator) con colaboración IA vía MCP,
 
 | Etapa | Qué incluye | Estado |
 |---|---|---|
-| **Plan 8 — Herramientas de dibujo libre, selección y medición** | Pincel vectorial (`B`), Selección por Lazo (`Q`), Goma/Borrador (`Shift+E`) y Herramienta de Medidas (estilo Illustrator) | ⏳ Planificado |
 | **Plan 9 — Herramientas vectoriales avanzadas** | Shape Builder (`Shift+M`), Transformación libre / Distorsión / Perspectiva (`E`) y Fusión / Blend (`W`) entre figuras | ⏳ Planificado |
 | **A futuro** | Exportación por lotes con Variables (CSV/JSON), capas no imprimibles / guía de troquel, marcas de registro, importar PDF → objetos editables, importar `.ai` | Sin plan |
 
 ---
 
 ## Detalle por etapa
-
-### Plan 8 — Herramientas de dibujo libre, selección y medición
-- **Selección por Lazo (`Q`):** trazo libre para seleccionar objetos (o nodos específicos cuando se edita un trazado).
-- **Pincel (`B`):** dibujo vectorial a mano alzada con suavizado y ajuste automático a curvas Bézier cúbicas.
-- **Goma / Borrador (`Shift+E`):** borrado vectorial por sustracción booleana (`booleanSubpaths`) sobre el área barrida.
-- **Herramienta de Medidas (Regla):** medir entre dos puntos con snap a nodos/bordes/centros mostrando `ΔX`, `ΔY`, distancia en `mm` y ángulo en tiempo real (estilo Illustrator).
 
 ### Plan 9 — Herramientas vectoriales avanzadas
 - **Creador de formas / Shape Builder (`Shift+M`):** detección interactiva de regiones cerradas a partir de la selección (reutilizando `divideSubpaths`), arrastrar para unir regiones y `Alt` + clic/arrastre para eliminar regiones.

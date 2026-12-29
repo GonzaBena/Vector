@@ -16,14 +16,17 @@ import {
 import type { FileFlows } from "../actions/file";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { activeArtboardOf, resizeArtboardCommands } from "../edit/artboard-size";
+import { createDimensionGroup, isDimensionNodeId, readDimensionInfo, resolveDimensionFont, updateDimensionOffsetCommands } from "../edit/dimension";
 import { execGuardedEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
+import { listFonts } from "../net/api";
+import { createCommands, pickTarget, targetOk } from "../tools/shape";
 import type { MeasureText } from "../tools/types";
 import { mmShort } from "../view/format";
 import { frameSize } from "../view/handles";
 import { useView, useViewSnapshot } from "../view/view-state";
 import { Field } from "./Field";
-import { angle, length, size, type NumberKind } from "./fields";
+import { angle, length, percent, size, type NumberKind } from "./fields";
 import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
 
 type Props = { selection: Selection; measure: { current: MeasureText }; flows?: FileFlows };
@@ -91,14 +94,19 @@ const GEOMETRY: Geometry[] = [
 export function ContextBar({ selection, measure, flows }: Props) {
   const store = useDocStore();
   const view = useView();
-  const { snap, snapGrid, tool, zoomMode, pageAnchor, activeArtboard } = useViewSnapshot();
+  const { snap, snapGrid, tool, zoomMode, pageAnchor, activeArtboard, brushSize, brushSmooth, eraserSize, measurement } =
+    useViewSnapshot();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   const scope = useSyncExternalStore(selection.onChange, () => selection.scope);
   const editingArtboard = tool === "artboard" && doc !== null;
-  const scopeNode = !editingArtboard && doc !== null && scope !== null ? findNode(doc, scope)?.node : undefined;
-  const sel = !editingArtboard && doc !== null && ids.length > 0 ? selectionBox(doc, [...ids], measure.current) : null;
-  const only = !editingArtboard && doc !== null && ids.length === 1 ? findNode(doc, ids[0]!)?.node : undefined;
+  const toolStrip = doc !== null && (tool === "brush" || tool === "eraser" || tool === "measure" || tool === "dimension");
+  const scopeNode = !editingArtboard && !toolStrip && doc !== null && scope !== null ? findNode(doc, scope)?.node : undefined;
+  const transformIds = doc !== null ? ids.filter((id) => !isDimensionNodeId(doc, id)) : [];
+  const sel = !editingArtboard && !toolStrip && doc !== null && transformIds.length > 0 ? selectionBox(doc, transformIds, measure.current) : null;
+  const only = !editingArtboard && !toolStrip && doc !== null && ids.length === 1 ? findNode(doc, ids[0]!)?.node : undefined;
+  const selectedDim = doc !== null && ids.length === 1 ? readDimensionInfo(doc, ids[0]!) : null;
+  const onlyDimensions = !editingArtboard && !toolStrip && doc !== null && ids.length > 0 && transformIds.length === 0;
   const clipGroup: GroupNode | null = (() => {
     if (editingArtboard || doc === null) return null;
     if (only?.type === "group" && only.clip) return only;
@@ -144,11 +152,11 @@ export function ContextBar({ selection, measure, flows }: Props) {
   const commit = (g: Geometry, text: string): boolean => {
     const n = g.kind.parse(text);
     if (n === null) return false;
-    const chosen = [...ids];
+    const chosen = [...transformIds];
     void execGuardedEdit(
       store,
       (d) => {
-        const live = chosen.filter((id) => isEditable(d, id));
+        const live = chosen.filter((id) => isEditable(d, id) && !isDimensionNodeId(d, id));
         const now = live.length > 0 ? selectionBox(d, live, measure.current) : null;
         return now ? g.edit(d, live, now, n, measure.current) : [];
       },
@@ -198,6 +206,42 @@ export function ContextBar({ selection, measure, flows }: Props) {
       },
       isPage ? "Orientación de página" : "Orientación de mesa",
     );
+  };
+
+  const commitDimensionOffset = (groupId: string, text: string): boolean => {
+    const n = length.parse(text);
+    if (n === null) return false;
+    void execGuardedEdit(
+      store,
+      (d) => updateDimensionOffsetCommands(d, groupId, n),
+      "Ajustar cota",
+    );
+    return true;
+  };
+
+  const createDimensionFromMeasurement = () => {
+    if (doc === null || measurement === null || measurement.distMm < 0.5) return;
+    const snapDoc = doc;
+    const snapMeasure = measurement;
+    const target = pickTarget(snapDoc, selection, view.getSnapshot().drawMode);
+    const paint = view.getSnapshot().activePaint;
+    view.setMeasurement(null);
+    void resolveDimensionFont(snapDoc, listFonts).then((font) => {
+      const group = createDimensionGroup(snapMeasure.from, snapMeasure.to, -10, snapDoc, {
+        ...(paint?.stroke ? { color: paint.stroke.color } : {}),
+        fontFamily: font.family,
+        fontWeight: font.weight,
+        fontStyle: font.style,
+      });
+      const groupId = group.id;
+      void execGuardedEdit(
+        store,
+        (d) => (targetOk(d, target) ? createCommands(target, group, d) : []),
+        "Crear cota",
+      ).then((done) => {
+        if (done) selection.set([groupId]);
+      });
+    });
   };
 
   const fitContent = () => {
@@ -266,7 +310,156 @@ export function ContextBar({ selection, measure, flows }: Props) {
           </button>
         </>
       )}
-      {!editingArtboard && doc !== null && sel === null && (
+      {tool === "brush" && doc !== null && (
+        <>
+          <span className="what">Pincel</span>
+          <label title="Grosor del trazo (atajos [ y ])">
+            Grosor{" "}
+            <Field
+              label="Grosor de pincel"
+              number={size}
+              style={{ width: 68 }}
+              value={size.format(brushSize)}
+              onCommit={(t) => {
+                const n = size.parse(t);
+                if (n === null || n <= 0) return false;
+                view.setBrushSize(n);
+                return true;
+              }}
+            />
+          </label>
+          <label title="Suavizado de curvas Bézier (0% fiel, 100% suave)">
+            Suavizado{" "}
+            <Field
+              label="Suavizado de pincel"
+              number={percent}
+              style={{ width: 56 }}
+              value={percent.format(brushSmooth)}
+              onCommit={(t) => {
+                const n = percent.parse(t);
+                if (n === null) return false;
+                view.setBrushSmooth(n);
+                return true;
+              }}
+            />
+          </label>
+          <span className="ctx-hint">[ / ] tamaño</span>
+        </>
+      )}
+      {tool === "eraser" && doc !== null && (
+        <>
+          <span className="what">Goma</span>
+          <label title="Diámetro de la goma (atajos [ y ])">
+            Tamaño{" "}
+            <Field
+              label="Tamaño de goma"
+              number={size}
+              style={{ width: 68 }}
+              value={size.format(eraserSize)}
+              onCommit={(t) => {
+                const n = size.parse(t);
+                if (n === null || n <= 0) return false;
+                view.setEraserSize(n);
+                return true;
+              }}
+            />
+          </label>
+          <span className="ctx-hint">
+            {ids.length > 0 ? `Borrando en ${ids.length} seleccionado${ids.length === 1 ? "" : "s"}` : "Borrando en todo el lienzo"} · [ / ]
+          </span>
+        </>
+      )}
+      {tool === "measure" && doc !== null && (
+        <>
+          <span className="what">Medidas</span>
+          {measurement ? (
+            <>
+              <span className="measure-stat">
+                <strong>Dist</strong> {mmShort(measurement.distMm)} mm
+              </span>
+              <span className="measure-stat">
+                <strong>ΔX</strong> {mmShort(measurement.dxMm)} mm
+              </span>
+              <span className="measure-stat">
+                <strong>ΔY</strong> {mmShort(measurement.dyMm)} mm
+              </span>
+              <span className="measure-stat">
+                <strong>∠</strong> {angle.format(measurement.angleDeg)}°
+              </span>
+              {measurement.distMm >= 0.5 && (
+                <button
+                  type="button"
+                  className="btn pri ctx-btn"
+                  title="Convertir esta medición en una cota vectorial editable"
+                  onClick={createDimensionFromMeasurement}
+                >
+                  Crear cota
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn ctx-btn"
+                onClick={() => view.setMeasurement(null)}
+              >
+                Limpiar
+              </button>
+            </>
+          ) : selectedDim ? (
+            <>
+              <span className="what">{selectedDim.name}</span>
+              <span className="measure-stat">{mmShort(selectedDim.lengthMm)} mm</span>
+              <label key={`dim-sep:${selectedDim.groupId}`} title="Distancia perpendicular de la línea y el texto de la cota (negativo = lado opuesto)">
+                Separación{" "}
+                <Field
+                  label="Separación de cota"
+                  number={length}
+                  style={{ width: 68 }}
+                  value={length.format(selectedDim.offsetMm)}
+                  onCommit={(t) => commitDimensionOffset(selectedDim.groupId, t)}
+                />
+              </label>
+              <span className="ctx-hint">Arrastrá el rombo en el lienzo para alargar o acortar</span>
+            </>
+          ) : (
+            <span className="ctx-hint">Arrastrá entre dos puntos para medir (Shift = 45°)</span>
+          )}
+        </>
+      )}
+      {tool === "dimension" && doc !== null && (
+        <>
+          <span className="what">Cota</span>
+          {measurement ? (
+            <>
+              <span className="measure-stat">
+                <strong>Dist</strong> {mmShort(measurement.distMm)} mm
+              </span>
+              <span className="measure-stat">
+                <strong>∠</strong> {angle.format(measurement.angleDeg)}°
+              </span>
+              <span className="ctx-hint">Mové para ajustar la separación y hacé clic para fijar (Shift = 5 mm · Esc cancela)</span>
+            </>
+          ) : selectedDim ? (
+            <>
+              <span className="what">{selectedDim.name}</span>
+              <span className="measure-stat">{mmShort(selectedDim.lengthMm)} mm</span>
+              <label key={`dim-sep:${selectedDim.groupId}`} title="Distancia perpendicular de la línea y el texto de la cota (negativo = lado opuesto)">
+                Separación{" "}
+                <Field
+                  label="Separación de cota"
+                  number={length}
+                  style={{ width: 68 }}
+                  value={length.format(selectedDim.offsetMm)}
+                  onCommit={(t) => commitDimensionOffset(selectedDim.groupId, t)}
+                />
+              </label>
+              <span className="ctx-hint">Arrastrá el rombo en el lienzo para alargar o acortar</span>
+            </>
+          ) : (
+            <span className="ctx-hint">Elegí 2 puntos y mové para ajustar la separación de la cota (Shift = 45° / 5 mm)</span>
+          )}
+        </>
+      )}
+      {!editingArtboard && !toolStrip && !onlyDimensions && doc !== null && sel === null && (
         <>
           <span className="doc-label">Documento</span>
           <span className="doc-size">{`${mmShort(doc.page.width)} × ${mmShort(doc.page.height)} mm`}</span>
@@ -286,10 +479,28 @@ export function ContextBar({ selection, measure, flows }: Props) {
       )}
       {scopeNode && <span className="scope">{scopeNode.name ? `Grupo «${scopeNode.name}» ›` : "Grupo ›"}</span>}
       {sel && <span className="what">{only ? what(only) : `${ids.length} objetos`}</span>}
+      {onlyDimensions && selectedDim && (
+        <>
+          <span className="what">{selectedDim.name}</span>
+          <span className="measure-stat">{mmShort(selectedDim.lengthMm)} mm</span>
+          <label key={`sel-dim-sep:${selectedDim.groupId}`} title="Distancia perpendicular de la cota (negativo = lado opuesto)">
+            Separación{" "}
+            <Field
+              label="Separación de cota"
+              number={length}
+              style={{ width: 68 }}
+              value={length.format(selectedDim.offsetMm)}
+              onCommit={(t) => commitDimensionOffset(selectedDim.groupId, t)}
+            />
+          </label>
+          <span className="ctx-hint">Arrastrá el número para alargar o acortar</span>
+        </>
+      )}
+      {onlyDimensions && !selectedDim && <span className="what">{`${ids.length} cotas`}</span>}
       {sel &&
         GEOMETRY.map((g) => (
           // Keyed by the selection too: a draft typed for one selection never commits to another.
-          <label key={`${g.label}:${ids.join(" ")}`}>
+          <label key={`${g.label}:${transformIds.join(" ")}`}>
             {g.label}{" "}
             <Field label={g.label} number={g.kind} style={{ width: g.width }} value={g.kind.format(g.get(sel))} onCommit={(t) => commit(g, t)} />
           </label>

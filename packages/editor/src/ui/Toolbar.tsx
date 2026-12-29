@@ -1,10 +1,16 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { cmykToRgb, defaultStyle, findNode, gradientToCss, toCssColor, type Color, type Gradient, type VectorDocument } from "@vector/core";
 import type { ToolId } from "../tools/types";
 import type { ActivePaint, DrawMode, PaintTarget } from "../view/view-state";
 import { common } from "./ColorField";
 
 type Tool = { id: ToolId; label: string; letter: string; icon: ReactNode; later?: boolean };
+type ToolGroup = { groupId: string; tools: Tool[] };
+type ToolEntry = Tool | ToolGroup | null;
+
+const isGroup = (entry: ToolEntry): entry is ToolGroup => entry !== null && "tools" in entry;
+const HOLD_MS = 260;
 
 export type SwatchValue = { kind: "color"; css: string; gradient?: boolean } | { kind: "none" } | { kind: "mixed" };
 
@@ -66,8 +72,8 @@ const svg = (children: ReactNode) => (
   </svg>
 );
 
-/** In design order; `null` is a separator. */
-const TOOLS: (Tool | null)[] = [
+/** In design order; `null` is a separator; `{ groupId, tools }` renders an Illustrator-style stacked tool flyout. */
+const TOOLS: ToolEntry[] = [
   {
     id: "select",
     label: "Seleccionar (V)",
@@ -82,6 +88,18 @@ const TOOLS: (Tool | null)[] = [
       <>
         <path d="M5.5 3.5l11 7.6-4.9 1.2-2.3 4.8z" />
         <rect x="15.5" y="15.5" width="4.5" height="4.5" rx="0.6" />
+      </>,
+    ),
+  },
+  {
+    id: "lasso",
+    label: "Lazo (Q)",
+    letter: "Q",
+    icon: svg(
+      <>
+        <path d="M7.5 14.2C4.6 12.8 3.5 9.8 5 7.2c1.6-2.7 6-3.7 9.9-2.2 3.8 1.5 5.4 5 3.7 7.8-1.5 2.5-5.6 3.5-9.4 2.1" />
+        <circle cx="8.5" cy="14.7" r="1.7" />
+        <path d="M7.5 16.2c-.8 1.3-.6 3.1.8 4.1 1.1.8 2.6.5 3.4-.5" />
       </>,
     ),
   },
@@ -114,6 +132,29 @@ const TOOLS: (Tool | null)[] = [
     ),
   },
   {
+    id: "brush",
+    label: "Pincel (B)",
+    letter: "B",
+    icon: svg(
+      <>
+        <path d="M18.4 3.6a2.1 2.1 0 0 1 2 2c0 .6-.2 1.1-.6 1.5l-8.4 8.4-2.9-2.9 8.4-8.4c.4-.4.9-.6 1.5-.6z" />
+        <path d="M8.5 12.6c-1.8.2-3 1.4-3.3 3.2-.2 1.3-.9 2.3-2.2 2.7 1.3 1.4 3.8 1.9 5.9 1.1 1.7-.6 2.7-2.1 2.5-4.1" />
+      </>,
+    ),
+  },
+  {
+    id: "eraser",
+    label: "Goma (Shift+E)",
+    letter: "⇧E",
+    icon: svg(
+      <>
+        <path d="M14.3 4.3a2 2 0 0 1 2.8 0l3.6 3.6a2 2 0 0 1 0 2.8l-8.1 8.1a2 2 0 0 1-1.4.6H7.4a2 2 0 0 1-1.4-.6l-2.7-2.7a2 2 0 0 1 0-2.8z" />
+        <path d="M9.6 9l6.4 6.4" />
+        <path d="M12.5 19.4h7.5" />
+      </>,
+    ),
+  },
+  {
     id: "text",
     label: "Texto (T)",
     letter: "T",
@@ -130,6 +171,34 @@ const TOOLS: (Tool | null)[] = [
         <path d="M6 2.5v1.8M18 2.5v1.8M6 19.7v1.8M18 19.7v1.8M2.5 6h1.8M19.7 6h1.8M2.5 18h1.8M19.7 18h1.8" />
       </>,
     ),
+  },
+  {
+    groupId: "measure-group",
+    tools: [
+      {
+        id: "measure",
+        label: "Medidas (K)",
+        letter: "K",
+        icon: svg(
+          <>
+            <path d="M16.2 3.3l4.5 4.5L7.8 20.7l-4.5-4.5z" />
+            <path d="M13.5 6l2 2M10.5 9l1.4 1.4M7.5 12l2 2" />
+          </>,
+        ),
+      },
+      {
+        id: "dimension",
+        label: "Cota (Shift+K)",
+        letter: "⇧K",
+        icon: svg(
+          <>
+            <path d="M4.5 5v14M19.5 5v14" />
+            <path d="M5 12h14" />
+            <path d="M8 9.5L4.8 12 8 14.5M16 9.5L19.2 12 16 14.5" />
+          </>,
+        ),
+      },
+    ],
   },
   {
     id: "hand",
@@ -187,6 +256,64 @@ export function Toolbar({
   expanded = true,
   onToggleExpanded,
 }: Props) {
+  /** Remembers the most recently selected tool for each stacked tool group. */
+  const [groupChoice, setGroupChoice] = useState<Record<string, ToolId>>({});
+  const [flyout, setFlyout] = useState<{ group: ToolGroup; left: number; top: number } | null>(null);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openedByHoldRef = useRef(false);
+  const flyoutRef = useRef<HTMLDivElement>(null);
+
+  const clearHold = () => {
+    if (holdTimerRef.current !== null) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearHold, []);
+
+  // Keep each tool group's visible face synced when a subtool is chosen via keyboard shortcut.
+  useEffect(() => {
+    for (const entry of TOOLS) {
+      if (!isGroup(entry)) continue;
+      if (entry.tools.some((t) => t.id === active)) {
+        setGroupChoice((prev) => (prev[entry.groupId] === active ? prev : { ...prev, [entry.groupId]: active }));
+      }
+    }
+  }, [active]);
+
+  // Dismiss the subtool flyout on outside click or Escape.
+  useEffect(() => {
+    if (!flyout) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (flyoutRef.current?.contains(e.target as Node)) return;
+      setFlyout(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setFlyout(null);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [flyout]);
+
+  const openGroupFlyout = (group: ToolGroup, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    setFlyout({ group, left: Math.round(r.right + 6), top: Math.round(r.top) });
+  };
+
+  const pickFromGroup = (group: ToolGroup, toolId: ToolId) => {
+    setGroupChoice((prev) => ({ ...prev, [group.groupId]: toolId }));
+    onSelect?.(toolId);
+    setFlyout(null);
+  };
+
   const activeSwatch = paintTarget === "fill" ? fill : stroke;
   const activeKind: "solid" | "gradient" | "none" | null =
     activeSwatch?.kind === "none"
@@ -216,26 +343,113 @@ export function Toolbar({
         </button>
       </div>
       <div className="toolbar-tools">
-        {TOOLS.map((t, i) =>
-          t === null ? (
-            <div className="tool-sep" key={`sep${i}`} />
-          ) : (
+        {TOOLS.map((entry, i) => {
+          if (entry === null) return <div className="tool-sep" key={`sep${i}`} />;
+          if (!isGroup(entry)) {
+            const t = entry;
+            return (
+              <button
+                type="button"
+                key={t.id}
+                className="tb"
+                aria-label={t.label}
+                title={t.later ? `${t.label} · 3c` : t.label}
+                aria-pressed={t.id === active}
+                disabled={t.later === true}
+                onClick={() => onSelect?.(t.id)}
+              >
+                {t.icon}
+                <small>{t.letter}</small>
+              </button>
+            );
+          }
+          const currentId = entry.tools.some((t) => t.id === active)
+            ? active
+            : (groupChoice[entry.groupId] ?? entry.tools[0]!.id);
+          const shown = entry.tools.find((t) => t.id === currentId) ?? entry.tools[0]!;
+          const isPressed = entry.tools.some((t) => t.id === active);
+          const isOpen = flyout?.group.groupId === entry.groupId;
+          return (
             <button
               type="button"
-              key={t.id}
-              className="tb"
-              aria-label={t.label}
-              title={t.later ? `${t.label} · 3c` : t.label}
-              aria-pressed={t.id === active}
-              disabled={t.later === true}
-              onClick={() => onSelect?.(t.id)}
+              key={entry.groupId}
+              className={`tb has-subtools${isOpen ? " is-open" : ""}`}
+              aria-label={shown.label}
+              aria-haspopup="menu"
+              aria-expanded={isOpen}
+              aria-pressed={isPressed}
+              title={`${shown.label} · Mantené clic o clic derecho para ver herramientas relacionadas`}
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                clearHold();
+                openedByHoldRef.current = false;
+                const el = e.currentTarget;
+                holdTimerRef.current = setTimeout(() => {
+                  holdTimerRef.current = null;
+                  openedByHoldRef.current = true;
+                  openGroupFlyout(entry, el);
+                }, HOLD_MS);
+              }}
+              onPointerUp={() => clearHold()}
+              onPointerLeave={() => clearHold()}
+              onPointerCancel={() => clearHold()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                clearHold();
+                openGroupFlyout(entry, e.currentTarget);
+              }}
+              onClick={() => {
+                if (openedByHoldRef.current) {
+                  openedByHoldRef.current = false;
+                  return;
+                }
+                setFlyout(null);
+                onSelect?.(shown.id);
+              }}
             >
-              {t.icon}
-              <small>{t.letter}</small>
+              {shown.icon}
+              <small>{shown.letter}</small>
+              <span className="tb-corner" aria-hidden="true" />
             </button>
-          ),
-        )}
+          );
+        })}
       </div>
+
+      {flyout &&
+        createPortal(
+          <div
+            ref={flyoutRef}
+            className="tool-flyout"
+            role="menu"
+            aria-label="Herramientas relacionadas"
+            style={{ left: flyout.left, top: flyout.top }}
+          >
+            {flyout.group.tools.map((t) => {
+              const selected = t.id === active;
+              return (
+                <button
+                  type="button"
+                  key={t.id}
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  className={`tool-flyout-item${selected ? " is-active" : ""}`}
+                  onClick={() => pickFromGroup(flyout.group, t.id)}
+                  onPointerUp={() => {
+                    if (openedByHoldRef.current) {
+                      openedByHoldRef.current = false;
+                      pickFromGroup(flyout.group, t.id);
+                    }
+                  }}
+                >
+                  <span className="tool-flyout-icon">{t.icon}</span>
+                  <span className="tool-flyout-label">{t.label.replace(/\s*\([^)]*\)$/, "")}</span>
+                  <kbd className="tool-flyout-key">{t.letter}</kbd>
+                </button>
+              );
+            })}
+          </div>,
+          document.body,
+        )}
 
       <div className="toolbar-paint" role="group" aria-label="Relleno, trazo y modo de dibujo">
         <div className="swatches" role="group" aria-label="Relleno y trazo">
