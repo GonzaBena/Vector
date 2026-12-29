@@ -1,19 +1,31 @@
 import {
+  convertColor,
   createEllipse,
+  createGroup,
   createLayer,
   createLine,
   createRect,
+  findContainer,
+  findNode,
+  fromTransform,
+  invert,
+  isEditable,
+  multiply,
   newId,
+  nodeWorldMatrix,
   type Box,
   type Command,
   type Layer,
+  type Matrix,
   type Point,
   type SceneNode,
+  type Transform,
   type VectorDocument,
 } from "@vector/core";
 import { hasSnapVisuals, landedGuides, type Snapper } from "../edit/snapper";
 import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
+import type { ActivePaint, DrawMode } from "../view/view-state";
 import type { Tool, ToolContext, ToolPointer } from "./types";
 
 export type ShapeKind = "rect" | "ellipse" | "line";
@@ -38,24 +50,80 @@ const DIRECTIONS: readonly Point[] = [
   { x: 1, y: -1 },
 ];
 
-/** Where the new node goes: an existing layer, or one the same edit creates first. */
-export type Target = { kind: "layer"; id: string } | { kind: "new"; layer: Layer };
+export type LayerTarget = { kind: "layer"; id: string; index?: number } | { kind: "new"; layer: Layer };
+
+/** Where the new node goes: an existing layer (optionally at an index), a new layer, or inside a clip group. */
+export type Target =
+  | LayerTarget
+  | { kind: "clipGroup"; groupId: string }
+  | { kind: "wrapClip"; parentId: string; index: number; maskId: string; groupId: string };
 
 const usable = (l: Layer) => l.visible && !l.locked;
+const CLIPPABLE = new Set<SceneNode["type"]>(["rect", "ellipse", "path", "text"]);
 
-/** The active layer if it is free, else the first free layer, else a new one. */
-export function pickTarget(doc: VectorDocument, selection: Selection): Target {
+export function pickTarget(doc: VectorDocument, selection: Selection): LayerTarget;
+export function pickTarget(doc: VectorDocument, selection: Selection, drawMode: DrawMode): Target;
+/**
+ * Picks where a newly drawn node lands according to the active drawing mode:
+ * - `"normal"`: top of active free layer (or new layer).
+ * - `"behind"`: directly behind the first selected top-level layer child, or bottom (`index: 0`) of the active free layer.
+ * - `"inside"`: inside the active clip group, or wraps a single selected clippable shape into a new clip group.
+ */
+export function pickTarget(doc: VectorDocument, selection: Selection, drawMode: DrawMode = "normal"): Target {
+  if (drawMode === "inside") {
+    if (selection.scope !== null) {
+      const scoped = findNode(doc, selection.scope)?.node;
+      if (scoped?.type === "group" && scoped.clip && isEditable(doc, scoped.id)) {
+        return { kind: "clipGroup", groupId: scoped.id };
+      }
+    }
+    if (selection.ids.length === 1) {
+      const f = findNode(doc, selection.ids[0]!);
+      if (f && isEditable(doc, f.node.id)) {
+        if (f.node.type === "group" && f.node.clip) {
+          return { kind: "clipGroup", groupId: f.node.id };
+        }
+        if ("type" in f.parent && f.parent.type === "group" && f.parent.clip && isEditable(doc, f.parent.id)) {
+          return { kind: "clipGroup", groupId: f.parent.id };
+        }
+        if (CLIPPABLE.has(f.node.type)) {
+          return { kind: "wrapClip", parentId: f.parent.id, index: f.index, maskId: f.node.id, groupId: newId() };
+        }
+      }
+    }
+  }
+
+  if (drawMode === "behind") {
+    for (const id of selection.ids) {
+      const f = findNode(doc, id);
+      if (f && !("type" in f.parent) && usable(f.parent)) {
+        return { kind: "layer", id: f.parent.id, index: f.index };
+      }
+    }
+  }
+
   const activeId = selection.activeLayer(doc);
   const active = doc.layers.find((l) => l.id === activeId);
   const layer = active && usable(active) ? active : doc.layers.find(usable);
-  return layer ? { kind: "layer", id: layer.id } : { kind: "new", layer: createLayer(NEW_LAYER) };
+  if (layer) {
+    return drawMode === "behind" ? { kind: "layer", id: layer.id, index: 0 } : { kind: "layer", id: layer.id };
+  }
+  return { kind: "new", layer: createLayer(NEW_LAYER) };
 }
 
 /** Whether `target` can still take the node in `doc`. */
 export function targetOk(doc: VectorDocument, t: Target): boolean {
   if (t.kind === "new") return true;
-  const l = doc.layers.find((x) => x.id === t.id);
-  return l !== undefined && usable(l);
+  if (t.kind === "layer") {
+    const l = doc.layers.find((x) => x.id === t.id);
+    return l !== undefined && usable(l);
+  }
+  if (t.kind === "clipGroup") {
+    const g = findNode(doc, t.groupId)?.node;
+    return g?.type === "group" && g.clip === true && isEditable(doc, g.id);
+  }
+  const mask = findNode(doc, t.maskId);
+  return mask !== null && isEditable(doc, t.maskId) && findContainer(doc, t.parentId) !== null;
 }
 
 /** The line's end for a drag `d`: with Shift, projected on the nearest 45° direction. */
@@ -74,11 +142,76 @@ function boxDelta(d: Point, shift: boolean): Point {
   return { x: d.x < 0 ? -s : s, y: d.y < 0 ? -s : s };
 }
 
+function matrixToTransform(m: Matrix): Transform | null {
+  const sx = Math.hypot(m[0], m[1]);
+  const sy = Math.hypot(m[2], m[3]);
+  if (sx < 1e-9 || sy < 1e-9) return null;
+  const det = m[0] * m[3] - m[1] * m[2];
+  return {
+    x: m[4],
+    y: m[5],
+    rotation: (Math.atan2(m[1], m[0]) * 180) / Math.PI,
+    scaleX: sx,
+    scaleY: det < 0 ? -sy : sy,
+  };
+}
+
+/** Converts `node`'s page-space transform into `parentId`'s local coordinates when `parentId` is a group. */
+function inParentCoords(doc: VectorDocument | undefined, parentId: string, node: SceneNode): SceneNode {
+  if (!doc) return node;
+  const parentFound = findNode(doc, parentId);
+  if (!parentFound) return node; // parent is a top-level layer (identity world matrix)
+  const world = nodeWorldMatrix(doc, parentId);
+  const inv = invert(world);
+  if (!inv) return node;
+  const localT = matrixToTransform(multiply(inv, fromTransform(node.transform)));
+  if (!localT) return node;
+  return { ...node, transform: localT };
+}
+
+/** Applies the user's explicit `activePaint` (if set) to a newly created shape or line. */
+export function applyActivePaintToNode(
+  node: SceneNode,
+  paint: ActivePaint | null | undefined,
+  mode: VectorDocument["colorMode"],
+): SceneNode {
+  if (!paint || !("style" in node)) return node;
+  const stroke = paint.stroke
+    ? { ...paint.stroke, color: convertColor(paint.stroke.color, mode) }
+    : null;
+  if (node.type === "line") {
+    return stroke ? { ...node, style: { ...node.style, fill: null, stroke } } : node;
+  }
+  const fill = paint.fill ? convertColor(paint.fill, mode) : null;
+  const fillGradient = paint.fillGradient
+    ? {
+        ...paint.fillGradient,
+        stops: paint.fillGradient.stops.map((s) => ({ ...s, color: convertColor(s.color, mode) })),
+      }
+    : undefined;
+  return {
+    ...node,
+    style: {
+      ...node.style,
+      fill,
+      ...(fillGradient ? { fillGradient } : {}),
+      stroke,
+    },
+  };
+}
+
 /**
  * The node a drag from `from` to `e` draws, with id `id`. Alt draws from the center (the press is
- * the middle of the shape); the style is the core factory's in the document's color mode.
+ * the middle of the shape); the style uses `activePaint` when set, else the document color mode's default.
  */
-function shapeNode(kind: ShapeKind, id: string, from: Point, e: ToolPointer, doc: VectorDocument): SceneNode {
+function shapeNode(
+  kind: ShapeKind,
+  id: string,
+  from: Point,
+  e: ToolPointer,
+  doc: VectorDocument,
+  paint?: ActivePaint | null,
+): SceneNode {
   const raw = { x: e.page.x - from.x, y: e.page.y - from.y };
   const mode = doc.colorMode;
   const at = (x: number, y: number) => ({ x, y, rotation: 0, scaleX: 1, scaleY: 1 });
@@ -90,7 +223,7 @@ function shapeNode(kind: ShapeKind, id: string, from: Point, e: ToolPointer, doc
       { x: 0, y: 0 },
       { x: b.x - a.x, y: b.y - a.y },
     ];
-    return createLine({ id, transform: at(a.x, a.y), points }, mode);
+    return applyActivePaintToNode(createLine({ id, transform: at(a.x, a.y), points }, mode), paint, mode);
   }
   const d = boxDelta(raw, e.shift);
   const a = e.alt ? { x: from.x - d.x, y: from.y - d.y } : from;
@@ -101,7 +234,8 @@ function shapeNode(kind: ShapeKind, id: string, from: Point, e: ToolPointer, doc
     width: Math.abs(b.x - a.x),
     height: Math.abs(b.y - a.y),
   };
-  return kind === "rect" ? createRect(box, mode) : createEllipse(box, mode);
+  const created = kind === "rect" ? createRect(box, mode) : createEllipse(box, mode);
+  return applyActivePaintToNode(created, paint, mode);
 }
 
 /** The page box a new shape covers (a line: the box of its two points). */
@@ -121,12 +255,28 @@ function nodeSpan(node: SceneNode): Box {
 const isClick = (from: Point, e: ToolPointer) =>
   Math.abs(e.page.x - from.x) < CLICK_MM && Math.abs(e.page.y - from.y) < CLICK_MM;
 
-/** The commands that add `node` at `t` (creating the layer first when `t` is a new one). */
-export function createCommands(t: Target, node: SceneNode): Command[] {
-  if (t.kind === "layer") return [{ type: "createNode", parentId: t.id, node }];
+/** The commands that add `node` at `t` (creating a layer or clip group first when needed). */
+export function createCommands(t: Target, node: SceneNode, doc?: VectorDocument): Command[] {
+  if (t.kind === "layer") {
+    return [{ type: "createNode", parentId: t.id, ...(t.index !== undefined ? { index: t.index } : {}), node }];
+  }
+  if (t.kind === "new") {
+    return [
+      { type: "createLayer", layer: t.layer },
+      { type: "createNode", parentId: t.layer.id, node },
+    ];
+  }
+  if (t.kind === "clipGroup") {
+    return [{ type: "createNode", parentId: t.groupId, node: inParentCoords(doc, t.groupId, node) }];
+  }
+  const maskFound = doc ? findNode(doc, t.maskId) : null;
+  const parentId = maskFound ? maskFound.parent.id : t.parentId;
+  const idx = maskFound ? maskFound.index : t.index;
+  const group = createGroup([], { id: t.groupId, clip: true });
   return [
-    { type: "createLayer", layer: t.layer },
-    { type: "createNode", parentId: t.layer.id, node },
+    { type: "createNode", parentId, index: idx, node: group },
+    { type: "moveNode", id: t.maskId, parentId: t.groupId, index: 0 },
+    { type: "createNode", parentId: t.groupId, node: inParentCoords(doc, parentId, node) },
   ];
 }
 
@@ -181,7 +331,7 @@ export function shapeTool(kind: ShapeKind): Tool {
       snapper = ctx.snapper([]);
       pressed = e.page;
       from = snapper.point(e.page, e).p;
-      target = pickTarget(doc, ctx.selection);
+      target = pickTarget(doc, ctx.selection, ctx.drawMode?.() ?? "normal");
       // Made once: the preview, the commit and the selection share it.
       id = newId();
     },
@@ -199,8 +349,8 @@ export function shapeTool(kind: ShapeKind): Tool {
       }
       dragging = true;
       const end = snapper.point(e.page, e);
-      const node = shapeNode(kind, id, from, { ...e, page: end.p }, doc);
-      ctx.store.setPreview(commands(target, node));
+      const node = shapeNode(kind, id, from, { ...e, page: end.p }, doc, ctx.activePaint?.());
+      ctx.store.setPreview(commands(target, node, doc));
       // Shift and Alt may move the end elsewhere: only the guides the shape lands on.
       const guides = landedGuides(end.guides, nodeSpan(node));
       const snapVisuals = guides.length === end.guides.length && hasSnapVisuals(end.visuals) ? end.visuals : undefined;
@@ -228,10 +378,11 @@ export function shapeTool(kind: ShapeKind): Tool {
       const end: ToolPointer = { ...e, page: snap.point(e.page, e).p };
       // The commit may wait behind another edit; by its turn the layer may be gone, locked or
       // hidden: then nothing is sent.
+      const paint = ctx.activePaint?.();
       void execEdit(
         ctx.store,
         (now) => {
-          if (targetOk(now, t)) return commands(t, shapeNode(kind, nodeId, start, end, now));
+          if (targetOk(now, t)) return commands(t, shapeNode(kind, nodeId, start, end, now, paint), now);
           ctx.store.setPreview(null);
           lostLayer(ctx);
           return [];

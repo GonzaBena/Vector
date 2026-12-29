@@ -5,6 +5,7 @@ import type { Selection } from "../edit/selection";
 import type { Snapper } from "../edit/snapper";
 import type { ContextMenuEntry } from "../ui/ContextMenu";
 import type { PreferencesData } from "../view/preferences";
+import type { ActivePaint, DrawMode } from "../view/view-state";
 import type { Frame } from "../view/handles";
 import type { Viewport } from "../view/viewport";
 
@@ -90,6 +91,10 @@ export type ToolContext = {
   prefs?(): PreferencesData;
   /** Current Zoom tool click mode (`in` or `out`). */
   zoomMode?(): "in" | "out";
+  /** Active drawing insertion mode (`normal` | `behind` | `inside`). */
+  drawMode?(): DrawMode;
+  /** User-chosen default fill/stroke for newly drawn shapes (null = document defaults). */
+  activePaint?(): ActivePaint | null;
   /** The artboard the Artboard tool works on (absent or unknown id: the first one). */
   activeArtboard?(): string | null;
   setActiveArtboard?(id: string): void;

@@ -1,4 +1,5 @@
 import { artboardsBounds } from "@vector/core";
+import { applyPaintKind, canDrawInside, resetDefaultPaint, swapFillAndStroke } from "../edit/paint-actions";
 import { SECTION_IDS, SECTION_LABELS } from "../view/layout-state";
 import { zoomStep } from "../view/viewport";
 import type { ViewState } from "../view/view-state";
@@ -124,6 +125,56 @@ export function registerViewActions(r: ActionRegistry): void {
     { id: "tool.artboard", label: "Mesa de trabajo", shortcut: "Shift+O", enabled: () => true, run: ({ view }) => view.setTool("artboard") },
     { id: "tool.hand", label: "Mano", shortcut: "H", enabled: () => true, run: ({ view }) => view.setTool("hand") },
     { id: "tool.zoom", label: "Zoom", shortcut: "Z", enabled: () => true, run: ({ view }) => view.setTool("zoom") },
+    // Illustrator-style paint & drawing mode shortcuts.
+    {
+      id: "paint.toggleTarget",
+      label: "Alternar relleno y trazo",
+      shortcut: "X",
+      enabled: hasDoc,
+      run: ({ view }) => view.togglePaintTarget(),
+    },
+    {
+      id: "paint.swap",
+      label: "Intercambiar relleno y trazo",
+      shortcut: "Shift+X",
+      enabled: hasDoc,
+      run: ({ store, view, selection }) => swapFillAndStroke(store, view, selection),
+    },
+    {
+      id: "paint.default",
+      label: "Relleno y trazo por defecto",
+      shortcut: "D",
+      enabled: hasDoc,
+      run: ({ store, view, selection }) => resetDefaultPaint(store, view, selection),
+    },
+    {
+      id: "paint.solid",
+      label: "Aplicar color sólido",
+      shortcut: ",",
+      enabled: hasDoc,
+      run: ({ store, view, selection }) => applyPaintKind(store, view, selection, view.getSnapshot().paintTarget, "solid"),
+    },
+    {
+      id: "paint.gradient",
+      label: "Aplicar degradado",
+      shortcut: ".",
+      enabled: hasDoc,
+      run: ({ store, view, selection }) => applyPaintKind(store, view, selection, "fill", "gradient"),
+    },
+    {
+      id: "paint.none",
+      label: "Sin relleno ni trazo",
+      shortcut: "/",
+      enabled: hasDoc,
+      run: ({ store, view, selection }) => applyPaintKind(store, view, selection, view.getSnapshot().paintTarget, "none"),
+    },
+    {
+      id: "paint.cycleDrawMode",
+      label: "Cambiar modo de dibujo",
+      shortcut: "Shift+D",
+      enabled: hasDoc,
+      run: ({ store, view, selection }) => view.cycleDrawMode(canDrawInside(store.getSnapshot().document, selection)),
+    },
     // Keyboard canvas panning (PageUp/PageDown ±120 px; Alt+Arrows ±40 px; Shift+Alt+Arrows ±160 px).
     { id: "view.pan.pageUp", label: "Desplazar arriba", shortcut: "PageUp", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(0, 120) },
     { id: "view.pan.pageDown", label: "Desplazar abajo", shortcut: "PageDown", enabled: hasDoc, run: ({ view }) => view.viewport.panBy(0, -120) },

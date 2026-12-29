@@ -14,6 +14,7 @@ import { registerViewActions } from "./actions/view";
 import type { DocStore } from "./doc/doc-store";
 import { DocStoreContext, useDocSnapshot } from "./doc/store-context";
 import { Clipboard } from "./edit/clipboard";
+import { applyPaintKind, canDrawInside, resetDefaultPaint, swapFillAndStroke } from "./edit/paint-actions";
 import { Selection, type SelectionSnapshot } from "./edit/selection";
 import { hasPendingTextEdit } from "./edit/text-edit";
 import { serverApi, type FileApi } from "./net/api";
@@ -26,9 +27,11 @@ import { FileDialogs } from "./ui/dialogs/FileDialogs";
 import { EmptyState } from "./ui/EmptyState";
 import { AlignSection } from "./ui/AlignSection";
 import { AgentSidebar } from "./ui/AgentSidebar";
+import { ColorPanel } from "./ui/ColorPanel";
 import { HistoryPanel } from "./ui/HistoryPanel";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
+import { PalettesPanel } from "./ui/PalettesPanel";
 import {
   runNativeMenuAction,
   serializeNativeMenus,
@@ -44,6 +47,7 @@ import { installKeepInView } from "./ui/keep-in-view";
 import { Toasts, useLastAiEdit } from "./ui/Toasts";
 import { selectionSwatches, Toolbar } from "./ui/Toolbar";
 import { ViewContext, ViewState } from "./view/view-state";
+import type { SectionId } from "./view/layout-state";
 
 /**
  * `store`: the document store. App never opens a connection itself: main.tsx builds the store
@@ -122,6 +126,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   const hasNativeMenu = desktop?.hasNativeMenu === true;
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [textInputFocused, setTextInputFocused] = useState(false);
+  const [openSectionReq, setOpenSectionReq] = useState<{ id: SectionId; seq: number } | null>(null);
   const [selection] = useState(() => new Selection());
   // The canvas publishes its text measurer here (it has the fonts); the context bar reads it.
   const [measure] = useState<{ current: MeasureText }>(() => ({ current: measureFrame }));
@@ -133,7 +138,11 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
   const selected = useSyncExternalStore(selection.onChange, () => selection.ids);
   const aiEdit = useLastAiEdit();
   const state: EditorState = useMemo(() => ({ doc, view: viewSnap, selection: selected }), [doc, viewSnap, selected]);
-  const swatches = useMemo(() => selectionSwatches(doc.document, selected), [doc.document, selected]);
+  const swatches = useMemo(
+    () => selectionSwatches(doc.document, selected, viewSnap.activePaint),
+    [doc.document, selected, viewSnap.activePaint],
+  );
+  const insideAllowed = useMemo(() => canDrawInside(doc.document, selection), [doc.document, selection, selected]);
   const ctx: ActionContext = useMemo(() => ({ store, view, selection }), [store, view, selection]);
 
   // Preserve selection per tab and prune stale node ids after edits.
@@ -331,7 +340,30 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           onClosePanel={() => view.setAgentPanel(false)}
           onOpenSettings={() => flows.show({ kind: "preferences", tab: "agent" })}
         />
-        {hasDoc && <Toolbar active={viewSnap.tool} onSelect={(t) => view.setTool(t)} fill={swatches.fill} stroke={swatches.stroke} />}
+        {hasDoc && (
+          <Toolbar
+            active={viewSnap.tool}
+            onSelect={(t) => view.setTool(t)}
+            fill={swatches.fill}
+            stroke={swatches.stroke}
+            paintTarget={viewSnap.paintTarget}
+            onSelectPaintTarget={(target, alreadyActive) => {
+              view.setPaintTarget(target);
+              if (alreadyActive) {
+                if (!viewSnap.panel) view.togglePanel();
+                setOpenSectionReq((prev) => ({ id: "color", seq: (prev?.seq ?? 0) + 1 }));
+              }
+            }}
+            onSwapPaint={() => swapFillAndStroke(store, view, selection)}
+            onResetPaint={() => resetDefaultPaint(store, view, selection)}
+            onPaintKind={(kind) => applyPaintKind(store, view, selection, viewSnap.paintTarget, kind)}
+            drawMode={viewSnap.drawMode}
+            canDrawInside={insideAllowed}
+            onDrawMode={(mode) => view.setDrawMode(mode)}
+            expanded={layoutSnap.toolbarExpanded}
+            onToggleExpanded={() => view.layout.toggleToolbarExpanded()}
+          />
+        )}
         <main className="canvas-area">
           {doc.tabs.length > 0 && (
             <DocumentTabs
@@ -355,9 +387,12 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
             layout={view.layout}
             layoutSnap={layoutSnap}
             onTogglePanel={() => view.togglePanel()}
+            openSectionReq={openSectionReq}
             renderSection={(id) => {
               if (id === "capas") return <LayersPanel selection={selection} registry={actions} />;
               if (id === "propiedades") return <PropertiesPanel selection={selection} measure={measure} fonts={fonts} flows={flows} />;
+              if (id === "color") return <ColorPanel selection={selection} />;
+              if (id === "paletas") return <PalettesPanel selection={selection} />;
               if (id === "alinear") return <AlignSection selection={selection} measure={measure} />;
               if (id === "historial") return <HistoryPanel />;
               return <VariablesPanel flows={flows} selection={selection} fonts={fonts} />;

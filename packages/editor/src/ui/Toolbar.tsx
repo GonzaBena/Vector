@@ -1,18 +1,20 @@
 import type { ReactNode } from "react";
 import { cmykToRgb, defaultStyle, findNode, gradientToCss, toCssColor, type Color, type Gradient, type VectorDocument } from "@vector/core";
 import type { ToolId } from "../tools/types";
+import type { ActivePaint, DrawMode, PaintTarget } from "../view/view-state";
 import { common } from "./ColorField";
 
 type Tool = { id: ToolId; label: string; letter: string; icon: ReactNode; later?: boolean };
 
-export type SwatchValue = { kind: "color"; css: string } | { kind: "none" } | { kind: "mixed" };
+export type SwatchValue = { kind: "color"; css: string; gradient?: boolean } | { kind: "none" } | { kind: "mixed" };
 
 const cssOf = (c: Color): string => toCssColor(c.space === "cmyk" ? cmykToRgb(c) : c);
 
-/** Common fill & stroke swatches for the selection, or the document color mode's default style when none is selected. */
+/** Common fill & stroke swatches for the selection, or active/default style when none is selected. */
 export function selectionSwatches(
   doc: VectorDocument | null,
   ids: readonly string[],
+  activePaint?: ActivePaint | null,
 ): { fill: SwatchValue; stroke: SwatchValue } {
   const styled =
     doc === null
@@ -24,19 +26,25 @@ export function selectionSwatches(
               n !== undefined && "style" in n,
           );
   if (styled.length === 0) {
-    const def = defaultStyle("shape", doc?.colorMode ?? "rgb");
+    const def = activePaint ?? defaultStyle("shape", doc?.colorMode ?? "rgb");
+    const fill: SwatchValue = def.fillGradient
+      ? { kind: "color", css: gradientToCss(def.fillGradient), gradient: true }
+      : def.fill
+        ? { kind: "color", css: cssOf(def.fill) }
+        : { kind: "none" };
     return {
-      fill: def.fill ? { kind: "color", css: cssOf(def.fill) } : { kind: "none" },
+      fill,
       stroke: def.stroke ? { kind: "color", css: cssOf(def.stroke.color) } : { kind: "none" },
     };
   }
   const commonFill = common(
     styled.map((n) => (n.style.fillGradient ? gradientToCss(n.style.fillGradient) : n.style.fill ? cssOf(n.style.fill) : null)),
   );
+  const allGrad = styled.every((n) => Boolean(n.style.fillGradient));
   const commonStroke = common(styled.map((n) => (n.style.stroke ? cssOf(n.style.stroke.color) : null)));
-  const toSwatch = (v: string | null | undefined): SwatchValue =>
-    v === undefined ? { kind: "mixed" } : v === null ? { kind: "none" } : { kind: "color", css: v };
-  return { fill: toSwatch(commonFill), stroke: toSwatch(commonStroke) };
+  const toSwatch = (v: string | null | undefined, gradient = false): SwatchValue =>
+    v === undefined ? { kind: "mixed" } : v === null ? { kind: "none" } : { kind: "color", css: v, ...(gradient ? { gradient: true } : {}) };
+  return { fill: toSwatch(commonFill, allGrad), stroke: toSwatch(commonStroke) };
 }
 
 const swatchClass = (base: string, v: SwatchValue | undefined): string =>
@@ -144,34 +152,222 @@ const TOOLS: (Tool | null)[] = [
   },
 ];
 
-type Props = { active: ToolId; onSelect?(id: ToolId): void; fill?: SwatchValue; stroke?: SwatchValue };
+type Props = {
+  active: ToolId;
+  onSelect?(id: ToolId): void;
+  fill?: SwatchValue;
+  stroke?: SwatchValue;
+  paintTarget?: PaintTarget;
+  onSelectPaintTarget?(target: PaintTarget, alreadyActive: boolean): void;
+  onSwapPaint?(): void;
+  onResetPaint?(): void;
+  onPaintKind?(kind: "solid" | "gradient" | "none"): void;
+  drawMode?: DrawMode;
+  canDrawInside?: boolean;
+  onDrawMode?(mode: DrawMode): void;
+  /** When true, tools render in 2 columns with roomy Paint Kind & Draw Mode rows; when false, 1 column with Fill/Stroke only. */
+  expanded?: boolean;
+  onToggleExpanded?(): void;
+};
 
-/** The tools column with fill & stroke swatches synced to the current selection. */
-export function Toolbar({ active, onSelect, fill, stroke }: Props) {
+/** The tools column with Illustrator-style 1/2-column toggle, Fill/Stroke, Paint Type & Drawing Mode controls. */
+export function Toolbar({
+  active,
+  onSelect,
+  fill,
+  stroke,
+  paintTarget = "fill",
+  onSelectPaintTarget,
+  onSwapPaint,
+  onResetPaint,
+  onPaintKind,
+  drawMode = "normal",
+  canDrawInside = false,
+  onDrawMode,
+  expanded = true,
+  onToggleExpanded,
+}: Props) {
+  const activeSwatch = paintTarget === "fill" ? fill : stroke;
+  const activeKind: "solid" | "gradient" | "none" | null =
+    activeSwatch?.kind === "none"
+      ? "none"
+      : activeSwatch?.kind === "color"
+        ? activeSwatch.gradient
+          ? "gradient"
+          : "solid"
+        : null;
+
   return (
-    <nav aria-label="Herramientas" className="toolbar">
-      {TOOLS.map((t, i) =>
-        t === null ? (
-          <div className="tool-sep" key={`sep${i}`} />
-        ) : (
+    <nav
+      aria-label="Herramientas"
+      className={expanded ? "toolbar is-wide" : "toolbar is-compact"}
+      data-columns={expanded ? "2" : "1"}
+    >
+      <div className="toolbar-head">
+        <button
+          type="button"
+          className="toolbar-col-toggle"
+          aria-label={expanded ? "Colapsar herramientas a 1 columna" : "Expandir herramientas a 2 columnas"}
+          aria-expanded={expanded}
+          title={expanded ? "Cambiar a 1 columna" : "Cambiar a 2 columnas"}
+          onClick={() => onToggleExpanded?.()}
+        >
+          {expanded ? "«" : "»"}
+        </button>
+      </div>
+      <div className="toolbar-tools">
+        {TOOLS.map((t, i) =>
+          t === null ? (
+            <div className="tool-sep" key={`sep${i}`} />
+          ) : (
+            <button
+              type="button"
+              key={t.id}
+              className="tb"
+              aria-label={t.label}
+              title={t.later ? `${t.label} · 3c` : t.label}
+              aria-pressed={t.id === active}
+              disabled={t.later === true}
+              onClick={() => onSelect?.(t.id)}
+            >
+              {t.icon}
+              <small>{t.letter}</small>
+            </button>
+          ),
+        )}
+      </div>
+
+      <div className="toolbar-paint" role="group" aria-label="Relleno, trazo y modo de dibujo">
+        <div className="swatches" role="group" aria-label="Relleno y trazo">
           <button
             type="button"
-            key={t.id}
-            className="tb"
-            aria-label={t.label}
-            title={t.later ? `${t.label} · 3c` : t.label}
-            aria-pressed={t.id === active}
-            disabled={t.later === true}
-            onClick={() => onSelect?.(t.id)}
+            className={swatchClass("swatch-btn stroke", stroke) + (paintTarget === "stroke" ? " is-front" : "")}
+            aria-label="Trazo (X)"
+            aria-pressed={paintTarget === "stroke"}
+            title="Trazo activo (X para alternar · clic de nuevo abre Color)"
+            style={stroke?.kind === "color" ? { borderColor: stroke.css } : undefined}
+            onClick={() => onSelectPaintTarget?.("stroke", paintTarget === "stroke")}
+          />
+          <button
+            type="button"
+            className={swatchClass("swatch-btn fill", fill) + (paintTarget === "fill" ? " is-front" : "")}
+            aria-label="Relleno (X)"
+            aria-pressed={paintTarget === "fill"}
+            title="Relleno activo (X para alternar · clic de nuevo abre Color)"
+            style={fill?.kind === "color" ? { background: fill.css } : undefined}
+            onClick={() => onSelectPaintTarget?.("fill", paintTarget === "fill")}
+          />
+          <button
+            type="button"
+            className="swatch-mini swap"
+            aria-label="Intercambiar relleno y trazo"
+            title="Intercambiar relleno y trazo (Shift+X)"
+            onClick={() => onSwapPaint?.()}
           >
-            {t.icon}
-            <small>{t.letter}</small>
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.5 3.5h5a2 2 0 0 1 2 2v4" />
+              <path d="M4.3 1.7 2.5 3.5l1.8 1.8" />
+              <path d="M7.7 7.7 9.5 9.5l1.8-1.8" />
+            </svg>
           </button>
-        ),
-      )}
-      <div className="swatches" aria-label="Relleno y trazo" role="img">
-        <span className={swatchClass("fill", fill)} style={fill?.kind === "color" ? { background: fill.css } : undefined} />
-        <span className={swatchClass("stroke", stroke)} style={stroke?.kind === "color" ? { borderColor: stroke.css } : undefined} />
+          <button
+            type="button"
+            className="swatch-mini reset"
+            aria-label="Relleno y trazo por defecto"
+            title="Relleno blanco y trazo negro (D)"
+            onClick={() => onResetPaint?.()}
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+              <rect x="4.5" y="4.5" width="6.5" height="6.5" fill="none" stroke="#e8eaf0" strokeWidth="1.4" />
+              <rect x="5.5" y="5.5" width="4.5" height="4.5" fill="none" stroke="#111" strokeWidth="1.2" />
+              <rect x="1" y="1" width="6" height="6" fill="#fff" stroke="#111" strokeWidth="1" />
+            </svg>
+          </button>
+        </div>
+
+        {expanded && (
+          <>
+            <div className="paint-kind-row" role="group" aria-label="Tipo de pintura">
+              <button
+                type="button"
+                className={`paint-mini${activeKind === "solid" ? " active" : ""}`}
+                aria-label="Color sólido"
+                aria-pressed={activeKind === "solid"}
+                title="Color sólido (,)"
+                onClick={() => onPaintKind?.("solid")}
+              >
+                <span className="pk-swatch pk-solid" />
+              </button>
+              <button
+                type="button"
+                className={`paint-mini${activeKind === "gradient" ? " active" : ""}`}
+                aria-label="Degradado"
+                aria-pressed={activeKind === "gradient"}
+                title="Degradado (.)"
+                onClick={() => onPaintKind?.("gradient")}
+              >
+                <span className="pk-swatch pk-grad" />
+              </button>
+              <button
+                type="button"
+                className={`paint-mini${activeKind === "none" ? " active" : ""}`}
+                aria-label="Sin relleno ni trazo"
+                aria-pressed={activeKind === "none"}
+                title="Ninguno (/)"
+                onClick={() => onPaintKind?.("none")}
+              >
+                <span className="pk-swatch pk-none" />
+              </button>
+            </div>
+
+            <div className="draw-mode-row" role="group" aria-label="Modo de dibujo">
+              <button
+                type="button"
+                className={`paint-mini${drawMode === "normal" ? " active" : ""}`}
+                aria-label="Dibujar normal"
+                aria-pressed={drawMode === "normal"}
+                title="Dibujar normal (adelante · Shift+D)"
+                onClick={() => onDrawMode?.("normal")}
+              >
+                <svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true">
+                  <circle cx="4.6" cy="4.6" r="3" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                  <rect x="5" y="5" width="5.5" height="5.5" rx="0.6" fill="currentColor" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`paint-mini${drawMode === "behind" ? " active" : ""}`}
+                aria-label="Dibujar detrás"
+                aria-pressed={drawMode === "behind"}
+                title="Dibujar detrás (atrás · Shift+D)"
+                onClick={() => onDrawMode?.("behind")}
+              >
+                <svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true">
+                  <rect x="5" y="5" width="5.5" height="5.5" rx="0.6" fill="currentColor" opacity="0.7" />
+                  <circle cx="4.6" cy="4.6" r="3" fill="var(--bar-bg)" stroke="currentColor" strokeWidth="1.2" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`paint-mini${drawMode === "inside" ? " active" : ""}`}
+                aria-label="Dibujar dentro"
+                aria-pressed={drawMode === "inside"}
+                disabled={!canDrawInside && drawMode !== "inside"}
+                title={
+                  canDrawInside || drawMode === "inside"
+                    ? "Dibujar dentro de la figura seleccionada (Shift+D)"
+                    : "Seleccioná una figura para dibujar dentro"
+                }
+                onClick={() => onDrawMode?.("inside")}
+              >
+                <svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true">
+                  <circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                  <path d="M6 6h4.2A4.2 4.2 0 0 1 6 10.2Z" fill="currentColor" />
+                </svg>
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </nav>
   );

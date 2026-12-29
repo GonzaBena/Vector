@@ -1,11 +1,18 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import type { PageAnchor, Point } from "@vector/core";
+import type { Color, Gradient, PageAnchor, Point, Stroke } from "@vector/core";
 import type { ToolId } from "../tools/types";
 import { LayoutState, type LayoutData } from "./layout-state";
 import { Preferences, type PreferencesData } from "./preferences";
 import { Viewport } from "./viewport";
 
 export type ZoomMode = "in" | "out";
+export type PaintTarget = "fill" | "stroke";
+export type DrawMode = "normal" | "behind" | "inside";
+export type ActivePaint = {
+  fill: Color | null;
+  fillGradient?: Gradient | null;
+  stroke: Stroke | null;
+};
 export type TabCamera = { zoom: number; panX: number; panY: number };
 
 export type ViewSnapshot = {
@@ -33,6 +40,12 @@ export type ViewSnapshot = {
   snapGrid: boolean;
   /** Draw the grid on the canvas. */
   grid: boolean;
+  /** Active paint target in the toolbar & color panel (`fill` or `stroke`). */
+  paintTarget: PaintTarget;
+  /** Illustrator-style drawing insertion mode (`normal` = front, `behind` = back, `inside` = clip inside selection). */
+  drawMode: DrawMode;
+  /** Explicit paint style set by the user with no selection (null = use document color mode defaults). */
+  activePaint: ActivePaint | null;
   /** User preferences (nudge steps, grid spacing). */
   prefs: PreferencesData;
   /** The side panel's width and sections. */
@@ -116,6 +129,9 @@ export class ViewState {
       snap: true,
       snapGrid: false,
       grid: false,
+      paintTarget: "fill",
+      drawMode: "normal",
+      activePaint: null,
       prefs: prefs.getSnapshot(),
       layout: layout.getSnapshot(),
     };
@@ -202,6 +218,28 @@ export class ViewState {
 
   toggleGrid(): void {
     this.update({ grid: !this.snap.grid });
+  }
+
+  setPaintTarget(paintTarget: PaintTarget): void {
+    if (paintTarget !== this.snap.paintTarget) this.update({ paintTarget });
+  }
+
+  togglePaintTarget(): void {
+    this.update({ paintTarget: this.snap.paintTarget === "fill" ? "stroke" : "fill" });
+  }
+
+  setDrawMode(drawMode: DrawMode): void {
+    if (drawMode !== this.snap.drawMode) this.update({ drawMode });
+  }
+
+  cycleDrawMode(allowInside = true): void {
+    const order: DrawMode[] = allowInside ? ["normal", "behind", "inside"] : ["normal", "behind"];
+    const idx = order.indexOf(this.snap.drawMode);
+    this.update({ drawMode: order[(idx + 1) % order.length]! });
+  }
+
+  setActivePaint(activePaint: ActivePaint | null): void {
+    this.update({ activePaint });
   }
 
   saveTabCamera(tabId: string, cam: TabCamera): void {

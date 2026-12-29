@@ -20,7 +20,7 @@ import {
 import { execEdit } from "../edit/run-edit";
 import type { Snapper } from "../edit/snapper";
 import { PEN_CLOSE_CURSOR, PEN_CONTINUE_CURSOR } from "../view/cursors";
-import { createCommands, lineDelta, pickTarget } from "./shape";
+import { applyActivePaintToNode, createCommands, lineDelta, pickTarget } from "./shape";
 import type { Overlay, Tool, ToolContext, ToolPointer } from "./types";
 
 /** A press shorter than this (screen px, both axes) is a click: the node has no handles. */
@@ -192,7 +192,7 @@ export function penTool(): Tool {
       ctx.store,
       (doc: VectorDocument) => {
         const mode = doc.colorMode;
-        const node = createPath(
+        const rawNode = createPath(
           {
             id,
             transform: { x: origin.x, y: origin.y, rotation: 0, scaleX: 1, scaleY: 1 },
@@ -202,7 +202,13 @@ export function penTool(): Tool {
           },
           mode,
         );
-        return createCommands(pickTarget(doc, ctx.selection), node);
+        const paint = ctx.activePaint?.();
+        const node = closed
+          ? applyActivePaintToNode(rawNode, paint, mode)
+          : paint?.stroke
+            ? { ...rawNode, style: { ...rawNode.style, stroke: paint.stroke } }
+            : rawNode;
+        return createCommands(pickTarget(doc, ctx.selection, ctx.drawMode?.() ?? "normal"), node, doc);
       },
       "Trazado",
     ).then((done) => {

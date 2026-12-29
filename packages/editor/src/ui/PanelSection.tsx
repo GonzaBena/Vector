@@ -21,6 +21,24 @@ export function SectionIcon({ id, size = 14 }: { id: SectionId; size?: number })
           <circle cx="6.5" cy="11.8" r="1.5" fill="var(--panel-bg)" />
         </svg>
       );
+    case "color":
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.8" />
+          <circle cx="8" cy="5" r="1.1" fill="currentColor" stroke="none" />
+          <circle cx="10.6" cy="9.5" r="1.1" fill="currentColor" stroke="none" />
+          <circle cx="5.4" cy="9.5" r="1.1" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "paletas":
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.2" y="2.2" width="4.6" height="4.6" rx="0.9" fill="currentColor" fillOpacity="0.3" />
+          <rect x="9.2" y="2.2" width="4.6" height="4.6" rx="0.9" />
+          <rect x="2.2" y="9.2" width="4.6" height="4.6" rx="0.9" />
+          <rect x="9.2" y="9.2" width="4.6" height="4.6" rx="0.9" fill="currentColor" fillOpacity="0.55" />
+        </svg>
+      );
     case "alinear":
       return (
         <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

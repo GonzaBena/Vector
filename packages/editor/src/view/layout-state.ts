@@ -15,7 +15,7 @@ export const MIN_SECTION_HEIGHT = 110;
 export const MAX_SECTION_HEIGHT = 1200;
 
 /** The sections of the side dock, in their default order (Capas on top, Propiedades below). */
-export const SECTION_IDS = ["capas", "propiedades", "alinear", "variables", "historial"] as const;
+export const SECTION_IDS = ["capas", "propiedades", "color", "paletas", "alinear", "variables", "historial"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
 export type PanelColumn = "main" | "secondary";
@@ -23,6 +23,8 @@ export type PanelColumn = "main" | "secondary";
 export const SECTION_LABELS: Record<SectionId, string> = {
   capas: "Capas",
   propiedades: "Propiedades",
+  color: "Color",
+  paletas: "Paletas",
   alinear: "Alinear",
   variables: "Variables",
   historial: "Historial",
@@ -39,6 +41,8 @@ export type LayoutData = {
   secondaryWidth: number;
   /** Whether the secondary column is expanded to full panels or compacted into an icon strip. */
   secondaryExpanded: boolean;
+  /** Whether the left tools bar is expanded to 2 columns (showing all paint & draw-mode buttons) or collapsed to 1 column. */
+  toolbarExpanded: boolean;
   /** Sections the Ventana menu has turned off. */
   hidden: readonly SectionId[];
   /** Sections folded to their header. */
@@ -53,10 +57,11 @@ export type FloatingBarLayout = { readonly visible: boolean; readonly pin: { rea
 
 const DEFAULTS: LayoutData = {
   main: ["capas", "propiedades"],
-  secondary: ["alinear", "variables", "historial"],
+  secondary: ["color", "paletas", "alinear", "variables", "historial"],
   mainWidth: MAIN_PANEL_WIDTH,
   secondaryWidth: SECONDARY_EXPANDED_WIDTH,
   secondaryExpanded: false,
+  toolbarExpanded: true,
   hidden: [],
   collapsed: [],
   sectionHeights: {},
@@ -156,6 +161,7 @@ function sanitize(raw: Record<string, unknown>): LayoutData {
     secondaryWidth:
       typeof raw.secondaryWidth === "number" ? clampColumnWidth("secondary", raw.secondaryWidth) : DEFAULTS.secondaryWidth,
     secondaryExpanded: typeof raw.secondaryExpanded === "boolean" ? raw.secondaryExpanded : DEFAULTS.secondaryExpanded,
+    toolbarExpanded: typeof raw.toolbarExpanded === "boolean" ? raw.toolbarExpanded : DEFAULTS.toolbarExpanded,
     hidden: sections(raw.hidden, DEFAULTS.hidden),
     collapsed: sections(raw.collapsed, DEFAULTS.collapsed),
     sectionHeights: sanitizeHeights(raw.sectionHeights),
@@ -235,6 +241,14 @@ export class LayoutState {
     this.update({ secondaryExpanded: expanded });
   }
 
+  toggleToolbarExpanded(): void {
+    this.update({ toolbarExpanded: !this.snap.toolbarExpanded });
+  }
+
+  setToolbarExpanded(expanded: boolean): void {
+    this.update({ toolbarExpanded: expanded });
+  }
+
   /** Resizes a dock column within its safe bounds and window budget. */
   setColumnWidth(column: PanelColumn, px: number, windowWidth = Infinity, otherColumnWidth = 0): void {
     const next = clampColumnWidth(column, px, windowWidth, otherColumnWidth);
@@ -303,6 +317,7 @@ export class LayoutState {
       mainWidth: DEFAULTS.mainWidth,
       secondaryWidth: DEFAULTS.secondaryWidth,
       secondaryExpanded: DEFAULTS.secondaryExpanded,
+      toolbarExpanded: DEFAULTS.toolbarExpanded,
       hidden: DEFAULTS.hidden,
       collapsed: DEFAULTS.collapsed,
       sectionHeights: DEFAULTS.sectionHeights,
@@ -318,6 +333,7 @@ export class LayoutState {
       next.mainWidth === this.snap.mainWidth &&
       next.secondaryWidth === this.snap.secondaryWidth &&
       next.secondaryExpanded === this.snap.secondaryExpanded &&
+      next.toolbarExpanded === this.snap.toolbarExpanded &&
       sameList(next.hidden, this.snap.hidden) &&
       sameList(next.collapsed, this.snap.collapsed) &&
       sameHeights(next.sectionHeights, this.snap.sectionHeights) &&

@@ -24,6 +24,8 @@ type Props = {
   layoutSnap: LayoutData;
   onTogglePanel(): void;
   renderSection(id: SectionId): ReactNode;
+  /** Programmatic request to reveal/open a section (e.g. clicking the active swatch opens Color). */
+  openSectionReq?: { id: SectionId; seq: number } | null;
 };
 
 /**
@@ -33,11 +35,22 @@ type Props = {
  *   In compact mode, clicking a rail icon opens a clean tethered flyout panel; clicking « expands the
  *   entire column inline, and » compacts it back. Any section can be dragged or transferred between columns.
  */
-export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSection }: Props) {
+export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSection, openSectionReq = null }: Props) {
   const [flyout, setFlyout] = useState<SectionId | null>(null);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const secondaryRef = useRef<HTMLDivElement>(null);
   const { handlers, dragVisual } = useSectionDrag(layout, () => setFlyout(null));
+
+  useEffect(() => {
+    if (!openSectionReq) return;
+    const { id } = openSectionReq;
+    if (layout.getSnapshot().hidden.includes(id)) layout.toggleHidden(id);
+    if (layout.columnOf(id) === "secondary" && !layout.getSnapshot().secondaryExpanded) {
+      setFlyout(id);
+    } else {
+      layout.setCollapsed(id, false);
+    }
+  }, [openSectionReq, layout]);
 
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
@@ -57,8 +70,8 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
     if (activeFlyout === null) return;
     const onPointerDown = (e: PointerEvent) => {
       if (secondaryRef.current?.contains(e.target as Node)) return;
-      // Don't dismiss flyout if user clicks inside a top-layer modal dialog (e.g. Variable editor / Color picker).
-      if ((e.target as HTMLElement | null)?.closest?.("dialog, .context-menu")) return;
+      // Don't dismiss flyout if user clicks inside a top-layer modal dialog or toolbar paint controls.
+      if ((e.target as HTMLElement | null)?.closest?.("dialog, .context-menu, .toolbar-paint")) return;
       setFlyout(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {

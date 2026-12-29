@@ -140,7 +140,7 @@ describe("App shell", () => {
       await store.open(hub.path);
     });
 
-    const swatches = screen.getByRole("img", { name: "Relleno y trazo" });
+    const swatches = screen.getByRole("group", { name: "Relleno y trazo" });
     const fillEl = swatches.querySelector(".fill") as HTMLElement;
     const strokeEl = swatches.querySelector(".stroke") as HTMLElement;
 
