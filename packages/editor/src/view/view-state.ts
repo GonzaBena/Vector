@@ -29,7 +29,9 @@ export type ViewSnapshot = {
   activeArtboard: string | null;
   /** Snap to the page and to objects while dragging. */
   snap: boolean;
-  /** Snap to the grid (and draw it). */
+  /** Snap to the grid while dragging (independent of object/page snap and grid visibility). */
+  snapGrid: boolean;
+  /** Draw the grid on the canvas. */
   grid: boolean;
   /** User preferences (nudge steps, grid spacing). */
   prefs: PreferencesData;
@@ -112,6 +114,7 @@ export class ViewState {
       pageAnchor: "nw",
       activeArtboard: null,
       snap: true,
+      snapGrid: false,
       grid: false,
       prefs: prefs.getSnapshot(),
       layout: layout.getSnapshot(),
@@ -191,6 +194,10 @@ export class ViewState {
 
   toggleSnap(): void {
     this.update({ snap: !this.snap.snap });
+  }
+
+  toggleSnapGrid(): void {
+    this.update({ snapGrid: !this.snap.snapGrid });
   }
 
   toggleGrid(): void {

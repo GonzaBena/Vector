@@ -45,15 +45,24 @@ function setup(doc: VectorDocument, ids: string[]) {
   return { store, selection, view };
 }
 
-describe("snap toggle in the context bar", () => {
-  it("is a button that flips snap and dims when it is off", () => {
+describe("snap toggles in the context bar", () => {
+  it("has independent icon buttons for object/page snap and grid snap", () => {
     const { view } = setup(docWith([]), []);
-    const b = screen.getByRole("button", { name: "Ajustar a: objetos · página" });
-    expect(b.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(b);
+    const objSnap = screen.getByRole("button", { name: "Ajustar a objetos y página" });
+    const gridSnap = screen.getByRole("button", { name: "Ajustar a cuadrícula" });
+    expect(objSnap.getAttribute("aria-pressed")).toBe("true");
+    expect(gridSnap.getAttribute("aria-pressed")).toBe("false");
+    expect(gridSnap.className).toContain("off");
+
+    fireEvent.click(objSnap);
     expect(view.getSnapshot().snap).toBe(false);
-    expect(b.getAttribute("aria-pressed")).toBe("false");
-    expect(b.className).toContain("off");
+    expect(objSnap.getAttribute("aria-pressed")).toBe("false");
+    expect(objSnap.className).toContain("off");
+
+    fireEvent.click(gridSnap);
+    expect(view.getSnapshot().snapGrid).toBe(true);
+    expect(gridSnap.getAttribute("aria-pressed")).toBe("true");
+    expect(gridSnap.className).not.toContain("off");
   });
 });
 
@@ -527,9 +536,15 @@ describe("properties panel", () => {
   });
 });
 
-describe("document properties (nothing selected)", () => {
-  it("shows the name, the page size and the color mode", () => {
+describe("properties panel when nothing is selected vs artboard tool", () => {
+  it("renders empty when nothing is selected so it does not repeat the context bar", () => {
     setup(docWith([createRect()]), []);
+    expect(screen.queryByRole("group", { name: "Documento" })).toBeNull();
+  });
+
+  it("shows the name, page size and color mode when the artboard tool is active", () => {
+    const { view } = setup(docWith([createRect()]), []);
+    act(() => view.setTool("artboard"));
     const props = group("Documento");
     expect(within(props).getByText("Caja")).toBeTruthy();
     expect(within(props).getByText("210 × 297 mm")).toBeTruthy();
@@ -537,9 +552,10 @@ describe("document properties (nothing selected)", () => {
     expect(within(props).getByRole("button", { name: "CMYK" }).getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("changing the color mode warns that the conversion is approximate, then converts in one exec", async () => {
+  it("changing the color mode in artboard tool warns that the conversion is approximate, then converts in one exec", async () => {
     const rect = createRect();
-    const { store } = setup(docWith([rect]), []);
+    const { store, view } = setup(docWith([rect]), []);
+    act(() => view.setTool("artboard"));
     const props = group("Documento");
     fireEvent.click(within(props).getByRole("button", { name: "CMYK" }));
     expect(store.execs).toEqual([]);

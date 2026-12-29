@@ -38,7 +38,7 @@ describe("AlignSection", () => {
     expect((screen.getByLabelText("Alinear a") as HTMLSelectElement).value).toBe("selection");
   });
 
-  it("is disabled with fewer objects than it needs, but a single one can go to the page", () => {
+  it("is disabled with fewer objects than it needs, but a single one can align or distribute to the page", () => {
     const a = rect(0, 0);
     const b = rect(30, 0);
     setup([a, b], [a]);
@@ -46,7 +46,7 @@ describe("AlignSection", () => {
     expect(btn("Distribuir horizontalmente").disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Alinear a"), { target: { value: "page" } });
     expect(btn("Alinear a la izquierda").disabled).toBe(false);
-    expect(btn("Distribuir horizontalmente").disabled).toBe(true);
+    expect(btn("Distribuir horizontalmente").disabled).toBe(false);
   });
 
   it("one click is one edit that aligns the selection", async () => {
@@ -76,6 +76,17 @@ describe("AlignSection", () => {
     fireEvent.click(btn("Distribuir horizontalmente"));
     await waitFor(() => expect(store.execs).toHaveLength(1));
     expect(nodeBounds(store.doc, b.id)!.x).toBeCloseTo(50, 9);
+  });
+
+  it("distributes two objects across the page when Alinear a is Página", async () => {
+    const a = rect(0, 0, 20, 10);
+    const b = rect(30, 0, 20, 10);
+    const { store } = setup([a, b], [a, b]);
+    fireEvent.change(screen.getByLabelText("Alinear a"), { target: { value: "page" } });
+    fireEvent.click(btn("Distribuir horizontalmente"));
+    await waitFor(() => expect(store.execs).toHaveLength(1));
+    expect(nodeBounds(store.doc, a.id)!.x).toBeCloseTo(160 / 3, 9);
+    expect(nodeBounds(store.doc, b.id)!.x).toBeCloseTo((160 / 3) * 2 + 20, 9);
   });
 
   it("sends nothing when everything is already aligned", async () => {

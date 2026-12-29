@@ -39,6 +39,7 @@ const MENU_ENTRIES: Record<ActionMenu, Entry[]> = {
     ["view.rulers", "Reglas", "Ctrl+R", { checked: true }],
     ["view.grid", "Cuadrícula", "Ctrl+'"],
     ["view.snap", "Ajustar a objetos", "Ctrl+Shift+'"],
+    ["view.snapGrid", "Ajustar a cuadrícula"],
     ["view.panel", "Panel lateral", "F7", { checked: true }],
     ["view.agent", "Agente / Terminal", "Ctrl+J"],
   ],

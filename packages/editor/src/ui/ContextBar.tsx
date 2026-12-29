@@ -91,7 +91,7 @@ const GEOMETRY: Geometry[] = [
 export function ContextBar({ selection, measure, flows }: Props) {
   const store = useDocStore();
   const view = useView();
-  const { snap, tool, zoomMode, pageAnchor, activeArtboard } = useViewSnapshot();
+  const { snap, snapGrid, tool, zoomMode, pageAnchor, activeArtboard } = useViewSnapshot();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   const scope = useSyncExternalStore(selection.onChange, () => selection.scope);
@@ -339,29 +339,55 @@ export function ContextBar({ selection, measure, flows }: Props) {
         </div>
       )}
       <span style={{ flex: 1 }} />
-      <button
-        type="button"
-        className={snap ? "snap-toggle" : "snap-toggle off"}
-        aria-pressed={snap}
-        title={
-          snap
-            ? "Ajuste magnético activo (objetos, bordes, vértices, centros y página · Ctrl+Shift+') — Mantené Ctrl/Cmd al arrastrar para desactivarlo temporalmente"
-            : "Activar ajuste magnético con objetos y página (Ctrl+Shift+')"
-        }
-        onClick={() => view.toggleSnap()}
-      >
-        <svg className="snap-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path
-            d="M4 2.5v5.5a4 4 0 0 0 8 0V2.5M4 5.5h2.5M9.5 5.5H12"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path d="M4 2.5h2.5v3H4zM9.5 2.5H12v3H9.5z" fill="currentColor" opacity="0.25" />
-        </svg>
-        <span>Ajustar a: objetos · página</span>
-      </button>
+      <div className="snap-group" role="group" aria-label="Ajuste magnético">
+        <button
+          type="button"
+          className={snap ? "snap-toggle" : "snap-toggle off"}
+          aria-label="Ajustar a objetos y página"
+          aria-pressed={snap}
+          title={
+            snap
+              ? "Ajuste a objetos y página activo (Ctrl+Shift+') — Mantené Ctrl/Cmd al arrastrar para desactivarlo temporalmente"
+              : "Activar ajuste magnético a objetos y página (Ctrl+Shift+')"
+          }
+          onClick={() => view.toggleSnap()}
+        >
+          <svg className="snap-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M4 2.5v5.5a4 4 0 0 0 8 0V2.5M4 5.5h2.5M9.5 5.5H12"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path d="M4 2.5h2.5v3H4zM9.5 2.5H12v3H9.5z" fill="currentColor" opacity="0.25" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className={snapGrid ? "snap-toggle" : "snap-toggle off"}
+          aria-label="Ajustar a cuadrícula"
+          aria-pressed={snapGrid}
+          title={
+            snapGrid
+              ? "Ajuste a cuadrícula activo — Mantené Ctrl/Cmd al arrastrar para desactivarlo temporalmente"
+              : "Activar ajuste magnético a la cuadrícula"
+          }
+          onClick={() => view.toggleSnapGrid()}
+        >
+          <svg className="snap-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M2.5 5.5h11M2.5 10.5h11M5.5 2.5v11M10.5 2.5v11"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              opacity="0.7"
+            />
+            <circle cx="5.5" cy="5.5" r="1.4" fill="currentColor" />
+            <circle cx="10.5" cy="10.5" r="1.4" fill="currentColor" />
+          </svg>
+        </button>
+      </div>
     </div>
   );
 }

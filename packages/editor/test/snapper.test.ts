@@ -8,7 +8,7 @@ import { measureFrame } from "../src/tools/types";
 import { ViewState } from "../src/view/view-state";
 
 /** A page with one 10×10 mm rect at (50, 50); zoom as given. */
-function setup(zoom = 1, opts: { snap?: boolean; grid?: boolean } = {}) {
+function setup(zoom = 1, opts: { snap?: boolean; snapGrid?: boolean; grid?: boolean } = {}) {
   const doc = createDocument();
   const r = createRect({ id: "r", transform: { x: 50, y: 50, rotation: 0, scaleX: 1, scaleY: 1 } });
   doc.layers[0]!.children = [r];
@@ -16,15 +16,17 @@ function setup(zoom = 1, opts: { snap?: boolean; grid?: boolean } = {}) {
   view.viewport.setSize(1000, 800);
   view.viewport.zoom = zoom;
   if (opts.snap === false) view.toggleSnap();
+  if (opts.snapGrid) view.toggleSnapGrid();
   if (opts.grid) view.toggleGrid();
   const snapper = new Snapper(doc, [], view.viewport, view.getSnapshot(), measureFrame);
   return { snapper, mm: (px: number) => px / view.viewport.pxPerMm() };
 }
 
 describe("Snapper", () => {
-  it("defaults: snap on, grid off", () => {
+  it("defaults: snap on, snapGrid off, grid off", () => {
     const s = new ViewState().getSnapshot();
     expect(s.snap).toBe(true);
+    expect(s.snapGrid).toBe(false);
     expect(s.grid).toBe(false);
   });
 
@@ -55,18 +57,25 @@ describe("Snapper", () => {
     expect(r.guides).toContainEqual({ axis: "x", at: 50 });
   });
 
-  it("grid: 1 mm off a multiple of 5 does not snap at zoom 4, snaps at zoom 0.5, with no guide", () => {
+  it("snapGrid: 1 mm off a multiple of 5 does not snap at zoom 4, snaps at zoom 0.5, with no guide", () => {
     const p = { x: 21, y: 34 };
-    const close = setup(4, { grid: true }).snapper.point(p, { ctrl: false });
+    const close = setup(4, { snapGrid: true }).snapper.point(p, { ctrl: false });
     expect(close.p).toEqual(p);
-    const far = setup(0.5, { grid: true }).snapper.point(p, { ctrl: false });
+    const far = setup(0.5, { snapGrid: true }).snapper.point(p, { ctrl: false });
     expect(far.p).toEqual({ x: 20, y: 35 });
     expect(far.guides).toEqual([]);
   });
 
-  it("grid off: no grid snapping", () => {
+  it("snapGrid works independently even when object/page snap is off", () => {
     const p = { x: 21, y: 34 };
-    expect(setup(0.5).snapper.point(p, { ctrl: false }).p).toEqual(p);
+    const res = setup(0.5, { snap: false, snapGrid: true }).snapper.point(p, { ctrl: false });
+    expect(res.p).toEqual({ x: 20, y: 35 });
+    expect(res.guides).toEqual([]);
+  });
+
+  it("snapGrid off: no grid snapping even when visual grid is shown", () => {
+    const p = { x: 21, y: 34 };
+    expect(setup(0.5, { grid: true }).snapper.point(p, { ctrl: false }).p).toEqual(p);
   });
 });
 

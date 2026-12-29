@@ -468,16 +468,23 @@ label:has(> input:disabled) {
   align-items: center;
   gap: 6px;
 }
+.contextbar .snap-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .contextbar .snap-toggle {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   font: inherit;
   color: var(--text);
   background: rgba(76, 141, 255, 0.14);
   border: 1px solid rgba(76, 141, 255, 0.36);
-  padding: 2px 8px;
+  width: 26px;
   height: 24px;
+  padding: 0;
   border-radius: 5px;
   cursor: pointer;
 }

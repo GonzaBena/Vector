@@ -114,11 +114,34 @@ describe("distributeCommands", () => {
     expect(box(out, b.id).y).toBeCloseTo(30, 9);
   });
 
-  it("needs three objects", () => {
+  it("needs three objects when distributing to selection", () => {
     const a = rect(0, 0, 10, 10);
     const b = rect(50, 0, 10, 10);
     const doc = docWith(a, b);
     expect(distributeCommands(doc, [a.id, b.id], "hspace")).toEqual([]);
+  });
+
+  it("distributes evenly across the page with equal margins for 1, 2 or more objects", () => {
+    const a = rect(0, 0, 20, 10);
+    const b = rect(30, 0, 20, 10);
+    const c = rect(70, 0, 20, 10);
+    const doc = docWith(a, b, c); // page is 200x100
+
+    const single = run(doc, distributeCommands(doc, [a.id], "hspace", "page"));
+    expect(box(single, a.id).x).toBeCloseTo(90, 9);
+
+    const pair = run(doc, distributeCommands(doc, [a.id, b.id], "hspace", "page"));
+    expect(box(pair, a.id).x).toBeCloseTo(160 / 3, 9);
+    expect(box(pair, b.id).x).toBeCloseTo(160 / 3 + 20 + 160 / 3, 9);
+
+    const triple = run(doc, distributeCommands(doc, [c.id, a.id, b.id], "hspace", "page"));
+    expect(box(triple, a.id).x).toBeCloseTo(35, 9);
+    expect(box(triple, b.id).x).toBeCloseTo(90, 9);
+    expect(box(triple, c.id).x).toBeCloseTo(145, 9);
+
+    const vertical = run(doc, distributeCommands(doc, [a.id, b.id], "vspace", "page"));
+    expect(box(vertical, a.id).y).toBeCloseTo(80 / 3, 9);
+    expect(box(vertical, b.id).y).toBeCloseTo(80 / 3 + 10 + 80 / 3, 9);
   });
 
   it("does not move locked objects, and counts only the ones it can move", () => {

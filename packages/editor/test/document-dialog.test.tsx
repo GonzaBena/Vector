@@ -21,21 +21,24 @@ function mount(nodes: SceneNode[] = [], opts: { width?: number; height?: number;
   return { store };
 }
 
-describe("DocumentDialog and compact sidebar document summary", () => {
-  it("shows a compact summary card in the sidebar and opens the modal from Editar documento", () => {
+describe("DocumentDialog and sidebar document properties", () => {
+  it("keeps PropertiesPanel empty with no selection and opens the modal from ContextBar (and shows DocumentProps in artboard tool)", () => {
     mount();
-    const docGroup = screen.getByRole("group", { name: "Documento" });
-    expect(docGroup.textContent).toContain("Caja");
-    expect(docGroup.textContent).toContain("297 × 210 mm");
-    expect(docGroup.textContent).toContain("RGB");
+    expect(screen.queryByRole("group", { name: "Documento" })).toBeNull();
 
-    fireEvent.click(within(docGroup).getByRole("button", { name: "Editar documento…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Editar documento" }));
     const dialog = screen.getByRole("dialog", { name: "Propiedades del documento" });
     expect(dialog.getAttribute("closedby")).toBe("any");
 
     // Closing via the header X button dismisses the modal cleanly.
     fireEvent.click(within(dialog).getByRole("button", { name: "Salir del diálogo" }));
     expect(screen.queryByRole("dialog", { name: "Propiedades del documento" })).toBeNull();
+
+    // Switching to Artboard tool reveals DocumentProps in the sidebar.
+    fireEvent.click(screen.getByRole("button", { name: "Mesa de trabajo (Shift+O)" }));
+    const docGroup = screen.getByRole("group", { name: "Documento" });
+    expect(docGroup.textContent).toContain("Caja");
+    expect(docGroup.textContent).toContain("297 × 210 mm");
   });
 
   it("opens from ContextBar, applies preset + flip + anchor + color mode conversion", async () => {

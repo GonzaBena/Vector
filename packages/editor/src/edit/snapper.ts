@@ -39,8 +39,9 @@ export function hasSnapVisuals(v: SnapVisuals | undefined): v is SnapVisuals {
  * Snapping for one gesture: the targets (the page's edges and center, visible ruler guides,
  * object edges/centers, boxes for equal spacing, and real geometric corners/midpoints/edges —
  * including children inside groups and rotated shapes) are computed once on creation.
- * Tolerance is `SNAP_PX` screen px at the viewport of that moment. Nothing snaps when `view.snap`
- * is off or Ctrl/Cmd is held; the grid pulls only when `view.grid` is on (and adds no guide).
+ * Tolerance is `SNAP_PX` screen px at the viewport of that moment. Nothing snaps when both
+ * `view.snap` and `view.snapGrid` are off or Ctrl/Cmd is held; objects/page/guides pull when
+ * `view.snap` is on, and the grid pulls independently when `view.snapGrid` is on (with no guide).
  */
 export class Snapper {
   private readonly targets: SnapLines;
@@ -49,10 +50,10 @@ export class Snapper {
   private readonly on: boolean;
 
   constructor(doc: VectorDocument, exclude: string[], viewport: Viewport, view: ViewSnapshot, measureText: MeasureText, scope: string | null = null) {
-    this.on = view.snap;
+    this.on = view.snap || view.snapGrid;
     this.targets = view.snap ? snapTargets(doc, exclude, measureText, scope, { includeGuides: view.guides }) : { x: [], y: [] };
     this.tol = SNAP_PX / viewport.pxPerMm();
-    this.grid = view.grid ? (view.prefs?.gridMm ?? GRID_MM) : undefined;
+    this.grid = view.snapGrid ? (view.prefs?.gridMm ?? GRID_MM) : undefined;
   }
 
   point(p: Point, e: { ctrl: boolean }): SnapPointResult {

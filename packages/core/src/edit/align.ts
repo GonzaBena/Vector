@@ -81,21 +81,44 @@ export function alignCommands(
 }
 
 /**
- * Spaces three or more objects so the gaps between neighbours are equal, keeping the first and the
- * last one (by position) in place. Locked and hidden objects are left out. Fewer than three gives `[]`.
+ * Spaces objects evenly along the horizontal or vertical axis:
+ * - `to = "selection"` (default): needs three or more objects; keeps the first and the last one
+ *   (by position) in place and makes the gaps between neighbors equal.
+ * - `to = "page"`: distributes one or more objects evenly across the page (`doc.page`) with equal
+ *   margins and inter-object gaps.
+ * Locked and hidden objects are left out.
  */
 export function distributeCommands(
   doc: VectorDocument,
   ids: readonly string[],
   mode: DistributeMode,
-  measureText?: Measure,
+  toOrMeasure?: AlignTo | Measure,
+  measureArg?: Measure,
 ): Command[] {
+  const to: AlignTo = typeof toOrMeasure === "string" ? toOrMeasure : "selection";
+  const measureText = typeof toOrMeasure === "function" ? toOrMeasure : measureArg;
   const items = movable(doc, ids, measureText);
-  if (items.length < 3) return [];
+  if (items.length === 0) return [];
   const h = mode === "hspace";
   const start = (i: Item) => (h ? i.box.x : i.box.y);
   const size = (i: Item) => (h ? i.box.width : i.box.height);
   const sorted = [...items].sort((a, b) => start(a) - start(b));
+
+  if (to === "page") {
+    const pageSpan = h ? doc.page.width : doc.page.height;
+    const total = sorted.reduce((sum, i) => sum + size(i), 0);
+    const gap = (pageSpan - total) / (sorted.length + 1);
+    let at = gap;
+    const deltas: { id: string; dx: number; dy: number }[] = [];
+    for (const item of sorted) {
+      const d = at - start(item);
+      deltas.push(h ? { id: item.id, dx: d, dy: 0 } : { id: item.id, dx: 0, dy: d });
+      at += size(item) + gap;
+    }
+    return moves(doc, deltas);
+  }
+
+  if (sorted.length < 3) return [];
   const first = sorted[0]!;
   const last = sorted[sorted.length - 1]!;
   const span = start(last) + size(last) - start(first);

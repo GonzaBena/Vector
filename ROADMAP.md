@@ -6,7 +6,6 @@ Editor vectorial local-first (estilo Illustrator) con colaboración IA vía MCP,
 
 | Etapa | Qué incluye | Estado |
 |---|---|---|
-| **Plan 5 — Pulido de UI y flujo diario** | Propiedades vacío sin selección, nuevos iconos de herramientas (incl. Pluma), snap compacto (imán objetos/página + imán cuadrícula independiente) y Distribuir según selección u hoja | ⏳ Planificado |
 | **Plan 6 — Relleno/Trazo interactivo, Modos de dibujo y Panel de Color/Paletas** | Widget estilo Illustrator en la toolbar (activo, swap, B/N, sólido/degradado/ninguno, dibujar adelante/atrás/dentro) + sección Color & Paletas con picker circular/rectangular/triangular y HEX/RGB/HSL/CMYK | ⏳ Planificado |
 | **Plan 7 — Modos de fusión (Blend Modes)** | Modos de fusión en capas y objetos (Multiplicar, Aclarar/Trama, Superponer, Diferencia, etc.) en Canvas 2D, SVG, PDF (`/ExtGState`), UI y MCP | ⏳ Planificado |
 | **Plan 8 — Herramientas de dibujo libre, selección y medición** | Pincel vectorial (`B`), Selección por Lazo (`Q`), Goma/Borrador (`Shift+E`) y Herramienta de Medidas (estilo Illustrator) | ⏳ Planificado |
@@ -16,12 +15,6 @@ Editor vectorial local-first (estilo Illustrator) con colaboración IA vía MCP,
 ---
 
 ## Detalle por etapa
-
-### Plan 5 — Pulido de UI y flujo diario
-1. **Propiedades sin selección:** dejar la sección `Propiedades` vacía (sin repetir los datos del documento/hoja que ya muestra la barra de contexto superior) cuando no hay objetos seleccionados.
-2. **Renovación de iconos de herramientas:** mejorar el set de iconos de la barra de herramientas (`Toolbar.tsx`) con un trazo consistente y más reconocible, reemplazando especialmente el icono de **Pluma** (actualmente un rombo) por una punta de pluma clásica.
-3. **Snap compacto + ajuste a cuadrícula independiente:** resumir `"Ajustar a: objetos · página"` a un botón compacto con icono de **imán**, y agregar un segundo botón independiente con icono para **ajustar a la cuadrícula (grid)**.
-4. **Distribuir según selección u hoja:** extender `distributeCommands` en `@vector/core` y `AlignSection.tsx` para que la distribución horizontal y vertical respete el selector **Según selección / Según hoja** (permitiendo distribuir elementos tanto entre sí como respecto a la mesa/hoja activa).
 
 ### Plan 6 — Widget Relleno/Trazo interactivo, Modos de dibujo y Panel de Color/Paletas
 1. **Control interactivo Relleno / Trazo en la toolbar (abajo-izquierda, estilo Illustrator):**

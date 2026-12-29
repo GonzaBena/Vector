@@ -69,21 +69,22 @@ export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   if (doc === null) return <div className="props" />;
-  const nodes = ids.flatMap((id) => findNode(doc, id)?.node ?? []);
-  if (viewSnap?.tool === "artboard" || nodes.length === 0) {
+  if (viewSnap?.tool === "artboard") {
     return (
       <DocumentProps
         doc={doc}
         store={store}
         view={view}
         flows={flows}
-        tool={viewSnap?.tool ?? "select"}
-        viewAnchor={viewSnap?.pageAnchor}
-        viewActive={viewSnap?.activeArtboard}
+        tool={viewSnap.tool}
+        viewAnchor={viewSnap.pageAnchor}
+        viewActive={viewSnap.activeArtboard}
         measure={measure?.current ?? measureFrame}
       />
     );
   }
+  const nodes = ids.flatMap((id) => findNode(doc, id)?.node ?? []);
+  if (nodes.length === 0) return <div className="props props-empty" />;
   // Keyed by the selection: local state (the radius link, a slider drag) starts over with it.
   return (
     <SelectionProps

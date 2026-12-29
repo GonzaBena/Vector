@@ -89,6 +89,14 @@ export function registerViewActions(r: ActionRegistry): void {
       run: ({ view }) => view.toggleSnap(),
     },
     {
+      id: "view.snapGrid",
+      label: "Ajustar a cuadrícula",
+      menu: "ver",
+      enabled: () => true,
+      checked: (s) => s.view.snapGrid,
+      run: ({ view }) => view.toggleSnapGrid(),
+    },
+    {
       id: "view.panel",
       label: "Panel lateral",
       menu: "ver",

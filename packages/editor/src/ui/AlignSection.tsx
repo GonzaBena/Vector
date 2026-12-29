@@ -104,6 +104,7 @@ export function AlignSection({ selection, measure }: Props) {
   const measureText = measure?.current ?? measureFrame;
   const count = doc === null ? 0 : alignTargets(doc, ids, measureText).length;
   const canAlign = count >= (to === "page" ? 1 : 2);
+  const canDistribute = count >= (to === "page" ? 1 : 3);
   const canPathfinder = doc !== null && canBoolean(doc, ids);
 
   const runPathfinder = (op: BooleanOp, label: string) => {
@@ -153,8 +154,8 @@ export function AlignSection({ selection, measure }: Props) {
                 className="btn icon-btn"
                 aria-label={label}
                 title={label}
-                disabled={count < 3}
-                onClick={() => void execGuardedEdit(store, (d) => distributeCommands(d, selection.ids, mode, measureText), "Distribuir")}
+                disabled={!canDistribute}
+                onClick={() => void execGuardedEdit(store, (d) => distributeCommands(d, selection.ids, mode, to, measureText), "Distribuir")}
               >
                 <Icon d={icon} />
               </button>

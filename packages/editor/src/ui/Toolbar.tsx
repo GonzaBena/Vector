@@ -43,31 +43,74 @@ const swatchClass = (base: string, v: SwatchValue | undefined): string =>
   [base, v?.kind === "none" && "none", v?.kind === "mixed" && "mixed"].filter(Boolean).join(" ");
 
 const svg = (children: ReactNode) => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+  <svg
+    width="18"
+    height="18"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.75"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
     {children}
   </svg>
 );
 
 /** In design order; `null` is a separator. */
 const TOOLS: (Tool | null)[] = [
-  { id: "select", label: "Seleccionar (V)", letter: "V", icon: svg(<path d="M5 3l14 8-6 2-3 6z" />) },
-  { id: "nodes", label: "Nodos (A)", letter: "A", icon: svg(<path d="M5 3l14 8-6 2-3 6z" fill="currentColor" />) },
+  {
+    id: "select",
+    label: "Seleccionar (V)",
+    letter: "V",
+    icon: svg(<path d="M5.5 3.5l12 8.2-5.4 1.3-2.5 5.3z" fill="currentColor" strokeWidth="1.4" />),
+  },
+  {
+    id: "nodes",
+    label: "Nodos (A)",
+    letter: "A",
+    icon: svg(
+      <>
+        <path d="M5.5 3.5l11 7.6-4.9 1.2-2.3 4.8z" />
+        <rect x="15.5" y="15.5" width="4.5" height="4.5" rx="0.6" />
+      </>,
+    ),
+  },
   null,
-  { id: "rect", label: "Rectángulo (M)", letter: "M", icon: svg(<rect x="4" y="6" width="16" height="12" rx="1" />) },
-  { id: "ellipse", label: "Elipse (L)", letter: "L", icon: svg(<ellipse cx="12" cy="12" rx="8" ry="6" />) },
-  { id: "line", label: "Línea (\\)", letter: "\\", icon: svg(<path d="M5 19L19 5" />) },
+  { id: "rect", label: "Rectángulo (M)", letter: "M", icon: svg(<rect x="3.75" y="5.5" width="16.5" height="13" rx="1.5" />) },
+  { id: "ellipse", label: "Elipse (L)", letter: "L", icon: svg(<ellipse cx="12" cy="12" rx="8.5" ry="6.5" />) },
+  {
+    id: "line",
+    label: "Línea (\\)",
+    letter: "\\",
+    icon: svg(
+      <>
+        <path d="M5.5 18.5L18.5 5.5" />
+        <circle cx="5.5" cy="18.5" r="1.6" fill="currentColor" stroke="none" />
+        <circle cx="18.5" cy="5.5" r="1.6" fill="currentColor" stroke="none" />
+      </>,
+    ),
+  },
   {
     id: "pen",
     label: "Pluma (P)",
     letter: "P",
     icon: svg(
       <>
-        <path d="M12 3l6 9-6 9-6-9z" />
-        <circle cx="12" cy="12" r="1.5" />
+        <path d="M15.7 2.8l5.5 5.5-2.3 2.3-5.5-5.5z" />
+        <path d="M18 10.5l-1.5 6.8L3.5 20.5l3.2-13 6.8-1.5" />
+        <path d="M3.5 20.5l6.8-6.8" />
+        <circle cx="11.5" cy="12.5" r="1.6" />
       </>,
     ),
   },
-  { id: "text", label: "Texto (T)", letter: "T", icon: svg(<path d="M5 6V4h14v2M12 4v16M9 20h6" />) },
+  {
+    id: "text",
+    label: "Texto (T)",
+    letter: "T",
+    icon: svg(<path d="M5 6.5V4.5h14v2M12 4.5v15M8.5 19.5h7" />),
+  },
   null,
   {
     id: "artboard",
@@ -75,8 +118,8 @@ const TOOLS: (Tool | null)[] = [
     letter: "⇧O",
     icon: svg(
       <>
-        <rect x="6" y="6" width="12" height="12" />
-        <path d="M6 2v4M18 2v4M2 6h4M2 18h4M18 6h4M18 18h4M6 18v4M18 18v4" />
+        <rect x="6" y="6" width="12" height="12" rx="0.6" />
+        <path d="M6 2.5v1.8M18 2.5v1.8M6 19.7v1.8M18 19.7v1.8M2.5 6h1.8M19.7 6h1.8M2.5 18h1.8M19.7 18h1.8" />
       </>,
     ),
   },
@@ -85,7 +128,7 @@ const TOOLS: (Tool | null)[] = [
     label: "Mano (H o espacio)",
     letter: "H",
     icon: svg(
-      <path d="M8 12V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6a1.5 1.5 0 013 0v7a7 7 0 01-7 7 6 6 0 01-5-3l-2.5-4a1.5 1.5 0 012.5-1.6L8 15" />,
+      <path d="M18 11V6.5a1.5 1.5 0 0 0-3 0V10M15 10V4.5a1.5 1.5 0 0 0-3 0V10M12 10V5.5a1.5 1.5 0 0 0-3 0v6.2l-1.7-1.7a1.5 1.5 0 0 0-2.1 2.1l3.6 4.7A5.5 5.5 0 0 0 13.2 20H14a6 6 0 0 0 6-6v-3a1.5 1.5 0 0 0-2 0z" />,
     ),
   },
   {
@@ -94,8 +137,8 @@ const TOOLS: (Tool | null)[] = [
     letter: "Z",
     icon: svg(
       <>
-        <circle cx="10.5" cy="10.5" r="6" />
-        <path d="M15 15l5 5" />
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="M15.3 15.3L20.5 20.5" />
       </>,
     ),
   },
