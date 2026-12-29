@@ -70,8 +70,8 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
     if (activeFlyout === null) return;
     const onPointerDown = (e: PointerEvent) => {
       if (secondaryRef.current?.contains(e.target as Node)) return;
-      // Don't dismiss flyout if user clicks inside a top-layer modal dialog or toolbar paint controls.
-      if ((e.target as HTMLElement | null)?.closest?.("dialog, .context-menu, .toolbar-paint")) return;
+      // Don't dismiss flyout if user clicks inside a top-layer modal dialog, portaled effect menu, or toolbar paint controls.
+      if ((e.target as HTMLElement | null)?.closest?.("dialog, .context-menu, .toolbar-paint, .fx-add-menu")) return;
       setFlyout(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -265,11 +265,12 @@ export function SideDock({ visible, layout, layoutSnap, onTogglePanel, renderSec
             <section
               ref={flyoutPresence.ref}
               className="dock-flyout"
+              data-section={flyoutPresence.present}
               aria-label={SECTION_LABELS[flyoutPresence.present]}
               data-closing={flyoutPresence.closing ? "" : undefined}
               aria-hidden={flyoutPresence.closing || undefined}
               inert={flyoutPresence.closing || undefined}
-              style={{ width: flyoutWidth }}
+              style={{ width: flyoutPresence.present === "efectos" ? Math.max(flyoutWidth, 292) : flyoutWidth }}
             >
               <div className="dock-flyout-head">
                 <span className="section-icon" aria-hidden="true">

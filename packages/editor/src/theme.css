@@ -2248,6 +2248,51 @@ select.vin {
   display: flex;
   flex-direction: column;
 }
+.layers-blend-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.015);
+  flex: none;
+}
+.layers-blend-lbl {
+  font-size: 11px;
+  color: var(--text-dim);
+  flex: none;
+}
+.layers-blend-select,
+.blend-select {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  font-size: 11px;
+}
+.blend-select {
+  width: 100%;
+}
+.blend-select-lg {
+  width: 100%;
+  height: 30px;
+  font-size: 12.5px;
+  padding: 0 8px;
+}
+.effects-panel-empty {
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 4px 2px;
+}
+.layer-blend-badge {
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: rgba(76, 141, 255, 0.16);
+  color: var(--accent-soft);
+  white-space: nowrap;
+  flex: none;
+}
 .layers-head {
   padding: 10px 12px 6px;
   display: flex;
@@ -6061,11 +6106,9 @@ dialog.dlg.color-dlg[open]::backdrop {
   font-size: 11px;
 }
 .fx-add-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 40;
-  min-width: 180px;
+  position: fixed;
+  z-index: 80;
+  min-width: 196px;
 }
 .fx-empty-note {
   font-size: 11.5px;
@@ -6157,6 +6200,8 @@ dialog.dlg.color-dlg[open]::backdrop {
   margin-top: 8px;
   padding: 6px;
   gap: 5px;
+  min-width: 250px;
+  box-sizing: border-box;
 }
 .fx-lib-head {
   display: flex;

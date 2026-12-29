@@ -28,6 +28,7 @@ import { EmptyState } from "./ui/EmptyState";
 import { AlignSection } from "./ui/AlignSection";
 import { AgentSidebar } from "./ui/AgentSidebar";
 import { ColorPanel } from "./ui/ColorPanel";
+import { EffectsPanel } from "./ui/EffectsPanel";
 import { HistoryPanel } from "./ui/HistoryPanel";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
@@ -40,6 +41,7 @@ import {
 } from "./ui/native-menu";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { SideDock } from "./ui/SideDock";
+import { TransparencyPanel } from "./ui/TransparencyPanel";
 import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
 import { FloatingToolbar } from "./ui/floating/FloatingToolbar";
@@ -391,6 +393,8 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
             renderSection={(id) => {
               if (id === "capas") return <LayersPanel selection={selection} registry={actions} />;
               if (id === "propiedades") return <PropertiesPanel selection={selection} measure={measure} fonts={fonts} flows={flows} />;
+              if (id === "transparencia") return <TransparencyPanel selection={selection} />;
+              if (id === "efectos") return <EffectsPanel selection={selection} flows={flows} />;
               if (id === "color") return <ColorPanel selection={selection} />;
               if (id === "paletas") return <PalettesPanel selection={selection} />;
               if (id === "alinear") return <AlignSection selection={selection} measure={measure} />;

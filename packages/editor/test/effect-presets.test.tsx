@@ -18,6 +18,7 @@ import { Selection } from "../src/edit/selection";
 import type { EffectPresetsApi } from "../src/net/api";
 import { EffectsDialog } from "../src/ui/dialogs/EffectsDialog";
 import { setEffectPresetsApiForTest } from "../src/ui/effect-presets-store";
+import { EffectsPanel } from "../src/ui/EffectsPanel";
 import { PropertiesPanel } from "../src/ui/PropertiesPanel";
 import { FakeDocStore } from "./fake-doc-store";
 
@@ -77,7 +78,7 @@ describe("Saved Effect Presets Library UI", () => {
 
     render(
       <DocStoreContext.Provider value={store as unknown as DocStore}>
-        <PropertiesPanel selection={selection} />
+        <EffectsPanel selection={selection} />
       </DocStoreContext.Provider>,
     );
     await settle();

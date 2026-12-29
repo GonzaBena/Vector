@@ -21,6 +21,20 @@ export function SectionIcon({ id, size = 14 }: { id: SectionId; size?: number })
           <circle cx="6.5" cy="11.8" r="1.5" fill="var(--panel-bg)" />
         </svg>
       );
+    case "transparencia":
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
+          <circle cx="6.3" cy="8" r="4.1" />
+          <circle cx="9.7" cy="8" r="4.1" fill="currentColor" fillOpacity="0.24" />
+        </svg>
+      );
+    case "efectos":
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
+          <path d="M12.5 11.3v2.4M11.3 12.5h2.4" />
+        </svg>
+      );
     case "color":
       return (
         <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

@@ -33,6 +33,7 @@ export interface Render2DContext {
   lineDashOffset?: number;
   setLineDash(segments: number[]): void;
   globalAlpha: number;
+  globalCompositeOperation?: string;
   filter?: string;
 
   createLinearGradient?(x0: number, y0: number, x1: number, y1: number): { addColorStop(offset: number, color: string): void };

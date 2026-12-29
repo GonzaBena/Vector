@@ -37,11 +37,11 @@ import { cmykToRgb, rgbToCmyk, type Color } from "../color";
 import { subpathsBounds } from "../geometry/bounds";
 import { applyToPoint, fromTransform, IDENTITY, invert, multiply, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
-import type { Artboard, Gradient, GroupNode, ImageNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
+import type { Artboard, BlendMode, Gradient, GroupNode, ImageNode, Layer, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import type { TextLayout } from "../text/layout";
 import { hasActiveEffects } from "../render/effects";
 import { linearGradientCoords, radialGradientCoords, sortedStops } from "../render/gradient";
-import { needsIsolation } from "../render/isolation";
+import { isBlended, needsIsolation } from "../render/isolation";
 import { resolveDocument } from "../variables/resolve";
 import {
   attachOutputIntent,
@@ -154,15 +154,40 @@ function pushPath(outline: Subpath[], ctx: Ctx): void {
 
 const hasSegments = (outline: Subpath[]): boolean => outline.some((s) => s.length > 0);
 
-/** Sets the absolute fill/stroke alpha; skipped when fully opaque. */
-function pushOpacity(ca: number, CA: number, ctx: Ctx): void {
+const PDF_BLEND_MODE: Record<BlendMode, string> = {
+  normal: "Normal",
+  multiply: "Multiply",
+  screen: "Screen",
+  overlay: "Overlay",
+  darken: "Darken",
+  lighten: "Lighten",
+  "color-dodge": "ColorDodge",
+  "color-burn": "ColorBurn",
+  "hard-light": "HardLight",
+  "soft-light": "SoftLight",
+  difference: "Difference",
+  exclusion: "Exclusion",
+  hue: "Hue",
+  saturation: "Saturation",
+  color: "Color",
+  luminosity: "Luminosity",
+};
+
+/** Sets the absolute fill/stroke alpha and optional PDF 1.4 blend mode; skipped when fully opaque & Normal. */
+function pushOpacity(ca: number, CA: number, ctx: Ctx, blendMode?: BlendMode): void {
   const f = alpha(ca);
   const s = alpha(CA);
-  if (f === 1 && s === 1) return;
-  const key = `${f} ${s}`;
+  const bm = blendMode ? PDF_BLEND_MODE[blendMode] : "Normal";
+  if (f === 1 && s === 1 && bm === "Normal") return;
+  const key = bm === "Normal" ? `${f} ${s}` : `${f} ${s} ${bm}`;
   let name = ctx.gstates.get(key);
   if (!name) {
-    const dict = ctx.pdf.context.obj({ Type: "ExtGState", ca: f, CA: s });
+    const dict = ctx.pdf.context.obj({
+      Type: "ExtGState",
+      ca: f,
+      CA: s,
+      ...(bm !== "Normal" ? { BM: PDFName.of(bm) } : {}),
+    });
     name = ctx.page.node.newExtGState("GS", dict);
     ctx.gstates.set(key, name);
   }
@@ -466,22 +491,41 @@ async function renderNode(node: SceneNode, ctx: Ctx, opacity: number): Promise<v
   if (hasActiveEffects(node)) {
     const raster = ctx.opts.effectRasters?.get(node.id);
     if (raster) {
-      await drawEffectRaster(raster, own, ctx);
+      if (isBlended(node.blendMode)) {
+        ctx.ops.push(pushGraphicsState());
+        pushOpacity(1, 1, ctx, node.blendMode);
+        await drawEffectRaster(raster, own, ctx);
+        ctx.ops.push(popGraphicsState());
+      } else {
+        await drawEffectRaster(raster, own, ctx);
+      }
       ctx.ctm = ctm;
       return;
     }
   }
-  if (needsIsolation(node, ctx.opts.includeReferences ?? false)) await isolate(node, ctx, own);
-  else await drawNode(node, ctx, own);
+  if (needsIsolation(node, ctx.opts.includeReferences ?? false)) {
+    await isolate(node, ctx, own);
+  } else if (isBlended(node.blendMode)) {
+    ctx.ops.push(pushGraphicsState());
+    pushOpacity(1, 1, ctx, node.blendMode);
+    await drawNode(node, ctx, own);
+    ctx.ops.push(popGraphicsState());
+  } else {
+    await drawNode(node, ctx, own);
+  }
   ctx.ctm = ctm;
 }
 
 /**
- * Paints the node as one piece: its operators, opaque but for color alphas, go into a form
- * XObject that is an isolated, non-knockout transparency group, painted at `own` with `gs` + `Do`.
- * The group has no /CS, so it blends in the page's color space: CMYK stays CMYK.
+ * Paints `drawInner` as one isolated, non-knockout PDF transparency group Form XObject,
+ * composited at `own` opacity and optional `blendMode` (`/BM`).
  */
-async function isolate(node: SceneNode, ctx: Ctx, own: number): Promise<void> {
+async function isolateForm(
+  drawInner: () => Promise<void>,
+  ctx: Ctx,
+  own: number,
+  blendMode?: BlendMode,
+): Promise<void> {
   if (own <= 0) return;
   let toUser: Matrix;
   try {
@@ -491,7 +535,7 @@ async function isolate(node: SceneNode, ctx: Ctx, own: number): Promise<void> {
   }
   const outer = ctx.ops;
   ctx.ops = [];
-  await drawNode(node, ctx, 1);
+  await drawInner();
   const inner = ctx.ops;
   ctx.ops = outer;
   // BBox: the page box in the form's space (the current user space).
@@ -513,8 +557,33 @@ async function isolate(node: SceneNode, ctx: Ctx, own: number): Promise<void> {
   });
   const name = ctx.page.node.newXObject("Fm", context.register(form));
   ctx.ops.push(pushGraphicsState());
-  pushOpacity(own, own, ctx);
+  pushOpacity(own, own, ctx, blendMode);
   ctx.ops.push(drawObject(name), popGraphicsState());
+}
+
+/**
+ * Paints the node as one piece: its operators, opaque but for color alphas, go into a form
+ * XObject that is an isolated, non-knockout transparency group, painted at `own` with `gs` + `Do`.
+ * The group has no /CS, so it blends in the page's color space: CMYK stays CMYK.
+ */
+async function isolate(node: SceneNode, ctx: Ctx, own: number): Promise<void> {
+  await isolateForm(() => drawNode(node, ctx, 1), ctx, own, node.blendMode);
+}
+
+/** Paints a blended layer as an isolated transparency group so children blend normally before the layer blends. */
+async function renderLayer(layer: Layer, ctx: Ctx): Promise<void> {
+  if (!isBlended(layer.blendMode)) {
+    for (const n of layer.children) await renderNode(n, ctx, 1);
+    return;
+  }
+  await isolateForm(
+    async () => {
+      for (const n of layer.children) await renderNode(n, ctx, 1);
+    },
+    ctx,
+    1,
+    layer.blendMode,
+  );
 }
 
 /** Draws a visible node with `own` as its whole opacity. */
@@ -701,7 +770,7 @@ export async function exportPdf(doc: VectorDocument, opts: ExportOptions): Promi
     pushMatrix([PT_PER_MM, 0, 0, -PT_PER_MM, (m.left - a.x) * PT_PER_MM, mediaH + (a.y - m.top) * PT_PER_MM], ctx);
     for (const layer of resolved.layers) {
       if (!layer.visible) continue;
-      for (const n of layer.children) await renderNode(n, ctx, 1);
+      await renderLayer(layer, ctx);
     }
     if (m.cropMarks) {
       // Content runs inside its own q…Q so the marks are drawn in plain page space, on top.

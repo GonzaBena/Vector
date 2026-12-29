@@ -9,6 +9,7 @@ import { buildPlaceVariableCommands, VARIABLE_DRAG_MIME } from "../src/edit/plac
 import { Selection } from "../src/edit/selection";
 import { measureFrame } from "../src/tools/types";
 import { PropertiesPanel } from "../src/ui/PropertiesPanel";
+import { TransparencyPanel } from "../src/ui/TransparencyPanel";
 import { VariablesPanel } from "../src/ui/VariablesPanel";
 import { FakeDocStore } from "./fake-doc-store";
 
@@ -38,6 +39,7 @@ function setup(nodes: SceneNode[], ids: string[] = [], variables: Variable[] = V
   render(
     <DocStoreContext.Provider value={store as unknown as DocStore}>
       <PropertiesPanel selection={selection} measure={{ current: measureFrame }} />
+      <TransparencyPanel selection={selection} />
       <VariablesPanel flows={flows as unknown as FileFlows} selection={selection} />
     </DocStoreContext.Provider>,
   );

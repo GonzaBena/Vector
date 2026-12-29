@@ -23,6 +23,7 @@ import {
   isEditable,
   reparentCommands,
   ungroupCommands,
+  type BlendMode,
   type Command,
   type GroupNode,
   type Layer,
@@ -52,6 +53,7 @@ import {
 import { Dialog } from "./dialogs/Dialog";
 import { Field } from "./Field";
 import { LABEL_COLORS } from "./label-colors";
+import { BLEND_MODE_GROUPS, BLEND_MODE_LABELS } from "./blend-modes";
 import { LayerThumb } from "./LayerThumb";
 
 type Props = { selection: Selection; registry?: ActionRegistry };
@@ -1144,8 +1146,93 @@ export function LayersPanel({ selection, registry }: Props) {
     );
   };
 
+  const blendTarget = (() => {
+    if (!doc) return null;
+    if (ids.length > 0) {
+      const selectedNodes = ids.flatMap((id) => findNode(doc, id)?.node ?? []);
+      if (selectedNodes.length === 0) return null;
+      const first = selectedNodes[0]!.blendMode ?? "normal";
+      const mixed = selectedNodes.some((n) => (n.blendMode ?? "normal") !== first);
+      return {
+        kind: "nodes" as const,
+        value: mixed ? ("__mixed__" as const) : first,
+        disabled: selectedNodes.every((n) => !isEditable(doc, n.id)),
+      };
+    }
+    const targetLayerIds = activeLayerIds.length > 0 ? activeLayerIds : doc.layers[0] ? [doc.layers[0].id] : [];
+    const targetLayers = doc.layers.filter((l) => targetLayerIds.includes(l.id));
+    if (targetLayers.length === 0) return null;
+    const first = targetLayers[0]!.blendMode ?? "normal";
+    const mixed = targetLayers.some((l) => (l.blendMode ?? "normal") !== first);
+    return {
+      kind: "layers" as const,
+      layerIds: targetLayers.map((l) => l.id),
+      value: mixed ? ("__mixed__" as const) : first,
+      disabled: targetLayers.every((l) => l.locked),
+    };
+  })();
+
+  const applyLayerOrNodeBlend = (next: BlendMode) => {
+    if (!blendTarget) return;
+    const patchValue = next === "normal" ? null : next;
+    void execGuardedEdit(
+      store,
+      (d): Command[] => {
+        if (blendTarget.kind === "nodes") {
+          const out: Command[] = [];
+          for (const id of ids) {
+            const node = findNode(d, id)?.node;
+            if (!node || !isEditable(d, id)) continue;
+            if ((node.blendMode ?? "normal") === next) continue;
+            out.push({ type: "updateNode", id, patch: { blendMode: patchValue } });
+          }
+          return out;
+        }
+        const out: Command[] = [];
+        for (const id of blendTarget.layerIds) {
+          const layer = d.layers.find((l) => l.id === id);
+          if (!layer || layer.locked) continue;
+          if ((layer.blendMode ?? "normal") === next) continue;
+          out.push({ type: "updateLayer", id, patch: { blendMode: patchValue } });
+        }
+        return out;
+      },
+      "Modo de fusión",
+    );
+  };
+
   return (
     <div className="layers-wrap">
+      {doc !== null && (
+        <div className="layers-blend-bar">
+          <span className="layers-blend-lbl">Fusión</span>
+          <select
+            className="vin layers-blend-select"
+            aria-label="Modo de fusión de capa"
+            disabled={!blendTarget || blendTarget.disabled}
+            value={blendTarget?.value ?? "normal"}
+            onChange={(e) => {
+              const v = e.currentTarget.value;
+              if (v !== "__mixed__") applyLayerOrNodeBlend(v as BlendMode);
+            }}
+          >
+            {blendTarget?.value === "__mixed__" && (
+              <option value="__mixed__" disabled>
+                Mixto
+              </option>
+            )}
+            {BLEND_MODE_GROUPS.map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.modes.map((m) => (
+                  <option key={m} value={m}>
+                    {BLEND_MODE_LABELS[m]}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+      )}
       <ul
         ref={listRef}
         className={dragVisual !== null ? "layers dragging" : "layers"}
@@ -1248,6 +1335,11 @@ export function LayersPanel({ selection, registry }: Props) {
               ) : (
                 <span className="name" title={row.isClipMask ? `${name} (máscara de recorte)` : name}>
                   {name}
+                </span>
+              )}
+              {item.blendMode && item.blendMode !== "normal" && (
+                <span className="layer-blend-badge" title={`Modo de fusión: ${BLEND_MODE_LABELS[item.blendMode]}`}>
+                  {BLEND_MODE_LABELS[item.blendMode]}
                 </span>
               )}
               {meta !== null && <span className="meta">{meta}</span>}

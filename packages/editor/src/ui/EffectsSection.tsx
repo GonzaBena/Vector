@@ -7,7 +7,8 @@ import {
   type NodeEffects,
   type SceneNode,
 } from "@vector/core";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { FileFlows } from "../actions/file";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import type { Selection } from "../edit/selection";
@@ -66,7 +67,48 @@ export function EffectsSection({ nodes, selection, flows, apply }: Props) {
   const store = useDocStore();
   const { document: doc } = useDocSnapshot();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const addBtnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [expanding, setExpanding] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (addBtnRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
+  const toggleMenu = () => {
+    if (menuOpen) {
+      setMenuOpen(false);
+      return;
+    }
+    const r = addBtnRef.current?.getBoundingClientRect();
+    if (r) {
+      const menuW = 200;
+      const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, r.right - menuW));
+      const top = Math.min(window.innerHeight - 190, r.bottom + 4);
+      setMenuPos({ top: Math.max(8, top), left });
+    } else {
+      setMenuPos({ top: 80, left: 80 });
+    }
+    setMenuOpen(true);
+  };
   const targets = nodes.filter((n) => n.type !== "reference");
   if (targets.length === 0) return null;
 
@@ -120,34 +162,44 @@ export function EffectsSection({ nodes, selection, flows, apply }: Props) {
         {flows && (
           <div className="fx-add-wrap">
             <button
+              ref={addBtnRef}
               type="button"
               className="btn fx-add-btn"
               aria-label="Agregar efecto"
               aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((o) => !o)}
+              onClick={toggleMenu}
             >
               + Efecto
             </button>
-            {menuOpen && (
-              <div className="menu fx-add-menu" role="menu" aria-label="Agregar efecto">
-                {EFFECT_META.map((m) => (
-                  <button
-                    key={m.kind}
-                    type="button"
-                    role="menuitem"
-                    className="mi"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      flows.show({ kind: "effects", tab: m.kind });
-                    }}
-                  >
-                    <span />
-                    <span>{m.label}…</span>
-                    <kbd />
-                  </button>
-                ))}
-              </div>
-            )}
+            {menuOpen &&
+              menuPos !== null &&
+              createPortal(
+                <div
+                  ref={menuRef}
+                  className="menu fx-add-menu"
+                  role="menu"
+                  aria-label="Agregar efecto"
+                  style={{ top: menuPos.top, left: menuPos.left }}
+                >
+                  {EFFECT_META.map((m) => (
+                    <button
+                      key={m.kind}
+                      type="button"
+                      role="menuitem"
+                      className="mi"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        flows.show({ kind: "effects", tab: m.kind });
+                      }}
+                    >
+                      <span />
+                      <span>{m.label}…</span>
+                      <kbd />
+                    </button>
+                  ))}
+                </div>,
+                document.body,
+              )}
           </div>
         )}
       </div>

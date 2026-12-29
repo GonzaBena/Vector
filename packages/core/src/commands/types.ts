@@ -1,4 +1,4 @@
-import type { Artboard, Asset, Bleed, GuideLine, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
+import type { Artboard, Asset, Bleed, BlendMode, GuideLine, Layer, SceneNode, Variable, VectorDocument } from "../model/types";
 
 export type Command =
   | { type: "createNode"; parentId: string; index?: number; node: SceneNode } // no index → append
@@ -6,7 +6,14 @@ export type Command =
   | { type: "deleteNode"; id: string }
   | { type: "moveNode"; id: string; parentId: string; index: number }
   | { type: "createLayer"; layer: Layer; index?: number }
-  | { type: "updateLayer"; id: string; patch: Partial<Pick<Layer, "name" | "visible" | "locked">> & { labelColor?: string | null } }
+  | {
+      type: "updateLayer";
+      id: string;
+      patch: Partial<Pick<Layer, "name" | "visible" | "locked">> & {
+        labelColor?: string | null;
+        blendMode?: BlendMode | null;
+      };
+    }
   | { type: "deleteLayer"; id: string }
   | { type: "moveLayer"; id: string; index: number }
   | { type: "addVariable"; variable: Variable; index?: number } // no index → append

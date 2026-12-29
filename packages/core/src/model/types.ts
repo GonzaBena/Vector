@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type * as S from "./schema";
 
 export type Point = z.infer<typeof S.PointSchema>;
+export type BlendMode = z.infer<typeof S.BlendModeSchema>;
 export type Transform = z.infer<typeof S.TransformSchema>;
 export type GradientStop = z.infer<typeof S.GradientStopSchema>;
 export type LinearGradient = z.infer<typeof S.LinearGradientSchema>;
@@ -35,7 +36,7 @@ export type ReferenceNode = z.infer<typeof S.ReferenceNodeSchema>;
 export type SceneNode = z.infer<typeof S.SceneNodeSchema>;
 export type NodeBase = Pick<
   SceneNode,
-  "id" | "name" | "transform" | "opacity" | "visible" | "locked" | "style" | "effects" | "bindings"
+  "id" | "name" | "transform" | "opacity" | "blendMode" | "visible" | "locked" | "style" | "effects" | "bindings"
 >;
 export type Layer = z.infer<typeof S.LayerSchema>;
 export type GuideLine = z.infer<typeof S.GuideLineSchema>;

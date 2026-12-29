@@ -10,6 +10,7 @@ import { measureFrame } from "../src/tools/types";
 import { ViewContext, ViewState } from "../src/view/view-state";
 import { ContextBar } from "../src/ui/ContextBar";
 import { PropertiesPanel } from "../src/ui/PropertiesPanel";
+import { TransparencyPanel } from "../src/ui/TransparencyPanel";
 import { FakeDocStore } from "./fake-doc-store";
 import { fakeStore, idleApi } from "./fake-hub";
 
@@ -39,6 +40,7 @@ function setup(doc: VectorDocument, ids: string[]) {
       <DocStoreContext.Provider value={store as unknown as DocStore}>
         <ContextBar selection={selection} measure={measure} />
         <PropertiesPanel selection={selection} />
+        <TransparencyPanel selection={selection} />
       </DocStoreContext.Provider>
     </ViewContext.Provider>,
   );
@@ -592,6 +594,8 @@ describe("shortcuts while a panel field has focus", () => {
       await store.open(hub.path);
     });
     fireEvent.keyDown(document.body, { key: "a", code: "KeyA", ctrlKey: true });
+    const dock = screen.getByRole("complementary", { name: "Panel lateral" });
+    fireEvent.click(within(dock).getByRole("button", { name: "Transparencia" }));
     const field = input("Opacidad");
     field.focus();
     const sent = () => hub.requests.filter((r) => r.op !== "state" && r.op !== "open").length;

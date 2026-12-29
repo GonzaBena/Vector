@@ -15,7 +15,17 @@ export const MIN_SECTION_HEIGHT = 110;
 export const MAX_SECTION_HEIGHT = 1200;
 
 /** The sections of the side dock, in their default order (Capas on top, Propiedades below). */
-export const SECTION_IDS = ["capas", "propiedades", "color", "paletas", "alinear", "variables", "historial"] as const;
+export const SECTION_IDS = [
+  "capas",
+  "propiedades",
+  "transparencia",
+  "efectos",
+  "color",
+  "paletas",
+  "alinear",
+  "variables",
+  "historial",
+] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
 export type PanelColumn = "main" | "secondary";
@@ -23,6 +33,8 @@ export type PanelColumn = "main" | "secondary";
 export const SECTION_LABELS: Record<SectionId, string> = {
   capas: "Capas",
   propiedades: "Propiedades",
+  transparencia: "Transparencia",
+  efectos: "Efectos",
   color: "Color",
   paletas: "Paletas",
   alinear: "Alinear",
@@ -57,7 +69,7 @@ export type FloatingBarLayout = { readonly visible: boolean; readonly pin: { rea
 
 const DEFAULTS: LayoutData = {
   main: ["capas", "propiedades"],
-  secondary: ["color", "paletas", "alinear", "variables", "historial"],
+  secondary: ["color", "paletas", "transparencia", "efectos", "alinear", "variables", "historial"],
   mainWidth: MAIN_PANEL_WIDTH,
   secondaryWidth: SECONDARY_EXPANDED_WIDTH,
   secondaryExpanded: false,

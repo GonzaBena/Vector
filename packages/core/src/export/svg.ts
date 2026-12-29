@@ -3,7 +3,7 @@ import type { Box } from "../geometry/bounds";
 import { fromTransform, IDENTITY, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, type Subpath } from "../geometry/shapes";
 import { toSvgPathData } from "../geometry/svgpath";
-import type { Gradient, GroupNode, NodeEffects, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
+import type { BlendMode, Gradient, GroupNode, NodeEffects, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import { linearGradientSvgCoords, sortedStops } from "../render/gradient";
 import {
   hasActiveEffects,
@@ -80,11 +80,17 @@ function isIdentity(m: Matrix): boolean {
   return m.every((v, i) => num(v) === num(IDENTITY[i]!));
 }
 
+function blendStyleAttr(bm: BlendMode | undefined, isolate = false): string {
+  if (!bm || bm === "normal") return "";
+  return ` style="mix-blend-mode:${bm}${isolate ? ";isolation:isolate" : ""}"`;
+}
+
 function xformAttrs(node: SceneNode): string {
   const m = fromTransform(node.transform);
   let s = "";
   if (!isIdentity(m)) s += ` transform="matrix(${m.map(num).join(" ")})"`;
   if (node.opacity !== 1) s += ` opacity="${num(node.opacity)}"`;
+  s += blendStyleAttr(node.blendMode, node.type === "group");
   return s;
 }
 
@@ -390,7 +396,7 @@ export function exportSvg(doc: VectorDocument, opts: ExportOptions): string {
   const ctx: Ctx = { opts, doc: resolved, layouts, defs: [] };
   const body = resolved.layers
     .filter((l) => l.visible)
-    .map((l) => `<g>${l.children.map((n) => renderNode(n, ctx)).join("")}</g>`)
+    .map((l) => `<g${blendStyleAttr(l.blendMode, true)}>${l.children.map((n) => renderNode(n, ctx)).join("")}</g>`)
     .join("");
   const id = opts.artboards?.[0];
   const art = id === undefined ? resolved.artboards[0]! : resolved.artboards.find((a) => a.id === id);

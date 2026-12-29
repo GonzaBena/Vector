@@ -78,7 +78,9 @@ describe("Efectos menu, EffectsDialog, and EffectsSection", () => {
     fireEvent.click(within(dlg).getByRole("button", { name: "Aplicar" }));
     await waitFor(() => expect(findNode(store.doc, "r1")!.node.effects?.blur?.enabled).toBe(true));
 
-    // Toggle off in Properties panel EffectsSection
+    // Open dedicated Efectos flyout from the secondary dock rail and toggle/remove the effect
+    const dock = screen.getByRole("complementary", { name: "Panel lateral" });
+    fireEvent.click(within(dock).getByRole("button", { name: "Efectos" }));
     const fxGroup = screen.getByRole("group", { name: "Efectos" });
     const toggle = within(fxGroup).getByRole("checkbox", { name: "Activar Desenfoque" }) as HTMLInputElement;
     expect(toggle.checked).toBe(true);

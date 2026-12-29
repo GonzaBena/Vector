@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import {
   AssetSchema,
+  BlendModeSchema,
   DocumentBaseSchema,
   DocumentSchema,
   ArtboardSchema,
@@ -225,10 +226,13 @@ function createLayer(doc: VectorDocument, cmd: Of<"createLayer">): ApplyResult {
   return { doc: { ...doc, layers }, inverse: { type: "deleteLayer", id: layer.id } };
 }
 
-// `labelColor: null` removes the tag (the key is optional on a layer, so patchObject unsets it).
+// `labelColor: null` / `blendMode: null` removes the optional tag/mode on a layer.
 const LayerPatchSchema = LayerSchema.pick({ name: true, visible: true, locked: true })
   .partial()
-  .extend({ labelColor: LabelColorSchema.nullable().optional() })
+  .extend({
+    labelColor: LabelColorSchema.nullable().optional(),
+    blendMode: BlendModeSchema.nullable().optional(),
+  })
   .strict();
 
 function updateLayer(doc: VectorDocument, cmd: Of<"updateLayer">): ApplyResult {

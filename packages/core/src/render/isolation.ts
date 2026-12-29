@@ -1,5 +1,9 @@
-import type { SceneNode, Style } from "../model/types";
+import type { BlendMode, SceneNode, Style } from "../model/types";
 import { hasActiveEffects } from "./effects";
+
+/** True when `blendMode` is set to something other than `"normal"`. */
+export const isBlended = (bm: BlendMode | undefined): bm is Exclude<BlendMode, "normal"> =>
+  bm !== undefined && bm !== "normal";
 
 /** A fill and a stroke that both show: they overlap along the inner half of the stroke. */
 const hasVisibleFill = (style: Style): boolean =>
@@ -29,8 +33,12 @@ function overlapsItself(node: SceneNode, includeReferences: boolean): boolean {
 }
 
 /**
- * True when the node's opacity must be applied to it rendered as one piece (a transparency
- * group). Otherwise multiplying it into each paint's alpha is exact, and cheaper.
+ * True when the node's opacity or blend mode must be applied to it rendered as one piece (a
+ * transparency group). Otherwise multiplying opacity into each paint's alpha is exact, and cheaper.
  */
-export const needsIsolation = (node: SceneNode, includeReferences: boolean): boolean =>
-  node.opacity < 1 && overlapsItself(node, includeReferences);
+export const needsIsolation = (node: SceneNode, includeReferences: boolean): boolean => {
+  if (isBlended(node.blendMode) && (node.type === "group" || overlapsItself(node, includeReferences))) {
+    return true;
+  }
+  return node.opacity < 1 && overlapsItself(node, includeReferences);
+};

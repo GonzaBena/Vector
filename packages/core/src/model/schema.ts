@@ -23,6 +23,27 @@ export const CmykColorSchema = z.object({
 export const ColorSchema = z.discriminatedUnion("space", [RgbColorSchema, CmykColorSchema]);
 export const ColorModeSchema = z.enum(["rgb", "cmyk"]);
 
+export const BLEND_MODES = [
+  "normal",
+  "multiply",
+  "screen",
+  "overlay",
+  "darken",
+  "lighten",
+  "color-dodge",
+  "color-burn",
+  "hard-light",
+  "soft-light",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+] as const;
+
+export const BlendModeSchema = z.enum(BLEND_MODES);
+
 export const PointSchema = z.object({ x: z.number(), y: z.number() });
 
 export const TransformSchema = z.object({
@@ -175,6 +196,7 @@ const nodeBase = {
   name: z.string().optional(),
   transform: TransformSchema,
   opacity: unit,
+  blendMode: BlendModeSchema.optional(),
   visible: z.boolean(),
   locked: z.boolean(),
   style: StyleSchema,
@@ -322,6 +344,7 @@ export const LayerSchema = z.object({
   visible: z.boolean(),
   locked: z.boolean(),
   labelColor: LabelColorSchema.optional(),
+  blendMode: BlendModeSchema.optional(),
   children: z.array(SceneNodeSchema),
 });
 

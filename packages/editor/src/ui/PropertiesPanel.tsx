@@ -29,7 +29,6 @@ import { mmShort } from "../view/format";
 import { useOptionalView, type ViewState } from "../view/view-state";
 import { BindButton, bindState, BoundChip } from "./BindButton";
 import { ColorField, common } from "./ColorField";
-import { EffectsSection } from "./EffectsSection";
 import { Field } from "./Field";
 import { GradientEditor } from "./GradientEditor";
 import { ImageSection } from "./ImageSection";
@@ -39,7 +38,7 @@ import { TextSection } from "./TextSection";
 import { TransformSection } from "./TransformSection";
 import type { FontSupport, MeasureText } from "../tools/types";
 import { measureFrame } from "../tools/types";
-import { percent as percentField, size } from "./fields";
+import { size } from "./fields";
 
 type Props = {
   selection: Selection;
@@ -150,8 +149,6 @@ function SelectionProps({ store, doc, nodes, ids, selection, edit, measure, font
       {rects.length > 0 && <RadiusGroup doc={doc} rects={rects} edit={edit} />}
       {filled.length > 0 && <FillGroup doc={doc} filled={filled} fillBound={fillBound} edit={edit} />}
       {stroked.length > 0 && <StrokeGroup doc={doc} nodes={stroked} edit={edit} />}
-      <EffectsSection nodes={nodes} selection={selection} {...(flows ? { flows } : {})} apply={edit.apply} />
-      <OpacityRow doc={doc} nodes={nodes} edit={edit} />
     </div>
   );
 }
@@ -514,78 +511,6 @@ function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNo
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-function OpacityRow({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNode[]; edit: Edits }) {
-  const bound = bindState(nodes, "opacity");
-  if (bound.kind === "free") return <OpacityControls doc={doc} nodes={nodes} edit={edit} />;
-  return (
-    <div className="prop-group">
-      <div className="prop-title">Opacidad</div>
-      <div className="bindable">
-        <BoundChip state={bound} what="Opacidad" />
-        <BindButton doc={doc} nodes={nodes} property="opacity" what="opacidad" apply={edit.apply} />
-      </div>
-    </div>
-  );
-}
-
-function OpacityControls({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNode[]; edit: Edits }) {
-  const shared = common(nodes.map((n) => n.opacity));
-  /** The slider's value while it is dragged (percent). */
-  const [drag, setDrag] = useState<number | null>(null);
-  const slider = useRef<HTMLInputElement>(null);
-  const set = (percent: number): PatchFor => (node) =>
-    Math.abs(node.opacity - percent / 100) < 1e-9 ? null : { opacity: percent / 100 };
-
-  // Released (pointer up, or a key step): one exec. React's onChange fires on every move.
-  const release = useRef<() => void>(() => {});
-  release.current = () => {
-    const percent = Number(slider.current!.value);
-    // Keep showing the dragged value until the document has it.
-    void edit.apply("Opacidad", set(percent)).then(() => setDrag(null));
-  };
-  useEffect(() => {
-    const el = slider.current!;
-    const fn = () => release.current();
-    el.addEventListener("change", fn);
-    return () => el.removeEventListener("change", fn);
-  }, []);
-
-  const percent = drag ?? Math.round((shared ?? nodes[0]!.opacity) * 100);
-  return (
-    <div className="prop-group">
-      <div className="prop-title">Opacidad</div>
-      <div className="opacity">
-        <input
-          ref={slider}
-          type="range"
-          min={0}
-          max={100}
-          aria-label="Deslizador de opacidad"
-          value={percent}
-          onChange={(e) => {
-            const v = Number(e.target.value);
-            setDrag(v);
-            edit.preview(set(v));
-          }}
-        />
-        <Field
-          label="Opacidad"
-          number={percentField}
-          style={{ width: 62, flex: "none" }}
-          value={drag !== null ? percentField.format(drag) : shared === undefined ? null : percentField.format(shared * 100)}
-          onCommit={(text) => {
-            const n = percentField.parse(text);
-            if (n === null) return false;
-            void edit.apply("Opacidad", set(n));
-            return true;
-          }}
-        />
-        <BindButton doc={doc} nodes={nodes} property="opacity" what="opacidad" apply={edit.apply} />
-      </div>
     </div>
   );
 }

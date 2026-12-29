@@ -2,7 +2,7 @@ import { cmykToRgb, toCssColor, type Color } from "../color";
 import { subpathsBounds, type Box } from "../geometry/bounds";
 import { applyToPoint, fromTransform, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
-import type { GroupNode, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
+import type { BlendMode, GroupNode, Layer, SceneNode, Stroke, Style, VectorDocument } from "../model/types";
 import type { FontLibrary } from "../text/fonts";
 import type { TextLayout } from "../text/layout";
 import { resolveDocument, resolveDocumentCached } from "../variables/resolve";
@@ -10,7 +10,9 @@ import { assertTextLaidOut, ExportError, isDashed, MITER_LIMIT } from "../export
 import type { Render2DContext } from "./context";
 import { hasActiveEffects, isBlurActive, isDropShadowActive, isOuterGlowActive, isOutlineActive, nodeEffectMarginMm, paintContourBuffer, paintExpandedSilhouette, buildCssFilterString, computeSquaredDistanceField } from "./effects";
 import { linearGradientCoords, radialGradientCoords, sortedStops } from "./gradient";
-import { needsIsolation } from "./isolation";
+import { isBlended, needsIsolation } from "./isolation";
+
+const canvasBlendOp = (bm: BlendMode | undefined): string => (isBlended(bm) ? bm : "source-over");
 
 /** An offscreen surface with the target's pixel size, for drawing a node as one piece. */
 export type RenderLayer = {
@@ -506,9 +508,10 @@ function renderWithEffects(node: SceneNode, ctx: Ctx, own: number): void {
     }
   }
 
-  // Composite onto target canvas in parent-local mm space (respecting clips & transforms).
+  // Composite onto target canvas in parent-local mm space (respecting clips, transforms & blendMode).
   const g = ctx.g;
   save(ctx);
+  if (isBlended(node.blendMode)) g.globalCompositeOperation = canvasBlendOp(node.blendMode);
   g.globalAlpha = own;
   g.drawImage(contentLayer.image, bbox.x, bbox.y, bbox.width, bbox.height);
   restore(ctx);
@@ -523,13 +526,21 @@ function renderNode(node: SceneNode, ctx: Ctx, opacity: number): void {
     renderWithEffects(node, ctx, own);
     return;
   }
-  if (ctx.opts.layer && needsIsolation(node, ctx.opts.includeReferences ?? false)) isolate(node, ctx, own);
-  else drawNode(node, ctx, own);
+  if (ctx.opts.layer && needsIsolation(node, ctx.opts.includeReferences ?? false)) {
+    isolate(node, ctx, own);
+  } else if (isBlended(node.blendMode)) {
+    save(ctx);
+    ctx.g.globalCompositeOperation = canvasBlendOp(node.blendMode);
+    drawNode(node, ctx, own);
+    restore(ctx);
+  } else {
+    drawNode(node, ctx, own);
+  }
 }
 
 /**
  * Draws the node opaque (color alphas only) into the layer of the next depth, then that layer onto
- * `ctx.g` at `own`, 1:1 in pixels. The target's clip still applies to the composite.
+ * `ctx.g` at `own` (and with `node.blendMode`), 1:1 in pixels. The target's clip still applies.
  */
 function isolate(node: SceneNode, ctx: Ctx, own: number): void {
   if (own <= 0) return;
@@ -541,6 +552,7 @@ function isolate(node: SceneNode, ctx: Ctx, own: number): void {
   const inner: Ctx = { ...ctx, g: layer.ctx, depth: 0, level: ctx.level + 1 };
   try {
     save(inner);
+    layer.ctx.globalCompositeOperation = "source-over";
     layer.ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
     drawNode(node, inner, 1);
   } finally {
@@ -549,8 +561,33 @@ function isolate(node: SceneNode, ctx: Ctx, own: number): void {
   const g = ctx.g;
   save(ctx);
   g.setTransform(1, 0, 0, 1, 0, 0);
+  if (isBlended(node.blendMode)) g.globalCompositeOperation = canvasBlendOp(node.blendMode);
   g.globalAlpha = own;
   g.drawImage(layer.image, 0, 0, layer.width, layer.height);
+  restore(ctx);
+}
+
+/** Draws a blended document layer into an isolated offscreen surface and composites it onto `ctx.g`. */
+function isolateLayer(docLayer: Layer, ctx: Ctx): void {
+  const offscreen = (ctx.layers[ctx.level] ??= ctx.opts.layer!());
+  if (offscreen.width === 0 || offscreen.height === 0) return;
+  offscreen.clear();
+  const t = ctx.g.getTransform();
+  const inner: Ctx = { ...ctx, g: offscreen.ctx, depth: 0, level: ctx.level + 1 };
+  try {
+    save(inner);
+    offscreen.ctx.globalCompositeOperation = "source-over";
+    offscreen.ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f);
+    for (const n of docLayer.children) renderNode(n, inner, 1);
+  } finally {
+    while (inner.depth > 0) restore(inner);
+  }
+  const g = ctx.g;
+  save(ctx);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalCompositeOperation = canvasBlendOp(docLayer.blendMode);
+  g.globalAlpha = 1;
+  g.drawImage(offscreen.image, 0, 0, offscreen.width, offscreen.height);
   restore(ctx);
 }
 
@@ -690,7 +727,17 @@ export function renderToContext(ctx: Render2DContext, doc: VectorDocument, opts:
     }
     for (const layer of resolved.layers) {
       if (!layer.visible) continue;
-      for (const n of layer.children) renderNode(n, c, 1);
+      if (isBlended(layer.blendMode)) {
+        if (opts.layer) isolateLayer(layer, c);
+        else {
+          save(c);
+          ctx.globalCompositeOperation = canvasBlendOp(layer.blendMode);
+          for (const n of layer.children) renderNode(n, c, 1);
+          restore(c);
+        }
+      } else {
+        for (const n of layer.children) renderNode(n, c, 1);
+      }
     }
   } finally {
     // Unwind whatever an unexpected throw left open (no-op on success).

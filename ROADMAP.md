@@ -6,7 +6,6 @@ Editor vectorial local-first (estilo Illustrator) con colaboración IA vía MCP,
 
 | Etapa | Qué incluye | Estado |
 |---|---|---|
-| **Plan 7 — Modos de fusión (Blend Modes)** | Modos de fusión en capas y objetos (Multiplicar, Aclarar/Trama, Superponer, Diferencia, etc.) en Canvas 2D, SVG, PDF (`/ExtGState`), UI y MCP | ⏳ Planificado |
 | **Plan 8 — Herramientas de dibujo libre, selección y medición** | Pincel vectorial (`B`), Selección por Lazo (`Q`), Goma/Borrador (`Shift+E`) y Herramienta de Medidas (estilo Illustrator) | ⏳ Planificado |
 | **Plan 9 — Herramientas vectoriales avanzadas** | Shape Builder (`Shift+M`), Transformación libre / Distorsión / Perspectiva (`E`) y Fusión / Blend (`W`) entre figuras | ⏳ Planificado |
 | **A futuro** | Exportación por lotes con Variables (CSV/JSON), capas no imprimibles / guía de troquel, marcas de registro, importar PDF → objetos editables, importar `.ai` | Sin plan |
@@ -14,14 +13,6 @@ Editor vectorial local-first (estilo Illustrator) con colaboración IA vía MCP,
 ---
 
 ## Detalle por etapa
-
-### Plan 7 — Modos de fusión de capa y objeto (Blend Modes)
-- Agregar `blendMode` en capas y objetos de `@vector/core` (`normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `color-dodge`, `color-burn`, `hard-light`, `soft-light`, `difference`, `exclusion`, `hue`, `saturation`, `color`, `luminosity`).
-- Soporte completo en:
-  - Render Canvas 2D (`globalCompositeOperation`).
-  - Exportación SVG (`mix-blend-mode`).
-  - Exportación PDF (`/ExtGState` con `/BM`).
-  - Controles en `Propiedades` y `Capas`, y soporte en herramientas MCP.
 
 ### Plan 8 — Herramientas de dibujo libre, selección y medición
 - **Selección por Lazo (`Q`):** trazo libre para seleccionar objetos (o nodos específicos cuando se edita un trazado).
