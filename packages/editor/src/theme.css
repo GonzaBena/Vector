@@ -261,6 +261,25 @@ label:has(> input:disabled) {
   z-index: 10;
 }
 
+.app.is-mac-desktop .menubar {
+  padding-left: 78px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.app.is-mac-desktop.is-fullscreen .menubar {
+  padding-left: 12px;
+}
+
+.app.is-mac-desktop .menubar button,
+.app.is-mac-desktop .menubar a,
+.app.is-mac-desktop .menubar input,
+.app.is-mac-desktop .menubar .menubar-history,
+.app.is-mac-desktop .menubar .menubar-right,
+.app.is-mac-desktop .menubar .menus {
+  -webkit-app-region: no-drag;
+}
+
 .brand {
   display: flex;
   align-items: center;

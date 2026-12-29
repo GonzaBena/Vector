@@ -8,7 +8,7 @@ import { registerImportExportActions } from "./actions/import-export";
 import { registerHelpActions } from "./actions/help";
 import { registerObjectActions } from "./actions/object";
 import { placeholderRegistry } from "./actions/placeholders";
-import { pendingGuards, type ActionContext, type ActionRegistry, type EditorState } from "./actions/registry";
+import { pendingGuards, inTextField, type ActionContext, type ActionRegistry, type EditorState } from "./actions/registry";
 import { registerSettingsActions } from "./actions/settings";
 import { registerViewActions } from "./actions/view";
 import type { DocStore } from "./doc/doc-store";
@@ -29,6 +29,12 @@ import { AgentSidebar } from "./ui/AgentSidebar";
 import { HistoryPanel } from "./ui/HistoryPanel";
 import { LayersPanel } from "./ui/LayersPanel";
 import { MenuBar } from "./ui/MenuBar";
+import {
+  runNativeMenuAction,
+  serializeNativeMenus,
+  type NativeMenuActionPayload,
+  type NativeMenuSpec,
+} from "./ui/native-menu";
 import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { SideDock } from "./ui/SideDock";
 import { VariablesPanel } from "./ui/VariablesPanel";
@@ -62,6 +68,21 @@ export function defaultRegistry(flows: FileFlows, clipboard: Clipboard = new Cli
   return r;
 }
 
+type DesktopBridge = {
+  readonly isDesktop?: boolean;
+  readonly platform?: string;
+  readonly hasNativeMenu?: boolean;
+  onOpenFile?: (cb: (filePath: string) => void) => () => void;
+  onOpenDialog?: (cb: (dialog: "cloud") => void) => () => void;
+  setNativeMenu?: (menus: readonly NativeMenuSpec[]) => void;
+  onMenuAction?: (cb: (payload: NativeMenuActionPayload) => void) => () => void;
+  onFullscreenChange?: (cb: (fullscreen: boolean) => void) => () => void;
+};
+
+function getDesktopBridge(): DesktopBridge | undefined {
+  return (window as { vectorDesktop?: DesktopBridge }).vectorDesktop;
+}
+
 /** The editor's layout, as in the design: menus, context bar, tools, canvas, side panel, status. */
 export function App({ registry, store, api = serverApi }: Props) {
   const [view] = useState(() => new ViewState());
@@ -69,14 +90,7 @@ export function App({ registry, store, api = serverApi }: Props) {
   useEffect(() => flows.start(), [flows]);
   useEffect(() => installKeepInView(), []);
   useEffect(() => {
-    const desktop = (
-      window as {
-        vectorDesktop?: {
-          onOpenFile?: (cb: (filePath: string) => void) => () => void;
-          onOpenDialog?: (cb: (dialog: "cloud") => void) => () => void;
-        };
-      }
-    ).vectorDesktop;
+    const desktop = getDesktopBridge();
     if (!desktop) return;
     const offFile = desktop.onOpenFile?.((filePath) => {
       void flows.openPath(filePath);
@@ -103,7 +117,11 @@ type LayoutProps = { registry: ActionRegistry | undefined; store: DocStore; view
 function Layout({ registry, store, view, flows }: LayoutProps) {
   const [clipboard] = useState(() => new Clipboard());
   const actions = useMemo(() => registry ?? defaultRegistry(flows, clipboard), [registry, flows, clipboard]);
-  const { home, cloud, server } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  const { home, cloud, server, recent } = useSyncExternalStore(flows.subscribe, flows.getSnapshot);
+  const desktop = getDesktopBridge();
+  const hasNativeMenu = desktop?.hasNativeMenu === true;
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [textInputFocused, setTextInputFocused] = useState(false);
   const [selection] = useState(() => new Selection());
   // The canvas publishes its text measurer here (it has the fonts); the context bar reads it.
   const [measure] = useState<{ current: MeasureText }>(() => ({ current: measureFrame }));
@@ -187,6 +205,36 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
     });
   }, [store, selection]);
 
+  // Native macOS menu bar & integrated titlebar fullscreen tracking.
+  useEffect(() => {
+    if (!hasNativeMenu || !desktop) return;
+    const offFull = desktop.onFullscreenChange?.((full) => setIsFullscreen(full));
+    const offAction = desktop.onMenuAction?.((payload) => {
+      runNativeMenuAction(payload, actions, stateRef.current, ctx);
+    });
+    const onFocusIn = (e: FocusEvent) => setTextInputFocused(inTextField(e.target));
+    const onFocusOut = (e: FocusEvent) => setTextInputFocused(inTextField(e.relatedTarget));
+    document.addEventListener("focusin", onFocusIn, true);
+    document.addEventListener("focusout", onFocusOut, true);
+    setTextInputFocused(inTextField(document.activeElement));
+    return () => {
+      offFull?.();
+      offAction?.();
+      document.removeEventListener("focusin", onFocusIn, true);
+      document.removeEventListener("focusout", onFocusOut, true);
+    };
+  }, [hasNativeMenu, desktop, actions, ctx]);
+
+  const lastMenuSpecRef = useRef<string>("");
+  useEffect(() => {
+    if (!hasNativeMenu || !desktop?.setNativeMenu) return;
+    const spec = serializeNativeMenus(actions, state, { textInputFocused });
+    const serialized = JSON.stringify(spec);
+    if (serialized === lastMenuSpecRef.current) return;
+    lastMenuSpecRef.current = serialized;
+    desktop.setNativeMenu(spec);
+  }, [hasNativeMenu, desktop, actions, state, textInputFocused, recent, home]);
+
   // Shortcuts. The canvas' tools see keys first (capture phase) and prevent the ones they use.
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -237,12 +285,22 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
     [server],
   );
 
+  const appClass = [
+    "app",
+    hasDoc ? null : "is-empty",
+    hasNativeMenu ? "is-mac-desktop" : null,
+    isFullscreen ? "is-fullscreen" : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <div className={hasDoc ? "app" : "app is-empty"}>
+    <div className={appClass}>
       <MenuBar
         registry={actions}
         state={state}
         ctx={ctx}
+        nativeMenu={hasNativeMenu}
         aiEdit={aiEdit}
         aiTurnCount={doc.history.lastAiTurnCount}
         onUndoAiTurn={() => void store.undoAiTurn().catch((e) => store.reportError(e))}

@@ -11,6 +11,7 @@ import {
   resolveDesktopPort,
   type WindowState,
 } from "./helpers";
+import { buildMacMenuTemplate, sanitizeNativeMenuSpecs, type NativeMenuActionPayload } from "./menu";
 
 const tStart = performance.now();
 const benchmark = process.env.VECTOR_BENCHMARK === "1";
@@ -253,9 +254,31 @@ app.on("second-instance", (_event, argv, workingDirectory) => {
   ensureAndFocusWindow();
 });
 
+function dispatchMenuAction(payload: NativeMenuActionPayload): void {
+  const win = ensureAndFocusWindow();
+  if (!win) return;
+  if (rendererReady) {
+    win.webContents.send("vector:menu-action", payload);
+  } else {
+    win.webContents.once("did-finish-load", () => {
+      if (!win.isDestroyed()) win.webContents.send("vector:menu-action", payload);
+    });
+  }
+}
+
 ipcMain.on("vector:renderer-ready", () => {
   rendererReady = true;
   dispatchPendingFiles();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("vector:fullscreen-change", mainWindow.isFullScreen());
+  }
+});
+
+ipcMain.on("vector:set-native-menu", (_event, raw) => {
+  if (process.platform !== "darwin") return;
+  const specs = sanitizeNativeMenuSpecs(raw);
+  if (!specs) return;
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMacMenuTemplate(specs, dispatchMenuAction)));
 });
 
 function windowStatePath(): string {
@@ -460,6 +483,12 @@ function createWindow(baseUrl: string): BrowserWindow {
     backgroundColor: APP_BG_COLOR,
     show: false,
     autoHideMenuBar: true,
+    ...(process.platform === "darwin"
+      ? {
+          titleBarStyle: "hiddenInset" as const,
+          trafficLightPosition: { x: 14, y: 13 },
+        }
+      : {}),
     ...(iconPath ? { icon: nativeImage.createFromPath(iconPath) } : {}),
     webPreferences: {
       preload: preloadPath,
@@ -534,6 +563,12 @@ function createWindow(baseUrl: string): BrowserWindow {
 
   win.on("show", () => void refreshTrayMenu());
   win.on("hide", () => void refreshTrayMenu());
+  win.on("enter-full-screen", () => {
+    if (!win.isDestroyed()) win.webContents.send("vector:fullscreen-change", true);
+  });
+  win.on("leave-full-screen", () => {
+    if (!win.isDestroyed()) win.webContents.send("vector:fullscreen-change", false);
+  });
   win.on("closed", () => {
     if (mainWindow === win) {
       mainWindow = null;

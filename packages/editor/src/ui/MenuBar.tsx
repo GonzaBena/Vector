@@ -35,6 +35,8 @@ type Props = {
   onMcpClick?: () => void;
   agentOpen?: boolean;
   onToggleAgent?: () => void;
+  /** When true (macOS desktop), menus live in the OS menu bar and this bar serves as the integrated titlebar. */
+  nativeMenu?: boolean;
 };
 
 const LOGO = <img className="brand-logo" src={logoUrl} width={22} height={22} alt="" />;
@@ -72,6 +74,7 @@ export function MenuBar({
   onMcpClick,
   agentOpen = false,
   onToggleAgent,
+  nativeMenu = false,
 }: Props) {
   const [open, setOpen] = useState<ActionMenu | null>(null);
   const menuPresence = useAnimatedPresence<ActionMenu, HTMLDivElement>(open);
@@ -122,8 +125,9 @@ export function MenuBar({
     };
   }, [open]);
 
-  // Alt + the underlined letter opens a menu (not while a dialog is up or typing in the embedded terminal).
+  // Alt + the underlined letter opens a menu (not while a dialog is up, typing in the embedded terminal, or using macOS native menus).
   useEffect(() => {
+    if (nativeMenu) return;
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || modalOpen()) return;
       if (inTerminal(e.target) || inTerminal(document.activeElement)) return;
@@ -135,7 +139,7 @@ export function MenuBar({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [nativeMenu]);
 
   const runAction = (a: Action) => {
     close(false);
@@ -216,10 +220,12 @@ export function MenuBar({
     <header className="menubar">
       <div className="brand">
         {LOGO}
-        <span className="brand-name">Vector</span>
+        {(!nativeMenu || !hasDoc) && <span className="brand-name">Vector</span>}
       </div>
-      <div className="vsep" />
-      <nav aria-label="Menú principal" className="menus" ref={navRef}>
+      {!nativeMenu && (
+        <>
+          <div className="vsep" />
+          <nav aria-label="Menú principal" className="menus" ref={navRef}>
         {MENUS.map((m) => (
           <div className="menu-anchor" key={m.id}>
             <button
@@ -333,6 +339,8 @@ export function MenuBar({
           </div>
         ))}
       </nav>
+        </>
+      )}
       {hasDoc && (
         <>
           <div className="vsep" />
