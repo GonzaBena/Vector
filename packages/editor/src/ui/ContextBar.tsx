@@ -1,13 +1,23 @@
 import { useSyncExternalStore } from "react";
 import {
   applyToPoint,
+  blendCommands,
+  canBlend,
+  canDistort,
+  DEFAULT_BLEND_OPTIONS,
+  expandBlendCommands,
   findNode,
   fitPageToContentCommands,
+  isBlendGroup,
   isEditable,
   moveCommands,
+  releaseBlendCommands,
   resizeCommands,
   rotateCommands,
   selectionBox,
+  updateBlendCommands,
+  type BlendMeta,
+  type BlendSpacingMode,
   type Command,
   type GroupNode,
   type SceneNode,
@@ -27,6 +37,15 @@ import { frameSize } from "../view/handles";
 import { useView, useViewSnapshot } from "../view/view-state";
 import { Field } from "./Field";
 import { angle, length, percent, size, type NumberKind } from "./fields";
+
+const blendStepsKind: NumberKind = {
+  allowed: /[0-9]/,
+  parse: (t) => (/^\s*\d{1,3}\s*$/.test(t) && Number(t) >= 1 && Number(t) <= 200 ? Number(t) : null),
+  format: (n) => String(Math.round(n)),
+  min: 1,
+  max: 200,
+  step: 1,
+};
 import { matchingPresetId, PAGE_PRESETS } from "./page-presets";
 
 type Props = { selection: Selection; measure: { current: MeasureText }; flows?: FileFlows };
@@ -94,18 +113,45 @@ const GEOMETRY: Geometry[] = [
 export function ContextBar({ selection, measure, flows }: Props) {
   const store = useDocStore();
   const view = useView();
-  const { snap, snapGrid, tool, zoomMode, pageAnchor, activeArtboard, brushSize, brushSmooth, eraserSize, measurement } =
-    useViewSnapshot();
+  const {
+    snap,
+    snapGrid,
+    tool,
+    zoomMode,
+    pageAnchor,
+    activeArtboard,
+    brushSize,
+    brushSmooth,
+    eraserSize,
+    measurement,
+    freeTransformMode,
+    blendOptions,
+  } = useViewSnapshot();
   const { document: doc } = useDocSnapshot();
   const ids = useSyncExternalStore(selection.onChange, () => selection.ids);
   const scope = useSyncExternalStore(selection.onChange, () => selection.scope);
   const editingArtboard = tool === "artboard" && doc !== null;
-  const toolStrip = doc !== null && (tool === "brush" || tool === "eraser" || tool === "measure" || tool === "dimension");
+  const toolStrip =
+    doc !== null &&
+    (tool === "brush" ||
+      tool === "eraser" ||
+      tool === "measure" ||
+      tool === "dimension" ||
+      tool === "shapeBuilder" ||
+      tool === "freeTransform" ||
+      tool === "blend");
   const scopeNode = !editingArtboard && !toolStrip && doc !== null && scope !== null ? findNode(doc, scope)?.node : undefined;
   const transformIds = doc !== null ? ids.filter((id) => !isDimensionNodeId(doc, id)) : [];
   const sel = !editingArtboard && !toolStrip && doc !== null && transformIds.length > 0 ? selectionBox(doc, transformIds, measure.current) : null;
   const only = !editingArtboard && !toolStrip && doc !== null && ids.length === 1 ? findNode(doc, ids[0]!)?.node : undefined;
   const selectedDim = doc !== null && ids.length === 1 ? readDimensionInfo(doc, ids[0]!) : null;
+  const selectedBlend =
+    doc !== null && ids.length === 1
+      ? (() => {
+          const n = findNode(doc, ids[0]!)?.node;
+          return isBlendGroup(n) ? n : null;
+        })()
+      : null;
   const onlyDimensions = !editingArtboard && !toolStrip && doc !== null && ids.length > 0 && transformIds.length === 0;
   const clipGroup: GroupNode | null = (() => {
     if (editingArtboard || doc === null) return null;
@@ -244,6 +290,60 @@ export function ContextBar({ selection, measure, flows }: Props) {
     });
   };
 
+  const activeBlendMeta: BlendMeta = selectedBlend
+    ? { ...DEFAULT_BLEND_OPTIONS, ...selectedBlend.blend }
+    : { ...DEFAULT_BLEND_OPTIONS, ...blendOptions };
+
+  const applyBlendChange = (patch: Partial<BlendMeta>) => {
+    const next: BlendMeta = { ...activeBlendMeta, ...patch };
+    view.setBlendOptions(next);
+    if (selectedBlend) {
+      const gid = selectedBlend.id;
+      void execGuardedEdit(store, (d) => updateBlendCommands(d, gid, next), "Editar fusión");
+    }
+  };
+
+  const runBlendSelection = () => {
+    if (doc === null || !canBlend(doc, ids)) return;
+    const chosen = [...ids];
+    const opts = { ...blendOptions };
+    let createdId: string | null = null;
+    void execGuardedEdit(
+      store,
+      (d) => {
+        const res = blendCommands(d, chosen, opts);
+        createdId = res.resultId;
+        return res.commands;
+      },
+      "Crear fusión",
+    ).then((done) => {
+      if (done && createdId) selection.set([createdId]);
+    });
+  };
+
+  const runExpandBlend = () => {
+    if (!selectedBlend) return;
+    const gid = selectedBlend.id;
+    void execGuardedEdit(store, (d) => expandBlendCommands(d, gid), "Expandir fusión");
+  };
+
+  const runReleaseBlend = () => {
+    if (!selectedBlend) return;
+    const gid = selectedBlend.id;
+    let released: string[] = [];
+    void execGuardedEdit(
+      store,
+      (d) => {
+        const res = releaseBlendCommands(d, gid);
+        released = res.releasedIds;
+        return res.commands;
+      },
+      "Soltar fusión",
+    ).then((done) => {
+      if (done) selection.set(released);
+    });
+  };
+
   const fitContent = () => {
     void execGuardedEdit(
       store,
@@ -308,6 +408,152 @@ export function ContextBar({ selection, measure, flows }: Props) {
           <button type="button" className="btn pri ctx-btn" onClick={() => view.setTool("select")}>
             Listo
           </button>
+        </>
+      )}
+      {tool === "shapeBuilder" && doc !== null && (
+        <>
+          <span className="what">Creador de formas</span>
+          <span className="ctx-hint">
+            {ids.length > 0
+              ? "Arrastrá sobre regiones para unir (+) · Alt + clic/arrastre para eliminar (−)"
+              : "Seleccioná dos o más figuras superpuestas para unir o restar regiones"}
+          </span>
+        </>
+      )}
+      {tool === "freeTransform" && doc !== null && (
+        <>
+          <span className="what">Transformar</span>
+          <div className="zoom-mode" role="group" aria-label="Modo de transformación libre">
+            <button
+              type="button"
+              className={freeTransformMode === "free" ? "btn pri" : "btn"}
+              aria-pressed={freeTransformMode === "free"}
+              title="Mover cada esquina libremente (Shift fija eje)"
+              onClick={() => view.setFreeTransformMode("free")}
+            >
+              Libre
+            </button>
+            <button
+              type="button"
+              className={freeTransformMode === "perspective" ? "btn pri" : "btn"}
+              aria-pressed={freeTransformMode === "perspective"}
+              title="Perspectiva simétrica desde las esquinas"
+              onClick={() => view.setFreeTransformMode("perspective")}
+            >
+              Perspectiva
+            </button>
+            <button
+              type="button"
+              className={freeTransformMode === "shear" ? "btn pri" : "btn"}
+              aria-pressed={freeTransformMode === "shear"}
+              title="Sesgar bordes horizontal o verticalmente"
+              onClick={() => view.setFreeTransformMode("shear")}
+            >
+              Sesgado
+            </button>
+          </div>
+          <span className="ctx-hint">
+            {canDistort(doc, transformIds)
+              ? "Arrastrá las esquinas o los rombos laterales"
+              : "Seleccioná una o más figuras para distorsionar"}
+          </span>
+        </>
+      )}
+      {tool === "blend" && doc !== null && (
+        <>
+          <span className="what">Fusión</span>
+          <select
+            className="vin"
+            style={{ height: 24, width: 102 }}
+            aria-label="Modo de fusión"
+            value={activeBlendMeta.mode}
+            onChange={(e) => applyBlendChange({ mode: e.target.value as BlendSpacingMode })}
+          >
+            <option value="smooth">Suavizado</option>
+            <option value="steps">Pasos</option>
+            <option value="distance">Distancia</option>
+          </select>
+          {activeBlendMeta.mode === "steps" && (
+            <label>
+              Pasos{" "}
+              <Field
+                label="Pasos de fusión"
+                number={blendStepsKind}
+                style={{ width: 52 }}
+                value={blendStepsKind.format(activeBlendMeta.steps)}
+                onCommit={(t) => {
+                  const n = blendStepsKind.parse(t);
+                  if (n === null) return false;
+                  applyBlendChange({ steps: n });
+                  return true;
+                }}
+              />
+            </label>
+          )}
+          {activeBlendMeta.mode === "distance" && (
+            <label>
+              Paso{" "}
+              <Field
+                label="Distancia de fusión"
+                number={size}
+                style={{ width: 66 }}
+                value={size.format(activeBlendMeta.distanceMm)}
+                onCommit={(t) => {
+                  const n = size.parse(t);
+                  if (n === null || n < 0.5) return false;
+                  applyBlendChange({ distanceMm: n });
+                  return true;
+                }}
+              />
+            </label>
+          )}
+          <div className="zoom-mode" role="group" aria-label="Orientación de fusión">
+            <button
+              type="button"
+              className={(activeBlendMeta.orientation ?? "page") === "page" ? "btn pri" : "btn"}
+              aria-label="Alinear con la página"
+              aria-pressed={(activeBlendMeta.orientation ?? "page") === "page"}
+              title="Alinear con la página"
+              onClick={() => applyBlendChange({ orientation: "page" })}
+            >
+              Página
+            </button>
+            <button
+              type="button"
+              className={activeBlendMeta.orientation === "path" ? "btn pri" : "btn"}
+              aria-label="Alinear con el trazado"
+              aria-pressed={activeBlendMeta.orientation === "path"}
+              title="Alinear con el trazado"
+              onClick={() => applyBlendChange({ orientation: "path" })}
+            >
+              Trazado
+            </button>
+          </div>
+          <button
+            type="button"
+            className={activeBlendMeta.reverse ? "btn pri ctx-btn" : "btn ctx-btn"}
+            aria-pressed={Boolean(activeBlendMeta.reverse)}
+            title="Invertir dirección delante/detrás"
+            onClick={() => applyBlendChange({ reverse: !activeBlendMeta.reverse })}
+          >
+            ⇄
+          </button>
+          {selectedBlend ? (
+            <>
+              <button type="button" className="btn ctx-btn" onClick={runExpandBlend}>
+                Expandir
+              </button>
+              <button type="button" className="btn ctx-btn" onClick={runReleaseBlend}>
+                Soltar
+              </button>
+            </>
+          ) : canBlend(doc, ids) ? (
+            <button type="button" className="btn pri ctx-btn" onClick={runBlendSelection}>
+              Fusionar selección
+            </button>
+          ) : (
+            <span className="ctx-hint">Clic en 2 figuras o en 2 vértices (para rotar intermedios)</span>
+          )}
         </>
       )}
       {tool === "brush" && doc !== null && (

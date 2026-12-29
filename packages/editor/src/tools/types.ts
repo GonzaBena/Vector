@@ -1,11 +1,11 @@
-import type { Box, FontLibrary, Guide, Matrix, Point, SnapVisuals, Subpath, TextNode } from "@vector/core";
+import type { BlendMeta, Box, FontLibrary, Guide, Matrix, Point, Quad, SnapVisuals, Subpath, TextNode } from "@vector/core";
 import type { DocStore } from "../doc/doc-store";
 import type { FontFamily, UploadedFont } from "../net/api";
 import type { Selection } from "../edit/selection";
 import type { Snapper } from "../edit/snapper";
 import type { ContextMenuEntry } from "../ui/ContextMenu";
 import type { PreferencesData } from "../view/preferences";
-import type { ActivePaint, DrawMode, Measurement } from "../view/view-state";
+import type { ActivePaint, DrawMode, FreeTransformMode, Measurement } from "../view/view-state";
 import type { Frame } from "../view/handles";
 import type { Viewport } from "../view/viewport";
 
@@ -20,6 +20,9 @@ export type ToolId =
   | "pen"
   | "brush"
   | "eraser"
+  | "shapeBuilder"
+  | "freeTransform"
+  | "blend"
   | "text"
   | "artboard"
   | "measure"
@@ -69,6 +72,29 @@ export type Overlay = {
   dimensionPreview?: { from: Point; to: Point; offsetMm: number; label: string };
   /** Interactive handle on a selected dimension (cota) for dragging its offset distance. */
   dimensionHandle?: { p: Point; active?: boolean };
+  /** Shape Builder region highlights and live merge/erase drag path (page mm). */
+  shapeBuilder?: {
+    regions: Subpath[][];
+    activeIndices: number[];
+    hoverIndex: number;
+    mode: "merge" | "erase";
+    trail?: Point[];
+  };
+  /** Free Transform / Perspective / Shear 4-corner distortion quad (page mm). */
+  distortQuad?: {
+    quad: Quad;
+    activeCorner?: number;
+    activeEdge?: number;
+    mode: FreeTransformMode;
+  };
+  /** Blend tool target highlights (page mm), including optional picked/hovered vertex targets. */
+  blendHighlight?: {
+    firstOutline?: Subpath[];
+    secondOutline?: Subpath[];
+    firstVertex?: Point;
+    secondVertex?: Point;
+    spine?: [Point, Point];
+  };
 };
 
 export type ToolPointer = {
@@ -130,6 +156,10 @@ export type ToolContext = {
   /** Latest Measure tool reading & setter (null clears). */
   measurement?(): Measurement | null;
   setMeasurement?(m: Measurement | null): void;
+  /** Free Transform sub-mode (`free` | `perspective` | `shear`). */
+  freeTransformMode?(): FreeTransformMode;
+  /** Blend tool default options (`mode`, `steps`, `distanceMm`, `orientation`, `reverse`, `easing`, `appearance`). */
+  blendOptions?(): BlendMeta;
   /** The artboard the Artboard tool works on (absent or unknown id: the first one). */
   activeArtboard?(): string | null;
   setActiveArtboard?(id: string): void;

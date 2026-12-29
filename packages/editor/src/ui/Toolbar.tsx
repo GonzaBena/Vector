@@ -155,6 +155,44 @@ const TOOLS: ToolEntry[] = [
     ),
   },
   {
+    id: "shapeBuilder",
+    label: "Creador de formas (Shift+M)",
+    letter: "⇧M",
+    icon: svg(
+      <>
+        <circle cx="9.5" cy="10.5" r="5.5" />
+        <circle cx="15" cy="14" r="5" />
+        <path d="M11.8 11.2l4.8 4.8" strokeDasharray="1.8 1.8" />
+      </>,
+    ),
+  },
+  {
+    id: "freeTransform",
+    label: "Transformación libre (E)",
+    letter: "E",
+    icon: svg(
+      <>
+        <path d="M6.5 6.5l11-2.5-1.5 15-11.5-3z" />
+        <rect x="4.8" y="4.8" width="3.2" height="3.2" fill="currentColor" stroke="none" />
+        <rect x="16" y="2.4" width="3.2" height="3.2" fill="currentColor" stroke="none" />
+        <rect x="14.4" y="17.4" width="3.2" height="3.2" fill="currentColor" stroke="none" />
+        <rect x="3" y="14.4" width="3.2" height="3.2" fill="currentColor" stroke="none" />
+      </>,
+    ),
+  },
+  {
+    id: "blend",
+    label: "Fusión (W)",
+    letter: "W",
+    icon: svg(
+      <>
+        <rect x="3.5" y="4.5" width="7" height="7" rx="0.8" />
+        <rect x="8.5" y="8.5" width="7" height="7" rx="2.2" opacity="0.7" />
+        <circle cx="17" cy="16.5" r="3.8" />
+      </>,
+    ),
+  },
+  {
     id: "text",
     label: "Texto (T)",
     letter: "T",

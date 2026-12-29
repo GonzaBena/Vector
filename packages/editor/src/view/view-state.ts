@@ -1,11 +1,12 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import type { Color, Gradient, PageAnchor, Point, Stroke } from "@vector/core";
+import { DEFAULT_BLEND_OPTIONS, type BlendMeta, type Color, type Gradient, type PageAnchor, type Point, type Stroke } from "@vector/core";
 import type { ToolId } from "../tools/types";
 import { LayoutState, type LayoutData } from "./layout-state";
 import { Preferences, type PreferencesData } from "./preferences";
 import { Viewport } from "./viewport";
 
 export type ZoomMode = "in" | "out";
+export type FreeTransformMode = "free" | "perspective" | "shear";
 export type PaintTarget = "fill" | "stroke";
 export type DrawMode = "normal" | "behind" | "inside";
 export type ActivePaint = {
@@ -62,6 +63,10 @@ export type ViewSnapshot = {
   eraserSize: number;
   /** Latest reading from the Measure tool (shown in ContextBar). */
   measurement: Measurement | null;
+  /** Free Transform tool mode (`free` | `perspective` | `shear`). */
+  freeTransformMode: FreeTransformMode;
+  /** Blend tool default options (spacing mode, steps/distance, orientation, direction, easing, appearance). */
+  blendOptions: BlendMeta;
   /** User preferences (nudge steps, grid spacing). */
   prefs: PreferencesData;
   /** The side panel's width and sections. */
@@ -152,6 +157,8 @@ export class ViewState {
       brushSmooth: 50,
       eraserSize: 6,
       measurement: null,
+      freeTransformMode: "free",
+      blendOptions: { ...DEFAULT_BLEND_OPTIONS },
       prefs: prefs.getSnapshot(),
       layout: layout.getSnapshot(),
     };
@@ -282,6 +289,21 @@ export class ViewState {
 
   setMeasurement(measurement: Measurement | null): void {
     this.update({ measurement });
+  }
+
+  setFreeTransformMode(freeTransformMode: FreeTransformMode): void {
+    if (freeTransformMode !== this.snap.freeTransformMode) this.update({ freeTransformMode });
+  }
+
+  setBlendOptions(patch: Partial<BlendMeta>): void {
+    const cur = this.snap.blendOptions;
+    const next: BlendMeta = {
+      ...cur,
+      ...patch,
+      steps: Math.max(1, Math.min(200, Math.round(patch.steps ?? cur.steps))),
+      distanceMm: Math.max(0.5, Math.round((patch.distanceMm ?? cur.distanceMm) * 10) / 10),
+    };
+    this.update({ blendOptions: next });
   }
 
   saveTabCamera(tabId: string, cam: TabCamera): void {

@@ -1,12 +1,22 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
+  DEFAULT_BLEND_OPTIONS,
   defaultLinearGradient,
   defaultRadialGradient,
+  expandBlendCommands,
   findNode,
   fitPageToContentCommands,
+  isBlendGroup,
   PAGE_ANCHORS,
+  releaseBlendCommands,
+  updateBlendCommands,
+  type BlendEasingType,
+  type BlendMeta,
+  type BlendOrientation,
+  type BlendSpacingMode,
   type ColorMode,
   type Gradient,
+  type GroupNode,
   type ImageNode,
   type PageAnchor,
   type RectNode,
@@ -39,7 +49,16 @@ import { TextSection } from "./TextSection";
 import { TransformSection } from "./TransformSection";
 import type { FontSupport, MeasureText } from "../tools/types";
 import { measureFrame } from "../tools/types";
-import { length, size } from "./fields";
+import { length, percent, size, type NumberKind } from "./fields";
+
+const blendStepsField: NumberKind = {
+  allowed: /[0-9]/,
+  parse: (t) => (/^\s*\d{1,3}\s*$/.test(t) && Number(t) >= 1 && Number(t) <= 200 ? Number(t) : null),
+  format: (n) => String(Math.round(n)),
+  min: 1,
+  max: 200,
+  step: 1,
+};
 
 type Props = {
   selection: Selection;
@@ -111,6 +130,280 @@ export function PropertiesPanel({ selection, measure, fonts, flows }: Props) {
   );
 }
 
+const BLEND_SPACING_OPTIONS: [BlendSpacingMode, string][] = [
+  ["smooth", "Suavizado"],
+  ["steps", "Pasos"],
+  ["distance", "Distancia"],
+];
+
+const BLEND_EASING_OPTIONS: [BlendEasingType, string][] = [
+  ["linear", "Lineal"],
+  ["easeIn", "Acelerar"],
+  ["easeOut", "Desacelerar"],
+  ["easeInOut", "Suave"],
+  ["custom", "Personalizado"],
+];
+
+function BlendPropsGroup({
+  store,
+  selection,
+  node,
+}: {
+  store: DocStore;
+  selection: Selection;
+  node: GroupNode & { blend: BlendMeta };
+}) {
+  const b: BlendMeta = { ...DEFAULT_BLEND_OPTIONS, ...node.blend };
+  const mode = b.mode;
+  const orientation: BlendOrientation = b.orientation ?? "page";
+  const reverse = Boolean(b.reverse);
+  const easingType: BlendEasingType = b.easingType ?? "linear";
+  const easingCenter = b.easingCenter ?? 50;
+  const easingStrength = b.easingStrength ?? 50;
+  const appearanceShift = b.appearanceShift ?? 50;
+
+  const apply = (patch: Partial<BlendMeta>) => {
+    void execGuardedEdit(store, (d) => updateBlendCommands(d, node.id, { ...b, ...patch }), "Editar fusión");
+  };
+
+  const handleRelease = () => {
+    let released: string[] = [];
+    void execGuardedEdit(
+      store,
+      (d) => {
+        const res = releaseBlendCommands(d, node.id);
+        released = res.releasedIds;
+        return res.commands;
+      },
+      "Soltar fusión",
+    ).then((done) => {
+      if (done) selection.set(released);
+    });
+  };
+
+  return (
+    <div className="prop-group blend-props" role="group" aria-label="Fusión">
+      <div className="prop-title">Fusión</div>
+
+      <div className="blend-row">
+        <span className="prop-sub">Espaciado</span>
+        <div className="blend-spacing-inputs">
+          <select
+            className="vin"
+            aria-label="Modo de espaciado"
+            value={mode}
+            onChange={(e) => apply({ mode: e.target.value as BlendSpacingMode })}
+          >
+            {BLEND_SPACING_OPTIONS.map(([val, label]) => (
+              <option key={val} value={val}>
+                {label}
+              </option>
+            ))}
+          </select>
+          {mode === "steps" && (
+            <Field
+              label="Pasos de fusión"
+              number={blendStepsField}
+              style={{ width: 64 }}
+              value={blendStepsField.format(b.steps)}
+              onCommit={(t) => {
+                const n = blendStepsField.parse(t);
+                if (n === null) return false;
+                apply({ steps: n });
+                return true;
+              }}
+            />
+          )}
+          {mode === "distance" && (
+            <Field
+              label="Distancia de fusión"
+              number={size}
+              style={{ width: 76 }}
+              value={size.format(b.distanceMm)}
+              onCommit={(t) => {
+                const n = size.parse(t);
+                if (n === null || n < 0.5) return false;
+                apply({ distanceMm: n });
+                return true;
+              }}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="blend-row">
+        <span className="prop-sub">Orientación</span>
+        <div className="blend-icon-group" role="group" aria-label="Orientación de fusión">
+          <button
+            type="button"
+            className={`blend-icon-btn${orientation === "page" ? " is-active" : ""}`}
+            aria-label="Alinear con la página"
+            aria-pressed={orientation === "page"}
+            title="Alinear con la página"
+            onClick={() => apply({ orientation: "page" })}
+          >
+            <svg width="18" height="14" viewBox="0 0 20 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+              <path d="M2 12c3.5-5 12.5-5 16 0" />
+              <rect x="2" y="8.5" width="3" height="5" fill="currentColor" stroke="none" rx="0.5" />
+              <rect x="8.5" y="4.5" width="3" height="5" fill="currentColor" stroke="none" rx="0.5" />
+              <rect x="15" y="8.5" width="3" height="5" fill="currentColor" stroke="none" rx="0.5" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`blend-icon-btn${orientation === "path" ? " is-active" : ""}`}
+            aria-label="Alinear con el trazado"
+            aria-pressed={orientation === "path"}
+            title="Alinear con el trazado"
+            onClick={() => apply({ orientation: "path" })}
+          >
+            <svg width="18" height="14" viewBox="0 0 20 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+              <path d="M2 12c3.5-5 12.5-5 16 0" />
+              <rect x="2" y="8.5" width="3" height="5" fill="currentColor" stroke="none" rx="0.5" transform="rotate(-32 3.5 11)" />
+              <rect x="8.5" y="4.5" width="3" height="5" fill="currentColor" stroke="none" rx="0.5" />
+              <rect x="15" y="8.5" width="3" height="5" fill="currentColor" stroke="none" rx="0.5" transform="rotate(32 16.5 11)" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div className="blend-row">
+        <span className="prop-sub">Dirección</span>
+        <button
+          type="button"
+          className={`blend-icon-btn${reverse ? " is-active" : ""}`}
+          aria-label="Invertir dirección"
+          aria-pressed={reverse}
+          title="Invertir orden delante/detrás"
+          onClick={() => apply({ reverse: !reverse })}
+        >
+          <svg width="18" height="16" viewBox="0 0 20 18" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6.5 3.5h7M8.5 1.8 6.5 3.5l2 1.7M11.5 1.8l2 1.7-2 1.7" />
+            <rect x="3.5" y="9" width="5" height="5" transform="rotate(45 6 11.5)" fill="currentColor" />
+            <rect x="11.5" y="9" width="5" height="5" transform="rotate(45 14 11.5)" />
+          </svg>
+        </button>
+      </div>
+
+      {mode === "steps" && (
+        <div className="blend-subsection" role="group" aria-label="Suavizado (Easing)">
+          <div className="blend-sub-title">Easing</div>
+          <div className="blend-row">
+            <span className="prop-sub">Tipo</span>
+            <select
+              className="vin"
+              aria-label="Tipo de easing"
+              value={easingType}
+              onChange={(e) => apply({ easingType: e.target.value as BlendEasingType })}
+            >
+              {BLEND_EASING_OPTIONS.map(([val, label]) => (
+                <option key={val} value={val}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          {easingType === "custom" && (
+            <>
+              <div className="blend-slider-row">
+                <span className="prop-sub">Centro</span>
+                <input
+                  type="range"
+                  min={5}
+                  max={95}
+                  step={1}
+                  aria-label="Centro de easing"
+                  value={easingCenter}
+                  onChange={(e) => apply({ easingCenter: Number(e.target.value) })}
+                />
+                <Field
+                  label="Centro de easing %"
+                  number={percent}
+                  style={{ width: 52 }}
+                  value={percent.format(easingCenter)}
+                  onCommit={(t) => {
+                    const n = percent.parse(t);
+                    if (n === null) return false;
+                    apply({ easingCenter: Math.max(1, Math.min(99, Math.round(n))) });
+                    return true;
+                  }}
+                />
+              </div>
+              <div className="blend-slider-row">
+                <span className="prop-sub">Curva</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  aria-label="Fuerza de easing"
+                  value={easingStrength}
+                  onChange={(e) => apply({ easingStrength: Number(e.target.value) })}
+                />
+                <Field
+                  label="Fuerza de easing %"
+                  number={percent}
+                  style={{ width: 52 }}
+                  value={percent.format(easingStrength)}
+                  onCommit={(t) => {
+                    const n = percent.parse(t);
+                    if (n === null) return false;
+                    apply({ easingStrength: Math.max(0, Math.min(100, Math.round(n))) });
+                    return true;
+                  }}
+                />
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {(mode === "steps" || mode === "distance") && (
+        <div className="blend-subsection" role="group" aria-label="Apariencia">
+          <div className="blend-sub-title">Apariencia</div>
+          <div className="blend-slider-row">
+            <span className="prop-sub">Desplaz.</span>
+            <input
+              type="range"
+              min={5}
+              max={95}
+              step={1}
+              aria-label="Desplazamiento de apariencia"
+              value={appearanceShift}
+              onChange={(e) => apply({ appearanceShift: Number(e.target.value) })}
+            />
+            <Field
+              label="Desplazamiento de apariencia %"
+              number={percent}
+              style={{ width: 52 }}
+              value={percent.format(appearanceShift)}
+              onCommit={(t) => {
+                const n = percent.parse(t);
+                if (n === null) return false;
+                apply({ appearanceShift: Math.max(1, Math.min(99, Math.round(n))) });
+                return true;
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className="blend-actions">
+        <button
+          type="button"
+          className="btn"
+          onClick={() => void execGuardedEdit(store, (d) => expandBlendCommands(d, node.id), "Expandir fusión")}
+        >
+          Expandir fusión
+        </button>
+        <button type="button" className="btn" onClick={handleRelease}>
+          Soltar
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function DimensionProps({ store, dim }: { store: DocStore; dim: DimensionInfo }) {
   const commitOffset = (text: string): boolean => {
     const n = length.parse(text);
@@ -161,9 +454,11 @@ function SelectionProps({ store, doc, nodes, ids, selection, edit, measure, font
   const filled = nodes.filter((n) => FILLED.has(n.type));
   const stroked = nodes.filter((n) => STROKED.has(n.type));
   const fillBound = bindState(filled, "style.fill");
+  const blendNode = nodes.length === 1 && isBlendGroup(nodes[0]) ? nodes[0] : null;
   return (
     <div className="props">
       <TransformSection doc={doc} nodes={nodes} ids={ids} measure={measure} anchor={anchor} onAnchor={onAnchor} />
+      {blendNode && <BlendPropsGroup store={store} selection={selection} node={blendNode} />}
       {nodes.length === 1 && nodes[0]!.type === "image" && (
         <ImageSection
           doc={doc}

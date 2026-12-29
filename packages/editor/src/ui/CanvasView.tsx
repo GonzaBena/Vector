@@ -39,8 +39,10 @@ import { Snapper } from "../edit/snapper";
 import { BLINK_MS, registerTextEditing, TextEditing } from "../edit/text-edit";
 import { listFonts, uploadFont } from "../net/api";
 import { artboardTool } from "../tools/artboard";
+import { blendTool } from "../tools/blend";
 import { brushTool } from "../tools/brush";
 import { eraserTool } from "../tools/eraser";
+import { freeTransformTool } from "../tools/free-transform";
 import { handTool } from "../tools/hand";
 import { lassoTool } from "../tools/lasso";
 import { measureTool } from "../tools/measure";
@@ -48,6 +50,7 @@ import { deepestHit, nodesTool } from "../tools/nodes";
 import { penTool } from "../tools/pen";
 import { HIT_PX, onDoubleClickNode, selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
+import { shapeBuilderTool } from "../tools/shape-builder";
 import { startTextEdit, textTool } from "../tools/text";
 import {
   measureFrame,
@@ -148,7 +151,7 @@ function Surface({
 }) {
   const store = useDocStore();
   const view = useView();
-  const { rulers, tool, grid, prefs, guides: showGuides, guidesLocked, brushSize, eraserSize, measurement } =
+  const { rulers, tool, grid, prefs, guides: showGuides, guidesLocked, brushSize, eraserSize, measurement, freeTransformMode } =
     useViewSnapshot();
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<HTMLCanvasElement>(null);
@@ -199,7 +202,7 @@ function Surface({
 
   useEffect(() => {
     invalidateRef.current(true);
-  }, [rulers, tool, grid, prefs, showGuides, brushSize, eraserSize, measurement]);
+  }, [rulers, tool, grid, prefs, showGuides, brushSize, eraserSize, measurement, freeTransformMode]);
 
   return (
     <>
@@ -487,6 +490,9 @@ function mountSurface(m: Mount): () => void {
     pen: penTool(),
     brush: brushTool(),
     eraser: eraserTool(),
+    shapeBuilder: shapeBuilderTool(),
+    freeTransform: freeTransformTool(),
+    blend: blendTool(),
     text: textTool(m.editing),
     artboard: artboardTool(),
     measure: measureTool("measure"),
@@ -545,6 +551,8 @@ function mountSurface(m: Mount): () => void {
     eraserSize: () => view.getSnapshot().eraserSize,
     measurement: () => view.getSnapshot().measurement,
     setMeasurement: (measurement) => view.setMeasurement(measurement),
+    freeTransformMode: () => view.getSnapshot().freeTransformMode,
+    blendOptions: () => view.getSnapshot().blendOptions,
     activeArtboard: () => view.getSnapshot().activeArtboard,
     setActiveArtboard: (id) => view.setActiveArtboard(id),
     snapper: (exclude) => {

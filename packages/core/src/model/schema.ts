@@ -221,12 +221,27 @@ export const DimensionMetaSchema = z.object({
   anchorB: DimensionAnchorSchema.optional(),
 });
 
+export const BlendMetaSchema = z.object({
+  mode: z.enum(["smooth", "steps", "distance"]),
+  steps: z.number().int().min(1).max(200),
+  distanceMm: z.number().positive(),
+  orientation: z.enum(["page", "path"]).optional(),
+  reverse: z.boolean().optional(),
+  easingType: z.enum(["linear", "easeIn", "easeOut", "easeInOut", "custom"]).optional(),
+  easingCenter: z.number().min(1).max(99).optional(),
+  easingStrength: z.number().min(0).max(100).optional(),
+  appearanceShift: z.number().min(1).max(99).optional(),
+  startFractionA: z.number().min(0).max(1).optional(),
+  startFractionB: z.number().min(0).max(1).optional(),
+});
+
 // Explicit annotation: TypeScript cannot infer a recursive discriminated union by itself.
 type GroupNodeShape = z.infer<typeof nodeBaseObj> & {
   type: "group";
   clip: boolean;
   labelColor?: string | undefined;
   dimension?: z.infer<typeof DimensionMetaSchema> | undefined;
+  blend?: z.infer<typeof BlendMetaSchema> | undefined;
   children: SceneNodeShape[];
 };
 type SceneNodeShape =
@@ -250,6 +265,7 @@ export const GroupNodeSchema = z.object({
   clip: z.boolean(),
   labelColor: LabelColorSchema.optional(),
   dimension: DimensionMetaSchema.optional(),
+  blend: BlendMetaSchema.optional(),
   get children(): z.ZodArray<z.ZodType<SceneNodeShape>> {
     return z.array(SceneNodeSchema);
   },

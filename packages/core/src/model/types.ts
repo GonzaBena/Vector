@@ -23,6 +23,7 @@ export type BindingProperty = z.infer<typeof S.BindingPropertySchema>;
 export type Binding = z.infer<typeof S.BindingSchema>;
 export type DimensionAnchor = z.infer<typeof S.DimensionAnchorSchema>;
 export type DimensionMeta = z.infer<typeof S.DimensionMetaSchema>;
+export type BlendMeta = z.infer<typeof S.BlendMetaSchema>;
 export type GroupNode = z.infer<typeof S.GroupNodeSchema>;
 export type RectNode = z.infer<typeof S.RectNodeSchema>;
 export type EllipseNode = z.infer<typeof S.EllipseNodeSchema>;

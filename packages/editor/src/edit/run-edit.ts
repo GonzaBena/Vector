@@ -1,7 +1,18 @@
-import type { Command, VectorDocument } from "@vector/core";
+import { applyCommand, syncLiveBlendsCommands, type Command, type VectorDocument } from "@vector/core";
 import { pendingGuards } from "../actions/registry";
 import type { DocStore } from "../doc/doc-store";
 import { withSyncedDimensions } from "./dimension";
+
+function withSyncedBlends(docBefore: VectorDocument, commands: Command[]): Command[] {
+  if (commands.length === 0) return commands;
+  try {
+    const docAfter = applyCommand(docBefore, { type: "batch", commands }).doc;
+    const sync = syncLiveBlendsCommands(docBefore, docAfter, commands);
+    return sync.length > 0 ? [...commands, ...sync] : commands;
+  } catch {
+    return commands;
+  }
+}
 
 const queues = new WeakMap<DocStore, Promise<void>>();
 
@@ -30,7 +41,7 @@ export function execEdit(
     const doc = store.getSnapshot().document;
     const raw = doc === null ? [] : build(doc);
     if (raw.length === 0) return;
-    const commands = doc === null ? raw : withSyncedDimensions(doc, raw);
+    const commands = doc === null ? raw : withSyncedBlends(doc, withSyncedDimensions(doc, raw));
     await store.exec(commands, label);
     done = true;
   }).then(() => done);

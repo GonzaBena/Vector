@@ -6,17 +6,11 @@ Editor vectorial local-first (estilo Illustrator) con colaboración IA vía MCP,
 
 | Etapa | Qué incluye | Estado |
 |---|---|---|
-| **Plan 9 — Herramientas vectoriales avanzadas** | Shape Builder (`Shift+M`), Transformación libre / Distorsión / Perspectiva (`E`) y Fusión / Blend (`W`) entre figuras | ⏳ Planificado |
 | **A futuro** | Exportación por lotes con Variables (CSV/JSON), capas no imprimibles / guía de troquel, marcas de registro, importar PDF → objetos editables, importar `.ai` | Sin plan |
 
 ---
 
 ## Detalle por etapa
-
-### Plan 9 — Herramientas vectoriales avanzadas
-- **Creador de formas / Shape Builder (`Shift+M`):** detección interactiva de regiones cerradas a partir de la selección (reutilizando `divideSubpaths`), arrastrar para unir regiones y `Alt` + clic/arrastre para eliminar regiones.
-- **Transformación libre / Distorsión / Perspectiva (`E`):** mover esquinas independientemente (distorsión libre, perspectiva simétrica, sesgado) proyectando vértices y manijas Bézier.
-- **Fusión / Blend (`W`):** interpolar pasos intermedios (por cantidad o distancia) entre dos o más formas interpolando geometría, relleno, trazo y opacidad, editable y expandible a trazados.
 
 ### A futuro
 - **Packaging y preimpresión:**

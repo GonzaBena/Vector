@@ -504,6 +504,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, overlay: OverlayScene
   if (overlay.measure) drawMeasure(ctx, overlay.measure, viewport);
   if (overlay.dimensionPreview) drawDimensionPreview(ctx, overlay.dimensionPreview, viewport);
   if (overlay.dimensionHandle) drawDimensionHandle(ctx, overlay.dimensionHandle, viewport);
+  if (overlay.shapeBuilder) drawShapeBuilder(ctx, overlay.shapeBuilder, viewport);
+  if (overlay.distortQuad) drawDistortQuad(ctx, overlay.distortQuad, viewport);
+  if (overlay.blendHighlight) drawBlendHighlight(ctx, overlay.blendHighlight, viewport);
   if (overlay.hint) drawHint(ctx, overlay.hint, viewport);
 }
 
@@ -1393,5 +1396,192 @@ function drawDimensionHandle(
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
+  ctx.restore();
+}
+
+function traceSubpaths(ctx: CanvasRenderingContext2D, subs: readonly Subpath[], viewport: Viewport): void {
+  const at = (x: number, y: number) => viewport.toScreen({ x, y });
+  for (const sub of subs) {
+    for (const s of sub) {
+      if (s.type === "Z") ctx.closePath();
+      else if (s.type === "C") {
+        const c1 = at(s.x1, s.y1);
+        const c2 = at(s.x2, s.y2);
+        const p = at(s.x, s.y);
+        ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, p.x, p.y);
+      } else {
+        const p = at(s.x, s.y);
+        if (s.type === "M") ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+    }
+  }
+}
+
+/** Shape Builder regions overlay: faint region grid, tinted hover/active regions (+ blue / - red), and drag trail. */
+function drawShapeBuilder(
+  ctx: CanvasRenderingContext2D,
+  sb: NonNullable<Overlay["shapeBuilder"]>,
+  viewport: Viewport,
+): void {
+  const activeSet = new Set(sb.activeIndices);
+  const isErase = sb.mode === "erase";
+  const accent = isErase ? "#ff5c76" : "#4c8dff";
+  const activeFill = isErase ? "rgba(255, 92, 118, 0.34)" : "rgba(76, 141, 255, 0.28)";
+  const hoverFill = isErase ? "rgba(255, 92, 118, 0.20)" : "rgba(76, 141, 255, 0.16)";
+
+  ctx.save();
+  // Subtle boundary lines of every detected region.
+  ctx.strokeStyle = "rgba(76, 141, 255, 0.38)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  for (const subs of sb.regions) {
+    ctx.beginPath();
+    traceSubpaths(ctx, subs, viewport);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Highlight hovered & picked regions.
+  for (let i = 0; i < sb.regions.length; i++) {
+    const isActive = activeSet.has(i);
+    const isHover = i === sb.hoverIndex;
+    if (!isActive && !isHover) continue;
+    ctx.beginPath();
+    traceSubpaths(ctx, sb.regions[i]!, viewport);
+    ctx.fillStyle = isActive ? activeFill : hoverFill;
+    ctx.fill("evenodd");
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = isActive ? 2 : 1.5;
+    ctx.stroke();
+  }
+
+  // Live drag connector trail.
+  if (sb.trail && sb.trail.length >= 2) {
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    sb.trail.forEach((pt, idx) => {
+      const sp = viewport.toScreen(pt);
+      if (idx === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Free Transform / Perspective / Shear 4-corner distortion quad with corner & edge handles. */
+function drawDistortQuad(
+  ctx: CanvasRenderingContext2D,
+  dq: NonNullable<Overlay["distortQuad"]>,
+  viewport: Viewport,
+): void {
+  const pts = dq.quad.map((p) => viewport.toScreen(p));
+  const color = dq.mode === "perspective" ? "#a855f7" : dq.mode === "shear" ? "#f59e0b" : ACCENT;
+
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.25;
+  ctx.setLineDash([5, 3]);
+  ctx.beginPath();
+  pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Edge midpoint diamond handles (shear / edge drag).
+  for (let i = 0; i < 4; i++) {
+    const a = pts[i]!;
+    const b = pts[(i + 1) % 4]!;
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2;
+    const active = dq.activeEdge === i;
+    const r = active ? 4.5 : 3.5;
+    ctx.fillStyle = active ? color : "#ffffff";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(mx, my - r);
+    ctx.lineTo(mx + r, my);
+    ctx.lineTo(mx, my + r);
+    ctx.lineTo(mx - r, my);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // 4 corner square handles.
+  const half = 4.5;
+  for (let i = 0; i < 4; i++) {
+    const p = pts[i]!;
+    const active = dq.activeCorner === i;
+    ctx.fillStyle = active ? color : "#ffffff";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(p.x - half, p.y - half, half * 2, half * 2);
+    ctx.strokeRect(p.x - half, p.y - half, half * 2, half * 2);
+  }
+  ctx.restore();
+}
+
+/** Blend tool target highlights, optional picked/hovered vertex targets, and connecting spine preview. */
+function drawBlendHighlight(
+  ctx: CanvasRenderingContext2D,
+  bh: NonNullable<Overlay["blendHighlight"]>,
+  viewport: Viewport,
+): void {
+  ctx.save();
+  if (bh.firstOutline) {
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    traceSubpaths(ctx, bh.firstOutline, viewport);
+    ctx.stroke();
+  }
+
+  if (bh.secondOutline) {
+    ctx.strokeStyle = "#4c8dff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    traceSubpaths(ctx, bh.secondOutline, viewport);
+    ctx.stroke();
+  }
+
+  if (bh.spine) {
+    const a = viewport.toScreen(bh.spine[0]);
+    const b = viewport.toScreen(bh.spine[1]);
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#ffffff";
+    for (const p of [a, b]) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // Vertex anchor squares (when hovering/picking specific corners to control blend rotation/twist).
+  const drawVertexSquare = (pt: Point, strokeColor: string) => {
+    const sp = viewport.toScreen(pt);
+    const half = 4.5;
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 2;
+    ctx.fillRect(sp.x - half, sp.y - half, half * 2, half * 2);
+    ctx.strokeRect(sp.x - half, sp.y - half, half * 2, half * 2);
+  };
+  if (bh.firstVertex) drawVertexSquare(bh.firstVertex, "#22c55e");
+  if (bh.secondVertex) drawVertexSquare(bh.secondVertex, "#4c8dff");
   ctx.restore();
 }
