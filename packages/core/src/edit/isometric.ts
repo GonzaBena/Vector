@@ -25,6 +25,7 @@ import type {
   VectorDocument,
 } from "../model/types";
 import { resolveDocument } from "../variables/resolve";
+import { booleanSubpaths } from "./boolean";
 import { topmost } from "./common";
 import { hitTest, isEditable, type ScopeOptions } from "./hit";
 
@@ -319,13 +320,17 @@ function overlap(a: Solid<SceneNode>, b: Solid<SceneNode>): boolean {
   return edges(a).some(([p, q]) => others.some(([r, s]) => side(p, q, r) * side(p, q, s) < -EPS && side(r, s, p) * side(r, s, q) < -EPS));
 }
 
-/** Where the shadow of a floating solid falls: on the highest one wholly under it (`on`), or on the ground. Null if it rests on something. */
-function landing(s: Solid, standing: readonly Solid[]): { z: number; on: Solid | null } | null {
+/**
+ * Where the shadow of a solid in the air falls: on the highest one wholly under it (`on`), or on the ground.
+ * `held`: those it rests on with only a part of it. Null if it rests whole on the ground or on another.
+ */
+function landing(s: Solid, standing: readonly Solid[]): { z: number; on: Solid | null; held: Solid[] } | null {
   if (s.base <= EPS) return null;
   const below = standing.filter((o) => o !== s && o.top <= s.base + EPS);
-  if (below.some((o) => o.top >= s.base - EPS && overlap(s, o))) return null;
+  const held = below.filter((o) => o.top >= s.base - EPS && overlap(s, o));
+  if (held.some((o) => within(s, o))) return null;
   const on = below.filter((o) => within(s, o)).reduce<Solid | null>((a, b) => (a && a.top >= b.top ? a : b), null);
-  return { z: on?.top ?? 0, on };
+  return { z: on?.top ?? 0, on, held };
 }
 
 /**
@@ -425,12 +430,93 @@ function solidRelation(a: Solid, b: Solid): number {
   return Math.sign(votes);
 }
 
-function backToFront(solids: readonly Solid[]): Solid[] {
+/** Two solids, by id, that go through each other: `high` reaches higher (or as high, drawn later). */
+type Crossing = { low: string; high: string };
+
+function crossings<N extends SceneNode>(solids: readonly Solid<N>[]): Crossing[] {
+  const out: Crossing[] = [];
+  for (const [j, b] of solids.entries()) {
+    for (const a of solids.slice(0, j)) {
+      if (a.top <= b.base + EPS || b.top <= a.base + EPS || !overlap(a, b)) continue;
+      const [low, high] = a.top > b.top + EPS ? [b, a] : [a, b];
+      out.push({ low: low.node.id, high: high.node.id });
+    }
+  }
+  return out;
+}
+
+/** A solid to paint, whole or the `part` of it that goes again over the one it goes through. */
+type Item = { solid: Solid; part?: { whole: Solid; over: Solid } };
+
+const outlineOf = (rings: readonly Ring[]): Subpath[] =>
+  rings.map(({ pieces }) => [
+    { type: "M", ...pieces[0]!.p0 },
+    ...pieces.map((s) => (s.curved ? { type: "C" as const, x1: s.c1.x, y1: s.c1.y, x2: s.c2.x, y2: s.c2.y, ...s.p3 } : { type: "L" as const, ...s.p3 })),
+    { type: "Z" },
+  ]);
+
+/** The ground nearer to the viewer than `s`, as wide as it is and `margin` more on each side, down to `bottom`. */
+function groundBefore(s: Solid, bottom: number, margin: number): Subpath {
+  const xs = [...new Set(s.rings.flatMap((r) => r.flat.map((p) => round(p.x, 1e6))))].sort((a, b) => a - b);
+  const front: Point[] = [];
+  for (let i = 0; i + 1 < xs.length; i++) {
+    const from = xs[i]!, to = xs[i + 1]!;
+    const inset = (to - from) * 1e-6;
+    for (const [x, at] of [[from, from + inset], [to, to - inset]] as const) {
+      const span = spanAt(s, at);
+      const last = front.at(-1);
+      if (span && (!last || dist(last, { x, y: span[1] }) > 1e-4)) front.push({ x, y: span[1] });
+    }
+  }
+  const left = xs[0]! - margin, right = xs.at(-1)! + margin;
+  const points = [{ x: left, y: front[0]!.y }, ...front, { x: right, y: front.at(-1)!.y }, { x: right, y: bottom }, { x: left, y: bottom }];
+  return [...points.map((p, i) => ({ type: i === 0 ? ("M" as const) : ("L" as const), ...p })), { type: "Z" }];
+}
+
+/** The part of `s` nearer to the viewer than `over`, or null. It covers the outer half of the edges of `over` too. */
+function partBefore(s: Solid, over: Solid, scale: number): Solid | null {
+  const bottom = s.box.y + s.box.height + 1;
+  if (bottom <= over.box.y) return null;
+  const margin = (0.4 + (over.node.style.stroke?.width ?? 0)) / scale;
+  const subpaths = booleanSubpaths([outlineOf(s.rings), [groundBefore(over, Math.max(bottom, over.box.y + over.box.height + 1), margin)]], "intersect");
+  if (subpaths.length === 0) return null;
+  const subs = nodeToSubpaths(createPath({ subpaths }));
+  const rings = ringsOf(subs, true);
+  return rings.length > 0 ? { ...s, subs, rings, box: subpathsBounds(subs)! } : null;
+}
+
+/**
+ * The order to paint `solids` in. Of two that go through each other the lower is painted first, then
+ * the other over it, and then again what the lower one has in front: so each hides what it should.
+ */
+function backToFront(solids: readonly Solid[], crossed: readonly Crossing[], scale = 1): Item[] {
+  const items: Item[] = solids.map((solid) => ({ solid }));
+  const byId = new Map(solids.map((s) => [s.node.id, s]));
+  const over = new Map<string, Set<string>>();
+  for (const c of crossed) {
+    const low = byId.get(c.low), high = byId.get(c.high);
+    if (!low || !high) continue;
+    over.set(c.low, (over.get(c.low) ?? new Set()).add(c.high));
+    const front = partBefore(low, high, scale);
+    if (!front) continue;
+    items.push({ solid: front, part: { whole: low, over: high } });
+    // As high as it: that part would cover half of the edge of its top.
+    if (high.top - low.top <= EPS) items.push({ solid: { ...high, base: high.top }, part: { whole: high, over: low } });
+  }
+  const relation = (a: Item, b: Item): number => {
+    const p = a.solid, q = b.solid;
+    if (p.top <= q.base + EPS || q.top <= p.base + EPS) return solidRelation(p, q);
+    const i = p.node.id, j = q.node.id;
+    if (i === j) return a.part && b.part ? 0 : a.part ? 1 : -1;
+    if (over.get(i)?.has(j)) return a.part?.over.node.id === j ? 1 : -1;
+    if (over.get(j)?.has(i)) return b.part?.over.node.id === i ? -1 : 1;
+    return solidRelation(p, q);
+  };
   return paintOrder(
-    solids.length,
-    (i, j) => solidRelation(solids[i]!, solids[j]!),
-    (i) => solids[i]!.box.y + solids[i]!.box.height / 2 + solids[i]!.base,
-  ).map((i) => solids[i]!);
+    items.length,
+    (i, j) => relation(items[i]!, items[j]!),
+    (i) => items[i]!.solid.box.y + items[i]!.solid.box.height / 2 + items[i]!.solid.base,
+  ).map((i) => items[i]!);
 }
 
 // ---------- faces ----------
@@ -551,7 +637,7 @@ const reversed = (s: Piece): Piece => ({ p0: s.p3, c1: s.c2, c2: s.c1, p3: s.p0,
  */
 type Facing = Look & { scale: number; rise: number; axisSlope: number; shading: IsoShading };
 
-function solidFaces(s: Solid, view: Facing, mode: ColorMode): { walls: PathNode[]; top: PathNode } {
+function solidFaces({ solid: s, part }: Item, view: Facing, mode: ColorMode): { walls: PathNode[]; top: PathNode; rim: PathNode[] } {
   const k = view.scale;
   const lift = (z: number) => (p: Point): Point => ({ x: p.x * k, y: (p.y - z * view.rise) * k });
   const placed = (pieces: readonly Piece[], z: number): Piece[] => {
@@ -571,9 +657,15 @@ function solidFaces(s: Solid, view: Facing, mode: ColorMode): { walls: PathNode[
   // Without edges, neighbouring faces would show a hairline of the background between them.
   const seal = (color: Color): Stroke | null => (color.a < 1 ? null : { color, width: 0.05, cap: "round", join: "round", dash: [] });
 
+  // A part has sides that are only where it was cut: they are no wall and get no edge.
+  const isCut = (q: Piece) => part !== undefined && !nearEdge(part.whole.rings, pointAt(q, 0.5));
+  const cuts = part ? s.rings.flatMap((r) => r.pieces.filter(isCut)) : [];
+  const atCut = (p: Point) => cuts.some((q) => dist(q.p0, p) < TOUCH || dist(q.p3, p) < TOUCH);
+  const line = (pieces: Piece[]) => pathFrom([pieces], false, { fill: null, stroke: edge }, "Borde");
+
   const faces: PathNode[] = [];
   if (s.top > s.base) {
-    const walls = visibleWalls(s.rings);
+    const walls = visibleWalls(s.rings).filter((w) => !w.pieces.every(isCut));
     const order = paintOrder(
       walls.length,
       (i, j) => wallRelation(walls[i]!, walls[j]!),
@@ -601,21 +693,29 @@ function solidFaces(s: Solid, view: Facing, mode: ColorMode): { walls: PathNode[
           ...(varies
             ? { fillGradient: { type: "linear" as const, angle: 0, stops: samples.map((q) => ({ offset: Math.min(1, Math.max(0, q.offset)), color: tones.side(q.tone) })) } }
             : {}),
-          stroke: edge && runs.length === 1 ? edge : varies ? null : seal(middle),
+          stroke: part ? null : edge && runs.length === 1 ? edge : varies ? null : seal(middle),
         };
         faces.push(pathFrom([strip(run)], true, style, "Cara"));
       }
-      if (edge && runs.length > 1) faces.push(pathFrom([strip(wall.pieces)], true, { fill: null, stroke: edge }, "Borde"));
+      if (edge && part) {
+        const [a, b] = [wall.pieces[0]!.p0, wall.pieces.at(-1)!.p3];
+        faces.push(line(placed(wall.pieces, s.base)));
+        for (const p of [a, b]) if (!atCut(p) || nearEdge(part.over.rings, p)) faces.push(line([straight(lift(s.base)(p), lift(s.top)(p))]));
+      } else if (edge && runs.length > 1) faces.push(pathFrom([strip(wall.pieces)], true, { fill: null, stroke: edge }, "Borde"));
     }
   }
   const top = s.rings.map((r) => placed(r.pieces, s.top));
-  return { walls: faces, top: pathFrom(top, true, { fill: tones.top, stroke: edge ?? seal(tones.top) }, "Tapa") };
+  const whole = !part || part.whole.rings === s.rings;
+  // Where it meets the solid it goes through there is an edge too.
+  const rim = edge && !whole ? s.rings.flatMap((r) => r.pieces.filter((q) => !isCut(q) || nearEdge(part.over.rings, pointAt(q, 0.5)))).map((q) => line(placed([q], s.top))) : [];
+  return { walls: faces, top: pathFrom(top, true, { fill: tones.top, stroke: whole ? (edge ?? seal(tones.top)) : null }, "Tapa"), rim };
 }
 
-function solidNode(s: Solid, view: IsoView, mode: ColorMode): GroupNode {
+function solidNode(item: Item, view: IsoView, mode: ColorMode): GroupNode {
+  const s = item.solid;
   const facing: Facing = { scale: view.scale, rise: 1, axisSlope: AXIS_SLOPE, shading: view.shading, strength: 1, ownTop: false };
-  const { walls, top } = solidFaces(s, facing, mode);
-  return createGroup([...walls, top], { name: s.node.name ?? "Pieza", ...(s.opacity < 1 ? { opacity: s.opacity } : {}) });
+  const { walls, top, rim } = solidFaces(item, facing, mode);
+  return createGroup([...walls, top, ...rim], { name: s.node.name ?? "Pieza", ...(s.opacity < 1 ? { opacity: s.opacity } : {}) });
 }
 
 /** The faces of `view`, one group per solid from back to front, in the view group's own coordinates. */
@@ -647,7 +747,7 @@ export function buildIsoView(doc: VectorDocument, view: IsoView): GroupNode[] {
     };
   });
   const kept = settle(solids).filter((s) => s.rings.length > 0);
-  return backToFront(kept).map((s) => solidNode(s, view, doc.colorMode));
+  return backToFront(kept, crossings(kept), view.scale).map((item) => solidNode(item, view, doc.colorMode));
 }
 
 // ---------- the whole document in 3D (the editor's 3D view) ----------
@@ -671,12 +771,12 @@ type SceneSolid = {
   /** The shape with what is drawn on top of it. */
   doc: VectorDocument;
   /** For one in the air: the height its shadow falls at, and the shape there (null: the ground). */
-  landing: { z: number; on: string | null } | null;
+  landing: { z: number; on: string | null; held: Solid[] } | null;
 };
 type SceneFlat = { id: string; subs: Subpath[]; z: number };
 
 /** What of a document does not depend on the camera: which shapes stand up and what lies on what. */
-export type IsoScene = { doc: VectorDocument; ground: VectorDocument; solids: SceneSolid[]; flats: SceneFlat[] };
+export type IsoScene = { doc: VectorDocument; ground: VectorDocument; solids: SceneSolid[]; flats: SceneFlat[]; crossed: Crossing[] };
 
 /** `doc` with only the leaves (or whole groups) of `keep`, inside their own groups and layers. */
 function only(doc: VectorDocument, keep: ReadonlySet<string>): VectorDocument {
@@ -734,14 +834,15 @@ export function prepareIsoScene(doc: VectorDocument, measureText?: Measure): Iso
     ground: standing.length === 0 ? doc : only(doc, ground),
     solids: standing.map((solid) => {
       const at = landing(solid, standing);
-      return { solid, doc: only(doc, on.get(solid)!), landing: at && { z: at.z, on: at.on?.node.id ?? null } };
+      return { solid, doc: only(doc, on.get(solid)!), landing: at && { z: at.z, on: at.on?.node.id ?? null, held: at.held } };
     }),
     flats,
+    crossed: crossings(standing),
   };
 }
 
 /** One standing shape, seen from the camera. Paint `walls` (view mm), then `doc` (plan mm) under `matrix`. */
-export type IsoPiece = { id: string; walls: VectorDocument; doc: VectorDocument; matrix: Matrix; /** Its visible edges, in view mm. */ edges: Subpath[]; solid: Solid; rise: number };
+export type IsoPiece = { id: string; walls: VectorDocument; doc: VectorDocument; matrix: Matrix; /** Its visible edges, in view mm (none in a part painted again). */ edges: Subpath[]; /** Paint only this of `doc` (view mm). */ clip?: Subpath[]; solid: Solid; rise: number };
 
 /** What tells how high a floating shape is: its shadow straight below, and lines from its corners down to it. View mm. */
 export type IsoHover = {
@@ -777,8 +878,9 @@ function dropPoints(rings: readonly Ring[]): Point[] {
   return [all.reduce((a, b) => (b.x < a.x ? b : a)), all.reduce((a, b) => (b.x > a.x ? b : a))];
 }
 
-function hoversOf(scene: IsoScene, solids: readonly Solid[], rise: number): IsoHover[] {
-  const indexOf = new Map(solids.map((s, i) => [s.node.id, i]));
+function hoversOf(scene: IsoScene, items: readonly Item[], rise: number): IsoHover[] {
+  const solids = items.map((i) => i.solid);
+  const indexOf = new Map(items.flatMap(({ solid, part }, i) => (part ? [] : [[solid.node.id, i] as const])));
   return scene.solids.flatMap(({ solid: { node }, landing }): IsoHover[] => {
     const own = indexOf.get(node.id);
     if (!landing || own === undefined) return [];
@@ -786,7 +888,10 @@ function hoversOf(scene: IsoScene, solids: readonly Solid[], rise: number): IsoH
     const host = landing.on === null ? undefined : indexOf.get(landing.on);
     const before = host === undefined ? 0 : host + 1;
     const down = lifted(IDENTITY, landing.z * rise);
-    const drops = dropPoints(solid.rings).map((p) => {
+    // Where it rests on another there is nothing to go down.
+    const held = landing.held.map((h) => solids[indexOf.get(h.node.id)!]!);
+    const loose = dropPoints(solid.rings).filter((p) => !held.some((h) => windingAll(h.rings, p) !== 0 || nearEdge(h.rings, p)));
+    const drops = loose.map((p) => {
       // Shapes standing nearer to the viewer than the line hide it; its own piece always may.
       const front = solids.findIndex((o, i) => {
         if (i < before || i >= own) return false;
@@ -824,9 +929,10 @@ export function projectIsoScene(scene: IsoScene, camera: IsoCamera): IsoProjecti
   });
   const facing: Facing = { scale: 1, rise, axisSlope: flatten, shading: "soft", strength: tilt, ownTop: true };
   const plain: Omit<Layer, "children"> = { id: "walls", name: "", visible: true, locked: false };
-  const sorted = backToFront(seen);
-  const pieces = sorted.map((solid): IsoPiece => {
-    const { walls, top } = solidFaces(solid, facing, scene.doc.colorMode);
+  const sorted = backToFront(seen, scene.crossed);
+  const pieces = sorted.map((item): IsoPiece => {
+    const { solid, part } = item;
+    const { walls, top, rim } = solidFaces(item, facing, scene.doc.colorMode);
     // The shape itself is drawn as the top. Under it goes a plain lid: without a fill the ground would
     // show through, and with one its edge seals the joint with the walls.
     const { fill, fillGradient } = solid.node.style;
@@ -834,13 +940,14 @@ export function projectIsoScene(scene: IsoScene, camera: IsoCamera): IsoProjecti
     const open = fill === null && !fillGradient;
     const sealed = solid.opacity === 1 && !blendMode && !effects && top.style.fill!.a === 1;
     const lid = open ? [{ ...top, opacity: Math.min(1, tilt * 4), style: { ...top.style, stroke: null } }] : sealed ? [top] : [];
-    const group = createGroup([...walls, ...lid], { opacity: solid.opacity });
+    const group = createGroup([...walls, ...lid, ...rim], { opacity: solid.opacity });
     return {
       id: solid.node.id,
       walls: { ...scene.doc, variables: [], assets: {}, layers: [{ ...plain, children: [group] }] },
       doc: docs.get(solid.node.id)!,
       matrix: lifted(ground, solid.top * rise),
-      edges: [...walls, top].flatMap((f) => transformSubpaths(nodeToSubpaths(f), fromTransform(f.transform))),
+      edges: part ? [] : [...walls, top].flatMap((f) => transformSubpaths(nodeToSubpaths(f), fromTransform(f.transform))),
+      ...(part ? { clip: transformSubpaths(outlineOf(solid.rings), lifted(IDENTITY, solid.top * rise)) } : {}),
       solid,
       rise,
     };

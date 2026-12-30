@@ -369,6 +369,38 @@ describe("3D view of the whole document", () => {
     expect(isoOutlines(v, [group.id]).length).toBeGreaterThan(0);
   });
 
+  describe("two shapes that go through each other", () => {
+    const block = (x: number, y: number, w: number, d: number, height: number) =>
+      createRect({ transform: at(x, y), width: w, height: d, style: { fill: red, stroke: null }, extrude: { height, base: 0 } });
+    const look = (...nodes: SceneNode[]) => {
+      const doc = createDocument({ width: 100, height: 100 });
+      doc.layers[0]!.children = nodes;
+      const v = projectIsoScene(prepareIsoScene(doc), camera);
+      return { v, at: (x: number, y: number, z: number) => {
+        const p = applyToPoint(v.ground, { x, y });
+        return hitIsoScene(v, { x: p.x, y: p.y - z }, 0.1);
+      } };
+    };
+
+    it("the taller one comes out of the top, and the lower one hides what is behind it", () => {
+      const low = block(10, 10, 60, 60, 20), high = block(50, 30, 40, 10, 40);
+      for (const nodes of [[low, high], [high, low]]) {
+        const { v, at: seen } = look(...nodes);
+        expect(seen(60, 35, 40)).toBe(high.id);
+        expect(seen(60, 40, 30)).toBe(high.id);
+        expect(seen(60, 60, 20)).toBe(low.id);
+        expect(seen(60, 70, 10)).toBe(low.id);
+        expect(v.pieces.map((p) => p.id)).toEqual([low.id, high.id, low.id]);
+        expect(v.pieces[2]!.clip).toBeDefined();
+        expect(v.pieces[2]!.edges).toEqual([]);
+      }
+    });
+
+    it("shapes that only touch are painted once each", () => {
+      expect(look(block(0, 0, 20, 20, 10), block(20, 0, 20, 20, 30)).v.pieces).toHaveLength(2);
+    });
+  });
+
   describe("a shape in the air", () => {
     const block = (x: number, y: number, w: number, d: number, height: number, base: number) =>
       createRect({ transform: at(x, y), width: w, height: d, style: { fill: red, stroke: null }, extrude: { height, base } });
@@ -394,11 +426,16 @@ describe("3D view of the whole document", () => {
       });
     });
 
-    it("has none when it stands on the ground or rests on another, even partly or crossed", () => {
+    it("has none when it stands on the ground or rests whole on another", () => {
       expect(see(block(30, 30, 40, 20, 5, 0)).hovers).toEqual([]);
-      expect(see(block(0, 0, 10, 10, 20, 0), block(0, 0, 80, 80, 5, 20)).hovers).toEqual([]);
-      expect(see(block(0, 0, 20, 20, 20, 0), block(10, 0, 20, 20, 5, 20)).hovers).toEqual([]);
-      expect(see(block(48, 0, 1, 90, 20, 0), block(0, 48, 90, 1, 5, 20)).hovers).toEqual([]);
+      expect(see(block(0, 0, 80, 80, 20, 0), block(0, 0, 10, 10, 5, 20)).hovers).toEqual([]);
+    });
+
+    it("half on another, only the corners in the air get a line", () => {
+      const [h] = see(block(0, 0, 20, 20, 20, 0), block(10, 0, 20, 20, 5, 20)).hovers;
+      expect(h!.drops).toHaveLength(2);
+      expect(see(block(0, 0, 10, 10, 20, 0), block(0, 0, 80, 80, 5, 20)).hovers[0]!.drops).toHaveLength(3);
+      expect(see(block(48, 0, 1, 90, 20, 0), block(0, 48, 90, 1, 5, 20)).hovers[0]!.drops).toHaveLength(4);
     });
 
     it("a neighbour that only shares an edge does not hold it", () => {

@@ -172,7 +172,7 @@ export function drawScene(
 }
 
 /** A document under its own matrix, or something painted between two of them. */
-type Part = { doc: VectorDocument; matrix: Matrix } | { paint(): void };
+type Part = { doc: VectorDocument; matrix: Matrix; /** Only what is inside (view mm). */ clip?: Subpath[] } | { paint(): void };
 
 /** Paints parts of `whole`, each under its own matrix (its mm → view mm) and the viewport. Returns what stopped it. */
 function paintDocs(
@@ -196,6 +196,13 @@ function paintDocs(
         part.paint();
         continue;
       }
+      ctx.save();
+      if (part.clip) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.beginPath();
+        traceSubpaths(ctx, part.clip, viewport);
+        ctx.clip();
+      }
       ctx.setTransform(...multiply(view, part.matrix));
       renderToContext(ctx, part.doc, {
         fonts: assets.fonts,
@@ -210,6 +217,7 @@ function paintDocs(
         scratchLayer: scratchLayerFactory(ctx),
         maxEffectPx: 1024,
       });
+      ctx.restore();
     }
     return null;
   } catch (e) {
@@ -258,7 +266,7 @@ export function drawIsoScene(
     view.hovers.some((h) => h.before === i || h.drops.some((d) => d.before === i)) ? [{ paint: () => drawHovers(ctx, view, i, viewport, dpr) }] : [];
   const parts: Part[] = [
     { doc: ground, matrix: view.ground },
-    ...view.pieces.flatMap((p, i) => [...hovers(i), { doc: p.walls, matrix: IDENTITY }, { doc: p.doc, matrix: p.matrix }]),
+    ...view.pieces.flatMap((p, i) => [...hovers(i), { doc: p.walls, matrix: IDENTITY }, { doc: p.doc, matrix: p.matrix, ...(p.clip ? { clip: p.clip } : {}) }]),
   ];
   const error = paintDocs(ctx, doc, parts, viewport, assets, dpr);
 

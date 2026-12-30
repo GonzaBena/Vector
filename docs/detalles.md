@@ -23,8 +23,8 @@ vinculada: se rehace cuando cambian los originales, también si los edita la IA.
 - **Una figura dentro de otra más baja** se apoya encima; una figura sin altura queda dibujada sobre la que tiene debajo.
 - Ocultar el original no lo saca de la vista; borrarlo sí. El borrador y el Constructor de formas crean objetos
   nuevos, que quedan fuera de la vista. *Restar* y *Deformar* conservan el vínculo.
-- **Límites:** textos, imágenes, líneas y grupos con máscara no entran. Las figuras entrelazadas o superpuestas en
-  parte pueden taparse en el orden equivocado.
+- **Límites:** textos, imágenes, líneas y grupos con máscara no entran. Si dos figuras se atraviesan, cada una tapa lo
+  que tiene detrás; con tres o más atravesadas en el mismo lugar puede quedar algún orden equivocado.
 
 ## Vista 3D
 
@@ -37,7 +37,7 @@ tapa. Es una forma de mirar: no cambia el documento ni agrega pasos al historial
   o el botón del medio. La rueda y el zoom andan como siempre. La altura se cambia desde Volumen.
 - Para girar, redimensionar o mover con números en 3D: los campos de Propiedades o de la barra superior. Se ven en vivo al arrastrar
   la letra o la unidad del campo, o al escribir; es un solo paso de deshacer y `Esc` lo descarta.
-- Una figura con Elevación que no se apoya en otra muestra su sombra justo debajo y líneas punteadas hasta ella. Son
+- Una figura con Elevación que no se apoya entera en otra muestra su sombra justo debajo y líneas punteadas hasta ella. Son
   ayudas de la vista: no se exportan.
 - `←` y `→` giran a la esquina siguiente. `Esc` o `Shift+3` vuelven a la planta, con el encuadre de antes si no se movió
   la vista.
