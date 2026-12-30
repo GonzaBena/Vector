@@ -1,4 +1,4 @@
-import { applyToPoint, findNode, IDENTITY, multiply, renderToContext, type IsoProjection, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type SnapCenterMark, type SnapMarker, type SnapSegmentGuide, type SnapSpacingGuide, type SnapVisuals, type Subpath, type VectorDocument } from "@vector/core";
+import { applyToPoint, artboardsBounds, findNode, IDENTITY, multiply, renderToContext, type IsoProjection, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type SnapCenterMark, type SnapMarker, type SnapSegmentGuide, type SnapSpacingGuide, type SnapVisuals, type Subpath, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
 import { mmShort } from "./format";
 import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
@@ -305,6 +305,35 @@ function drawHovers(ctx: CanvasRenderingContext2D, view: IsoProjection, index: n
     }
     ctx.stroke();
   }
+  ctx.restore();
+}
+
+/** The snap guides of a drag, lying on the ground of the 3D view. */
+export function drawIsoGuides(ctx: CanvasRenderingContext2D, view: IsoProjection, { guides = [], snapVisuals }: Overlay, viewport: Viewport, dpr = 1): void {
+  const sheets = artboardsBounds(view.scene.doc);
+  const across = (g: Guide): [Point, Point] =>
+    g.axis === "x"
+      ? [{ x: g.at, y: sheets.y }, { x: g.at, y: sheets.y + sheets.height }]
+      : [{ x: sheets.x, y: g.at }, { x: sheets.x + sheets.width, y: g.at }];
+  const lines: [Point, Point][] = snapVisuals
+    ? [
+        ...snapVisuals.fullGuides.map(across),
+        ...snapVisuals.segments.map((s): [Point, Point] => [s.a, s.b]),
+        ...snapVisuals.spacings.map((s): [Point, Point] => (s.axis === "x" ? [{ x: s.from, y: s.at }, { x: s.to, y: s.at }] : [{ x: s.at, y: s.from }, { x: s.at, y: s.to }])),
+      ]
+    : guides.map(across);
+  if (lines.length === 0) return;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.strokeStyle = GUIDE_COLOR;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const [a, b] of lines) {
+    const p = viewport.toScreen(applyToPoint(view.ground, a)), q = viewport.toScreen(applyToPoint(view.ground, b));
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(q.x, q.y);
+  }
+  ctx.stroke();
   ctx.restore();
 }
 

@@ -825,6 +825,20 @@ test("3D view: the plan tilts without editing the document; click selects, arrow
   await page.keyboard.press("ControlOrMeta+z");
   await expect.poll(boxX).toBe(60);
 
+  // Dragged on the canvas, the box slides over the sheet; one edit on release.
+  const grab = { x: box.x + box.width / 2 + 40, y: box.y + box.height / 2 - 10 };
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x - 60, grab.y + 50, { steps: 6 });
+  await page.waitForTimeout(150);
+  await info.attach("arrastrando", { body: await page.screenshot(), contentType: "image/png" });
+  expect(await boxX()).toBe(60);
+  await page.mouse.up();
+  await expect.poll(boxX).not.toBe(60);
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(boxX).toBe(60);
+
   // Raised with the Elevación field, it shows its shadow and lines on the sheet.
   await page.getByRole("button", { name: "Volumen" }).first().click();
   const raise = page.getByRole("textbox", { name: "Elevación" });

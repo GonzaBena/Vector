@@ -59,6 +59,16 @@ type Click = { kind: "toggle" | "only"; id: string } | { kind: "clear" } | null;
 
 const LABELS = { move: "Mover", resize: "Escalar", rotate: "Rotar", dimensionOffset: "Ajustar cota" } as const;
 
+/** Says that `lost`, one of the objects being edited, is gone from `doc` or can no longer be edited. */
+export function reportLost(ctx: Pick<ToolContext, "store">, doc: VectorDocument | null, lost: string): void {
+  const gone = doc === null || findNode(doc, lost) === null;
+  ctx.store.report({
+    kind: "error",
+    code: "NODE_GONE",
+    message: gone ? "El objeto ya no existe" : "El objeto se bloqueó",
+  });
+}
+
 /**
  * The commands of moving `ids` by a drag from `from` to `e` (Shift keeps the main axis) and the snap
  * guides & smart visuals to show; the selection snaps geometrically when `snapper` is given.
@@ -251,16 +261,6 @@ export function selectTool(options: SelectOptions = {}): Tool {
     reset();
     if (previewing) ctx.store.setPreview(null);
     ctx.setOverlay(null);
-  };
-
-  /** Says that `lost`, one of the objects being edited, is gone from `doc` or can no longer be edited. */
-  const reportLost = (ctx: ToolContext, doc: VectorDocument | null, lost: string) => {
-    const gone = doc === null || findNode(doc, lost) === null;
-    ctx.store.report({
-      kind: "error",
-      code: "NODE_GONE",
-      message: gone ? "El objeto ya no existe" : "El objeto se bloqueó",
-    });
   };
 
   /** Cancels the drag when a new document lacks (or locks) an object being dragged. */

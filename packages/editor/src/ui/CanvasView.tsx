@@ -85,7 +85,7 @@ import {
 import { modalOpen } from "./dialogs/Dialog";
 import { TextEditor } from "./TextEditor";
 import { scrubbing } from "./use-scrub";
-import { drawBlankRuler, drawDocGuides, drawGrid, drawIsoScene, drawOverlay, drawRulers, drawScene, RULER_SIZE, selectionAccentColor } from "../view/draw";
+import { drawBlankRuler, drawDocGuides, drawGrid, drawIsoGuides, drawIsoScene, drawOverlay, drawRulers, drawScene, RULER_SIZE, selectionAccentColor } from "../view/draw";
 import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
 
 /**
@@ -396,6 +396,7 @@ function mountSurface(m: Mount): () => void {
       if (g) {
         const err = drawIsoScene(g, view3d, isoOutlines(view3d, m.selection.ids), vp, cache, dpr);
         if (overlay?.marquee) drawOverlay(g, { marquee: overlay.marquee }, vp, dpr);
+        if (overlay) drawIsoGuides(g, view3d, overlay, vp, dpr);
         const next = err && !cache.loading ? err.message : null;
         if (next !== problem) m.setProblem((problem = next));
       }
@@ -702,7 +703,8 @@ function mountSurface(m: Mount): () => void {
     return hitIsoScene(seen, vp.toPage(screen), HIT_PX / vp.pxPerMm(), measureText, scope !== null ? { scope } : {});
   };
   const orbit = orbitTool({
-    hit: (e) => hit3d(e.screen),
+    hit: hit3d,
+    moving: () => motion.moving,
     turn: (dir) => view.turnView3d(dir),
     leave: () => view.toggleView3d(),
   });

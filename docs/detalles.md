@@ -32,8 +32,10 @@ El botón **3D** (abajo a la derecha del lienzo), `Shift+3` o Ver > Vista 3D inc
 isométrica: las figuras con altura crecen desde el piso y lo dibujado sobre ellas (texto, imágenes, líneas) sube con su
 tapa. Es una forma de mirar: no cambia el documento ni agrega pasos al historial.
 
-- Clic selecciona, arrastrar mueve la vista, la rueda y el zoom andan como siempre. La altura se cambia desde Volumen.
-- Para mover, girar o redimensionar en 3D: los campos de Propiedades o de la barra superior. Se ven en vivo al arrastrar
+- Clic selecciona. Arrastrar una figura la desliza sobre el piso, sin cambiar su elevación (`Shift`: sobre un solo eje
+  de la hoja; `Ctrl` o `⌘`: sin imán; `Esc`: la deja donde estaba). Arrastrar fuera de las figuras mueve la vista; también con `Espacio`
+  o el botón del medio. La rueda y el zoom andan como siempre. La altura se cambia desde Volumen.
+- Para girar, redimensionar o mover con números en 3D: los campos de Propiedades o de la barra superior. Se ven en vivo al arrastrar
   la letra o la unidad del campo, o al escribir; es un solo paso de deshacer y `Esc` lo descarta.
 - Una figura con Elevación que no se apoya en otra muestra su sombra justo debajo y líneas punteadas hasta ella. Son
   ayudas de la vista: no se exportan.
