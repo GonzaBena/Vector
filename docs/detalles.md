@@ -11,6 +11,37 @@ escribir, y lo anterior: cursor y snap de cierre con la pluma, swatches sincroni
 menú contextual propio, renombrar y reordenar capas y objetos, `Alt` para zoom-out, marcador `+` del texto,
 tamaño de página desde la mesa de trabajo.
 
+## Volumen y vista isométrica
+
+La sección **Volumen** da altura y elevación (mm) a rectángulos, elipses y trazados cerrados; las dos se pueden
+vincular a una variable numérica. **Crear vista isométrica** (ahí o en el menú Objeto) dibuja al lado una vista
+vinculada: se rehace cuando cambian los originales, también si los edita la IA.
+
+- **Con la vista seleccionada:** esquina desde la que se mira, escala y sombreado. *Desvincular* la deja como está;
+  *Expandir* además suelta las caras para editarlas. Mientras esté vinculada, lo que se edite a mano en sus caras se
+  pierde al regenerarse.
+- **Una figura dentro de otra más baja** se apoya encima; una figura sin altura queda dibujada sobre la que tiene debajo.
+- Ocultar el original no lo saca de la vista; borrarlo sí. El borrador y el Constructor de formas crean objetos
+  nuevos, que quedan fuera de la vista. *Restar* y *Deformar* conservan el vínculo.
+- **Límites:** textos, imágenes, líneas y grupos con máscara no entran. Las figuras entrelazadas o superpuestas en
+  parte pueden taparse en el orden equivocado.
+
+## Vista 3D
+
+El botón **3D** (abajo a la derecha del lienzo), `Shift+3` o Ver > Vista 3D inclinan la hoja hasta verla en
+isométrica: las figuras con altura crecen desde el piso y lo dibujado sobre ellas (texto, imágenes, líneas) sube con su
+tapa. Es una forma de mirar: no cambia el documento ni agrega pasos al historial.
+
+- Clic selecciona, arrastrar mueve la vista, la rueda y el zoom andan como siempre. La altura se cambia desde Volumen.
+- Para mover, girar o redimensionar en 3D: los campos de Propiedades o de la barra superior. Se ven en vivo al arrastrar
+  la letra o la unidad del campo, o al escribir; es un solo paso de deshacer y `Esc` lo descarta.
+- Una figura con Elevación que no se apoya en otra muestra su sombra justo debajo y líneas punteadas hasta ella. Son
+  ayudas de la vista: no se exportan.
+- `←` y `→` giran a la esquina siguiente. `Esc` o `Shift+3` vuelven a la planta, con el encuadre de antes si no se movió
+  la vista.
+- Elegir una herramienta de dibujo vuelve a la planta. Con «reducir movimiento» en el sistema no hay animación.
+- Los grupos de recorte, las cotas y las vistas isométricas vinculadas se ven planos, apoyados en la hoja.
+
 ## Barra flotante
 
 Al seleccionar algo aparece debajo una barra con sus acciones más usadas; el resto está en ⋯, igual que lo que

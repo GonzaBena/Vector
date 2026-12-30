@@ -55,6 +55,7 @@ export * from "./edit/boolean";
 export * from "./edit/shape-builder";
 export * from "./edit/distort";
 export * from "./edit/blend";
+export * from "./edit/isometric";
 export * from "./edit/guides";
 export * from "./edit/snap";
 export * from "./text/caret";

@@ -7,22 +7,20 @@ import {
   type VectorDocument,
 } from "@vector/core";
 import { pendingGuards } from "../actions/registry";
+import type { Edits, PatchFor } from "../edit/node-edits";
 import type { FontSupport, MeasureText } from "../tools/types";
 import { common } from "./ColorField";
 import { Field } from "./Field";
 import { FontPicker } from "./FontPicker";
-import { fontSize, lineHeight, paragraphSpacing, spacingPercent } from "./fields";
+import { fontSize, lineHeight, paragraphSpacing, spacingPercent, type NumberKind } from "./fields";
 import { useTextFonts } from "./use-text-fonts";
-
-type PatchFor = (node: SceneNode) => Record<string, unknown> | null;
 
 type Props = {
   doc: VectorDocument;
   texts: TextNode[];
   measure: MeasureText;
   fonts: FontSupport | undefined;
-  /** Sends `patchFor` as one edit with `label`; resolves once it landed. */
-  apply(label: string, patchFor: PatchFor): Promise<void>;
+  edit: Edits;
 };
 
 const WEIGHT_NAMES: Record<number, string> = {
@@ -52,6 +50,8 @@ const TEXT_CASES: { value: TextTransform; label: string; glyph: string }[] = [
 ];
 
 const asText = (n: SceneNode): TextNode | null => (n.type === "text" ? n : null);
+/** A text's new size in pt; null when it already has it. */
+export const sizePatch = (t: TextNode, pt: number) => (t.font.size === pt ? null : { font: { ...t.font, size: pt } });
 const pctToEm = (pct: number) => Math.round(pct * 1e4) / 1e6;
 
 /**
@@ -60,11 +60,11 @@ const pctToEm = (pct: number) => Math.round(pct * 1e4) / 1e6;
  * decorations (underline/strikethrough), OpenType ligatures & kerning, box/point mode, overflow,
  * and variable insertion. Text content itself is edited directly on the canvas.
  */
-export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Props) {
+export function TextSection({ doc, texts, measure, fonts, edit }: Props) {
   /** Every edit waits for the text being edited on the canvas to commit (as an action does). */
-  const apply: Props["apply"] = async (label, patchFor) => {
+  const apply: Edits["apply"] = async (label, patchFor) => {
     await pendingGuards();
-    return applyNow(label, patchFor);
+    return edit.apply(label, patchFor);
   };
   const { embedded, system, family, weights, missing, hasItalic, italic, ...font } = useTextFonts({ doc, texts, fonts, apply });
   const weight = common(texts.map((t) => t.font.weight));
@@ -73,6 +73,13 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
     void apply(label, (n) => {
       const t = asText(n);
       return t ? change(t) : null;
+    });
+
+  /** The live edit of a numeric field that only touches texts. */
+  const field = (label: string, kind: NumberKind, change: (t: TextNode, n: number) => Record<string, unknown> | null) =>
+    edit.field(label, kind, (n): PatchFor => (node) => {
+      const t = asText(node);
+      return t ? change(t, n) : null;
     });
 
   const boxes = texts.filter((t) => t.mode === "box");
@@ -163,6 +170,7 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
               label="Tamaño"
               number={fontSize}
               value={size === undefined ? null : fontSize.format(size)}
+              onPreview={field("Tamaño del texto", fontSize, sizePatch).onPreview}
               onCommit={(text) => {
                 const n = fontSize.parse(text);
                 if (n === null) return false;
@@ -177,12 +185,7 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
               label="Interlineado"
               number={lineHeight}
               value={lh === undefined ? null : lineHeight.format(lh)}
-              onCommit={(text) => {
-                const n = lineHeight.parse(text);
-                if (n === null) return false;
-                patch("Interlineado", (t) => (t.lineHeight === n ? null : { lineHeight: n }));
-                return true;
-              }}
+              {...field("Interlineado", lineHeight, (t, n) => (t.lineHeight === n ? null : { lineHeight: n }))}
             />
           </div>
         </div>
@@ -194,13 +197,7 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
               label="Espaciado entre caracteres"
               number={spacingPercent}
               value={ls === undefined ? null : spacingPercent.format(ls)}
-              onCommit={(text) => {
-                const n = spacingPercent.parse(text);
-                if (n === null) return false;
-                const em = pctToEm(n);
-                patch("Espaciado entre caracteres", (t) => ((t.letterSpacing ?? 0) === em ? null : { letterSpacing: em }));
-                return true;
-              }}
+              {...field("Espaciado entre caracteres", spacingPercent, (t, n) => ((t.letterSpacing ?? 0) === pctToEm(n) ? null : { letterSpacing: pctToEm(n) }))}
             />
           </div>
           <div className="prop-field">
@@ -209,13 +206,7 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
               label="Espaciado entre palabras"
               number={spacingPercent}
               value={ws === undefined ? null : spacingPercent.format(ws)}
-              onCommit={(text) => {
-                const n = spacingPercent.parse(text);
-                if (n === null) return false;
-                const em = pctToEm(n);
-                patch("Espaciado entre palabras", (t) => ((t.wordSpacing ?? 0) === em ? null : { wordSpacing: em }));
-                return true;
-              }}
+              {...field("Espaciado entre palabras", spacingPercent, (t, n) => ((t.wordSpacing ?? 0) === pctToEm(n) ? null : { wordSpacing: pctToEm(n) }))}
             />
           </div>
         </div>
@@ -227,12 +218,7 @@ export function TextSection({ doc, texts, measure, fonts, apply: applyNow }: Pro
               label="Espaciado entre párrafos"
               number={paragraphSpacing}
               value={ps === undefined ? null : paragraphSpacing.format(ps)}
-              onCommit={(text) => {
-                const n = paragraphSpacing.parse(text);
-                if (n === null) return false;
-                patch("Espaciado entre párrafos", (t) => ((t.paragraphSpacing ?? 0) === n ? null : { paragraphSpacing: n }));
-                return true;
-              }}
+              {...field("Espaciado entre párrafos", paragraphSpacing, (t, n) => ((t.paragraphSpacing ?? 0) === n ? null : { paragraphSpacing: n }))}
             />
           </div>
           <div className="prop-field">

@@ -278,7 +278,7 @@ export function registerTools(
   tool(
     "update_node",
     "updateNode",
-    `Modifica propiedades de un nodo con un patch parcial (incluye \`blendMode\`: normal/multiply/screen/overlay/darken/lighten/color-dodge/color-burn/hard-light/soft-light/difference/exclusion/hue/saturation/color/luminosity, y \`effects\`: outline, blur, dropShadow, outerGlow, colorAdjust; \`null\` los quita). ${mmNote} Devuelve el resumen.`,
+    `Modifica propiedades de un nodo con un patch parcial (incluye \`blendMode\`: normal/multiply/screen/overlay/darken/lighten/color-dodge/color-burn/hard-light/soft-light/difference/exclusion/hue/saturation/color/luminosity, y \`effects\`: outline, blur, dropShadow, outerGlow, colorAdjust; \`null\` los quita; y \`extrude: { height, base }\` en mm para las vistas isométricas vinculadas). ${mmNote} Devuelve el resumen.`,
     { path, id, patch: z.record(z.string(), z.unknown()).describe("Propiedades a cambiar.") },
   );
   tool("delete_node", "deleteNode", "Elimina un nodo. Devuelve el resumen.", { path, id });
@@ -408,7 +408,7 @@ export function registerTools(
     {
       path,
       id,
-      property: z.string().describe("Propiedad, p. ej. style.fill, style.stroke.color, asset."),
+      property: z.string().describe("Propiedad, p. ej. style.fill, style.stroke.color, asset, extrude.height."),
       variable: z.string().describe("Nombre de la variable."),
     },
   );

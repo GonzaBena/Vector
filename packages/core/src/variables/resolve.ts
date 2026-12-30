@@ -69,6 +69,14 @@ export function applyBinding(node: SceneNode, b: Binding, v: Variable, assets: V
       if (n < 0) return "negative radius";
       node.radius = [n, n, n, n];
       return null;
+    case "extrude.height":
+    case "extrude.base": {
+      if (node.type !== "rect" && node.type !== "ellipse" && node.type !== "path") return `${b.property} binding on ${node.type} node`;
+      if (n < 0) return `negative ${b.property}`;
+      const extrude = node.extrude ?? { height: 0, base: 0 };
+      node.extrude = b.property === "extrude.height" ? { ...extrude, height: n } : { ...extrude, base: n };
+      return null;
+    }
     case "width":
     case "height":
       if (!("width" in node)) return `${b.property} binding on ${node.type} node`;

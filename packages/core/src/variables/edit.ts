@@ -68,6 +68,10 @@ function written(property: Binding["property"], resolved: SceneNode, patch: Reco
     case "height":
       patch[property] = (resolved as unknown as Record<string, number>)[property];
       break;
+    case "extrude.height":
+    case "extrude.base":
+      patch.extrude = (resolved as { extrude: unknown }).extrude;
+      break;
     case "opacity":
       patch.opacity = resolved.opacity;
       break;

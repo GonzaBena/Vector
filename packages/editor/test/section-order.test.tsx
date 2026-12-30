@@ -51,7 +51,7 @@ describe("section order and cross-column docking", () => {
   it("starts with Capas above Propiedades in main, and Color + Paletas + Alinear + Variables + Historial in secondary", async () => {
     await openApp();
     expect(columnOrder("main")).toEqual(["capas", "propiedades"]);
-    expect(columnOrder("secondary")).toEqual(["color", "paletas", "transparencia", "efectos", "alinear", "variables", "historial"]);
+    expect(columnOrder("secondary")).toEqual(["color", "paletas", "transparencia", "efectos", "alinear", "volumen", "variables", "historial"]);
   });
 
   it("dragging a header above another moves its section there on release", async () => {
@@ -68,7 +68,7 @@ describe("section order and cross-column docking", () => {
     fireEvent.pointerMove(head("Alinear"), { pointerId: 1, clientX: 350, clientY: 250 });
     fireEvent.pointerUp(head("Alinear"), { pointerId: 1, clientX: 350, clientY: 250 });
     expect(columnOrder("main")).toEqual(["capas", "propiedades", "alinear"]);
-    expect(columnOrder("secondary")).toEqual(["color", "paletas", "transparencia", "efectos", "variables", "historial"]);
+    expect(columnOrder("secondary")).toEqual(["color", "paletas", "transparencia", "efectos", "volumen", "variables", "historial"]);
   });
 
   it("Escape cancels an active section drag without reordering", async () => {
@@ -112,7 +112,7 @@ describe("section order and cross-column docking", () => {
     expect(columnOrder("main")).toEqual(["capas", "propiedades"]);
     fireEvent.keyDown(head("Propiedades"), { key: "ArrowLeft", altKey: true });
     expect(columnOrder("main")).toEqual(["capas"]);
-    expect(columnOrder("secondary")).toEqual(["color", "paletas", "transparencia", "efectos", "alinear", "variables", "historial", "propiedades"]);
+    expect(columnOrder("secondary")).toEqual(["color", "paletas", "transparencia", "efectos", "alinear", "volumen", "variables", "historial", "propiedades"]);
     fireEvent.keyDown(head("Propiedades"), { key: "ArrowRight", altKey: true });
     expect(columnOrder("main")).toEqual(["capas", "propiedades"]);
   });

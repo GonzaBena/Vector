@@ -1,4 +1,4 @@
-import { applyToPoint, findNode, IDENTITY, renderToContext, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type SnapCenterMark, type SnapMarker, type SnapSegmentGuide, type SnapSpacingGuide, type SnapVisuals, type Subpath, type VectorDocument } from "@vector/core";
+import { applyToPoint, findNode, IDENTITY, multiply, renderToContext, type IsoProjection, type Box, type FontLibrary, type Guide, type Matrix, type Point, type RenderLayer, type SnapCenterMark, type SnapMarker, type SnapSegmentGuide, type SnapSpacingGuide, type SnapVisuals, type Subpath, type VectorDocument } from "@vector/core";
 import type { Overlay } from "../tools/types";
 import { mmShort } from "./format";
 import { frameGeometry, HANDLE_PX, ROTATE_RADIUS_PX, type Frame, type FrameGeometry } from "./handles";
@@ -168,32 +168,151 @@ export function drawScene(
   for (const a of doc.artboards) drawBleedOutline(ctx, doc, a, viewport.toScreen({ x: a.x, y: a.y }), k);
   drawArtboardNames(ctx, doc, viewport);
 
+  return paintDocs(ctx, doc, [{ doc, matrix: IDENTITY }], viewport, assets, dpr);
+}
+
+/** A document under its own matrix, or something painted between two of them. */
+type Part = { doc: VectorDocument; matrix: Matrix } | { paint(): void };
+
+/** Paints parts of `whole`, each under its own matrix (its mm → view mm) and the viewport. Returns what stopped it. */
+function paintDocs(
+  ctx: CanvasRenderingContext2D,
+  whole: VectorDocument,
+  parts: readonly Part[],
+  viewport: Viewport,
+  assets: SceneAssets,
+  dpr: number,
+): Error | null {
   const images = new Map<string, unknown>(assets.images);
-  for (const a of Object.values(doc.assets)) {
+  for (const a of Object.values(whole.assets)) {
     if (a.kind === "image" && !images.has(a.id)) images.set(a.id, assets.missingImage);
   }
+  const k = dpr * viewport.pxPerMm();
+  const view: Matrix = [k, 0, 0, k, dpr * viewport.panX, dpr * viewport.panY];
   ctx.save();
-  ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * viewport.panX, dpr * viewport.panY);
   try {
-    renderToContext(ctx, doc, {
-      fonts: assets.fonts,
-      images,
-      references: new Map(assets.references),
-      includeReferences: true,
-      background: null,
-      allowMissingFonts: true,
-      reuseResolved: true,
-      ...(assets.fallbackFonts ? { fallbackFont: assets.fallbackFonts } : {}),
-      layer: layerFactory(ctx),
-      scratchLayer: scratchLayerFactory(ctx),
-      maxEffectPx: 1024,
-    });
+    for (const part of parts) {
+      if ("paint" in part) {
+        part.paint();
+        continue;
+      }
+      ctx.setTransform(...multiply(view, part.matrix));
+      renderToContext(ctx, part.doc, {
+        fonts: assets.fonts,
+        images,
+        references: new Map(assets.references),
+        includeReferences: true,
+        background: null,
+        allowMissingFonts: true,
+        reuseResolved: true,
+        ...(assets.fallbackFonts ? { fallbackFont: assets.fallbackFonts } : {}),
+        layer: layerFactory(ctx),
+        scratchLayer: scratchLayerFactory(ctx),
+        maxEffectPx: 1024,
+      });
+    }
     return null;
   } catch (e) {
     return e instanceof Error ? e : new Error(String(e));
   } finally {
     ctx.restore();
   }
+}
+
+/**
+ * Paints the document in 3D: the sheets lying on the ground with everything flat drawn on them, then
+ * the standing shapes from back to front, and `outlines` (view mm) on top. Same result as drawScene.
+ */
+export function drawIsoScene(
+  ctx: CanvasRenderingContext2D,
+  view: IsoProjection,
+  outlines: readonly Subpath[],
+  viewport: Viewport,
+  assets: SceneAssets,
+  dpr = 1,
+): Error | null {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = CANVAS_BG;
+  ctx.fillRect(0, 0, viewport.width, viewport.height);
+
+  const { doc, ground } = view.scene;
+  ctx.save();
+  ctx.shadowColor = PAGE_SHADOW.color;
+  ctx.shadowBlur = PAGE_SHADOW.blur * dpr;
+  ctx.shadowOffsetY = PAGE_SHADOW.offsetY * dpr;
+  ctx.fillStyle = "#ffffff";
+  for (const a of doc.artboards) {
+    const corners = [[a.x, a.y], [a.x + a.width, a.y], [a.x + a.width, a.y + a.height], [a.x, a.y + a.height]] as const;
+    ctx.beginPath();
+    corners.forEach(([x, y], i) => {
+      const p = viewport.toScreen(applyToPoint(view.ground, { x, y }));
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  const hovers = (i: number): Part[] =>
+    view.hovers.some((h) => h.before === i || h.drops.some((d) => d.before === i)) ? [{ paint: () => drawHovers(ctx, view, i, viewport, dpr) }] : [];
+  const parts: Part[] = [
+    { doc: ground, matrix: view.ground },
+    ...view.pieces.flatMap((p, i) => [...hovers(i), { doc: p.walls, matrix: IDENTITY }, { doc: p.doc, matrix: p.matrix }]),
+  ];
+  const error = paintDocs(ctx, doc, parts, viewport, assets, dpr);
+
+  if (outlines.length > 0) {
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = ACCENT;
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    traceSubpaths(ctx, outlines, viewport);
+    ctx.stroke();
+    ctx.restore();
+  }
+  return error;
+}
+
+/** Seen both on the white sheet and on the dark surround. */
+const HOVER = { shadow: "rgba(0, 0, 0, 0.16)", line: "#868b96", dash: [4, 4] };
+
+/** The shadows and dashed lines of the floating shapes that go right before piece `index`. */
+function drawHovers(ctx: CanvasRenderingContext2D, view: IsoProjection, index: number, viewport: Viewport, dpr: number): void {
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.globalAlpha = view.tilt;
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = HOVER.line;
+  ctx.fillStyle = HOVER.shadow;
+  ctx.setLineDash(HOVER.dash);
+  for (const h of view.hovers) {
+    if (h.before === index) {
+      ctx.beginPath();
+      traceSubpaths(ctx, h.shadow, viewport);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    for (const d of h.drops) {
+      if (d.before !== index) continue;
+      const from = viewport.toScreen(d.from), to = viewport.toScreen(d.to);
+      // From the shadow up, so the dashes stay put on it while the height changes.
+      ctx.moveTo(to.x, to.y);
+      ctx.lineTo(from.x, from.y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** A ruler without marks: in the 3D view the screen has no single scale to show. */
+export function drawBlankRuler(ctx: CanvasRenderingContext2D, width: number, height: number, dpr = 1): void {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = RULER_BG;
+  ctx.fillRect(0, 0, width, height);
 }
 
 /** The grid's lines: every 5 mm light, every 10 mm a little darker. */

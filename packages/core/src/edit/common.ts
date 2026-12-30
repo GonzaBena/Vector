@@ -2,7 +2,7 @@
 import { nodeWorldMatrix } from "../geometry/bounds";
 import { IDENTITY, invert, type Matrix } from "../geometry/matrix";
 import { findNode, type Found } from "../model/tree";
-import type { Point, VectorDocument } from "../model/types";
+import type { Binding, Extrude, Point, SceneNode, VectorDocument } from "../model/types";
 
 /** World matrix of the node's parent (IDENTITY for layer children). */
 export function parentMatrix(doc: VectorDocument, f: Found): Matrix {
@@ -32,4 +32,12 @@ export function topmost(doc: VectorDocument, ids: readonly string[]): Found[] {
     if (!up) out.push(f);
   }
   return out;
+}
+
+/** The volume of `node` and its variable links, for a shape that takes its place (a boolean's result, a distortion). */
+export function volumeOf(node: SceneNode): { extrude?: Extrude; bindings: Binding[] } {
+  return {
+    ...("extrude" in node && node.extrude ? { extrude: { ...node.extrude } } : {}),
+    bindings: node.bindings.filter((b) => b.property === "extrude.height" || b.property === "extrude.base").map((b) => ({ ...b })),
+  };
 }

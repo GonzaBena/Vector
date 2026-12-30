@@ -3,6 +3,9 @@ import { pendingGuards } from "../actions/registry";
 import type { DocStore } from "../doc/doc-store";
 import { withSyncedDimensions } from "./dimension";
 
+/** Builds an edit's commands from the document as it is at that moment. */
+export type Build = (doc: VectorDocument) => Command[];
+
 function withSyncedBlends(docBefore: VectorDocument, commands: Command[]): Command[] {
   if (commands.length === 0) return commands;
   try {
@@ -60,4 +63,42 @@ export async function execGuardedEdit(
   const pending = pendingGuards();
   if (pending !== null) await pending;
   return execEdit(store, build, label);
+}
+
+/** Shows what `build` would do, without sending it; null shows the document again. */
+export function previewEdit(store: DocStore, build: Build | null): void {
+  const show = () => {
+    const doc = store.getSnapshot().document;
+    const commands = build && doc ? build(doc) : [];
+    store.setPreview(commands.length > 0 ? commands : null);
+  };
+  // Not while a text being typed is committing: its preview must not be replaced.
+  const pending = pendingGuards();
+  if (pending === null) show();
+  else void pending.then(show);
+}
+
+/** `execGuardedEdit` for an edit that was being previewed: one that ends in nothing to send takes its preview off. */
+export async function commitPreviewed(store: DocStore, build: Build, label: string): Promise<void> {
+  const sent = await execGuardedEdit(store, build, label);
+  if (!sent && store.getSnapshot().preview !== null) store.setPreview(null);
+}
+
+/** What a `Field` needs to change the document live: see its props of the same name. */
+export type FieldEdit = { onCommit(text: string): boolean; onPreview(text: string | null): void };
+
+/**
+ * A field that shows its edit on the canvas while its value is dragged or typed and sends it as one
+ * undo step at the end. `parse` turns the text into the edit; null when the text is not valid.
+ */
+export function fieldEdit(store: DocStore, label: string, parse: (text: string) => Build | null): FieldEdit {
+  return {
+    onCommit(text) {
+      const build = parse(text);
+      if (build === null) return false;
+      void commitPreviewed(store, build, label);
+      return true;
+    },
+    onPreview: (text) => previewEdit(store, text === null ? null : parse(text)),
+  };
 }

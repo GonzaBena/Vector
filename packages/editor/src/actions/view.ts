@@ -6,6 +6,7 @@ import type { ViewState } from "../view/view-state";
 import type { Action, ActionRegistry, EditorState } from "./registry";
 
 const hasDoc = (s: EditorState) => s.doc.document !== null;
+const in3d = (s: EditorState) => hasDoc(s) && s.view.view3d !== null;
 const center = (v: ViewState) => ({ x: v.viewport.width / 2, y: v.viewport.height / 2 });
 
 /** The Ver menu and the tools' letters (shortcut-only actions). Replaces the placeholders. */
@@ -35,7 +36,8 @@ export function registerViewActions(r: ActionRegistry): void {
       enabled: hasDoc,
       run: ({ view, store }) => {
         const doc = store.displayDocument;
-        if (doc) view.viewport.fitRect(artboardsBounds(doc));
+        if (view.getSnapshot().view3d !== null && view.frame3d) view.frame3d();
+        else if (doc) view.viewport.fitRect(artboardsBounds(doc));
       },
     },
     {
@@ -46,6 +48,18 @@ export function registerViewActions(r: ActionRegistry): void {
       enabled: hasDoc,
       run: ({ view }) => view.viewport.setZoom(1, center(view)),
     },
+    {
+      id: "view.3d",
+      label: "Vista 3D",
+      menu: "ver",
+      shortcut: "Shift+3",
+      enabled: hasDoc,
+      checked: (s) => s.view.view3d !== null,
+      run: ({ view }) => view.toggleView3d(),
+    },
+    // In the 3D view the canvas takes the left and right arrows for these two.
+    { id: "view.3dLeft", label: "Girar vista 3D a la izquierda", menu: "ver", enabled: in3d, run: ({ view }) => view.turnView3d(-1) },
+    { id: "view.3dRight", label: "Girar vista 3D a la derecha", menu: "ver", enabled: in3d, run: ({ view }) => view.turnView3d(1) },
     {
       id: "view.rulers",
       label: "Reglas",

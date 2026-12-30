@@ -112,3 +112,57 @@ describe("scrubbing a numeric field by its unit", () => {
     expect(onCommit).not.toHaveBeenCalled();
   });
 });
+
+describe("live preview of a numeric field", () => {
+  function live(onCommit = vi.fn(() => true)) {
+    const onPreview = vi.fn();
+    const r = render(<Field label="Ancho" value="10" number={size} onCommit={onCommit} onPreview={onPreview} />);
+    const texts = () => (onPreview.mock.calls as [string | null][]).map((c) => c[0]);
+    return { ...r, onCommit, texts, input: screen.getByLabelText("Ancho") as HTMLInputElement };
+  }
+  const drag = (to: number) => {
+    fireEvent.pointerDown(unit(), { button: 0, pointerId: 1, clientX: 100 });
+    fireEvent.pointerMove(unit(), { pointerId: 1, clientX: to });
+  };
+
+  it("previews each step of a drag and leaves the last one for the edit to replace", () => {
+    const { onCommit, texts } = live();
+    drag(104);
+    fireEvent.pointerMove(unit(), { pointerId: 1, clientX: 108 });
+    fireEvent.pointerUp(unit(), { pointerId: 1, clientX: 108 });
+    expect(texts()).toEqual(["14", "18"]);
+    expect(onCommit).toHaveBeenCalledWith("18");
+  });
+
+  it("Esc during the drag takes the preview off and goes no further", () => {
+    const { onCommit, texts } = live();
+    const other = vi.fn();
+    window.addEventListener("keydown", other);
+    drag(108);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    window.removeEventListener("keydown", other);
+    expect(texts()).toEqual(["18", null]);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  it("previews what is typed; Esc, the same value or a refused one take it off", () => {
+    const { input, texts, onCommit } = live(vi.fn(() => false));
+    fireEvent.change(input, { target: { value: "25" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.change(input, { target: { value: "1" } });
+    fireEvent.change(input, { target: { value: "10" } });
+    fireEvent.blur(input);
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "2," } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(texts()).toEqual(["25", null, "1", "10", null, "2,", null]);
+  });
+
+  it("a field that goes away half way leaves nothing on screen", () => {
+    const { input, texts, unmount } = live();
+    fireEvent.change(input, { target: { value: "25" } });
+    unmount();
+    expect(texts()).toEqual(["25", null]);
+  });
+});

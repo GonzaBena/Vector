@@ -33,7 +33,7 @@ import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { activeArtboardOf, resizeArtboardCommands } from "../edit/artboard-size";
 import { isDimensionGroup, readDimensionInfo, updateDimensionOffsetCommands, type DimensionInfo } from "../edit/dimension";
 import { nodeEdits, type Edits, type PatchFor } from "../edit/node-edits";
-import { execGuardedEdit } from "../edit/run-edit";
+import { execGuardedEdit, fieldEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import { colorStroke, FILLED, fillPatch, STROKED, strokePatch } from "../edit/style-patches";
 import { mmShort } from "../view/format";
@@ -405,12 +405,10 @@ function BlendPropsGroup({
 }
 
 function DimensionProps({ store, dim }: { store: DocStore; dim: DimensionInfo }) {
-  const commitOffset = (text: string): boolean => {
+  const offset = fieldEdit(store, "Ajustar cota", (text) => {
     const n = length.parse(text);
-    if (n === null) return false;
-    void execGuardedEdit(store, (d) => updateDimensionOffsetCommands(d, dim.groupId, n), "Ajustar cota");
-    return true;
-  };
+    return n === null ? null : (d) => updateDimensionOffsetCommands(d, dim.groupId, n);
+  });
   return (
     <div className="props">
       <div className="prop-group" role="group" aria-label={dim.name}>
@@ -424,7 +422,7 @@ function DimensionProps({ store, dim }: { store: DocStore; dim: DimensionInfo })
             label="Separación de cota"
             number={length}
             value={length.format(dim.offsetMm)}
-            onCommit={commitOffset}
+            {...offset}
           />
         </div>
       </div>
@@ -475,7 +473,7 @@ function SelectionProps({ store, doc, nodes, ids, selection, edit, measure, font
         />
       )}
       {texts.length > 0 && texts.length === nodes.length && (
-        <TextSection doc={doc} texts={texts} measure={measure} fonts={fonts} apply={edit.apply} />
+        <TextSection doc={doc} texts={texts} measure={measure} fonts={fonts} edit={edit} />
       )}
       {rects.length > 0 && <RadiusGroup doc={doc} rects={rects} edit={edit} />}
       {filled.length > 0 && <FillGroup doc={doc} filled={filled} fillBound={fillBound} edit={edit} />}
@@ -589,18 +587,14 @@ function FillGroup({
 function RadiusGroup({ doc, rects, edit }: { doc: VectorDocument; rects: RectNode[]; edit: Edits }) {
   const [linked, setLinked] = useState(() => rects.every((r) => r.radius.every((v) => v === r.radius[0])));
   const bound = bindState(rects, "radius");
-  const commit = (corner: number, text: string): boolean => {
-    const n = size.parse(text);
-    if (n === null) return false;
-    void edit.apply("Radio", (node) => {
+  const radius = (corner: number) =>
+    edit.field("Radio", size, (n) => (node) => {
       if (node.type !== "rect") return null;
       // Never more than half the short side (nor below 0).
       const v = Math.max(0, Math.min(n, Math.min(node.width, node.height) / 2));
       const next = node.radius.map((r, i) => (linked || i === corner ? v : r));
       return next.every((r, i) => r === node.radius[i]) ? null : { radius: next };
     });
-    return true;
-  };
   return (
     <div className="prop-group" role="group" aria-label="Radio de esquinas">
       <div className="prop-title">Radio de esquinas</div>
@@ -611,7 +605,7 @@ function RadiusGroup({ doc, rects, edit }: { doc: VectorDocument; rects: RectNod
           <div className="radii">
             {RADIUS_LABELS.map((label, i) => {
               const v = common(rects.map((r) => r.radius[i]!));
-              return <Field key={label} label={label} number={size} value={v === undefined ? null : size.format(v)} onCommit={(t) => commit(i, t)} />;
+              return <Field key={label} label={label} number={size} value={v === undefined ? null : size.format(v)} {...radius(i)} />;
             })}
             <button type="button" className="btn" aria-label="Vincular las cuatro" title="Vincular las cuatro"
               aria-pressed={linked} onClick={() => setLinked(!linked)}>
@@ -723,12 +717,7 @@ function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNo
             label="Grosor"
             number={size}
             value={width === "" || width === null ? width : size.format(width)}
-            onCommit={(text) => {
-              const n = size.parse(text);
-              if (n === null) return false;
-              void edit.apply("Trazo", strokePatch((s) => ({ ...s, width: Math.max(0, n) })));
-              return true;
-            }}
+            {...edit.field("Trazo", size, (n) => strokePatch((s) => ({ ...s, width: n })))}
           />
         </div>
         <div className="prop-field">
@@ -778,12 +767,7 @@ function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNo
                   label="Límite de inglete"
                   number={size}
                   value={miterLimit === "" || miterLimit === null ? miterLimit : size.format(miterLimit)}
-                  onCommit={(text) => {
-                    const n = size.parse(text);
-                    if (n === null || n <= 0) return false;
-                    void edit.apply("Trazo", strokePatch((s) => ({ ...s, miterLimit: Math.max(1, n) })));
-                    return true;
-                  }}
+                  {...edit.field("Trazo", size, (n) => (n <= 0 ? null : strokePatch((s) => ({ ...s, miterLimit: Math.max(1, n) }))))}
                 />
               </div>
             )}
@@ -830,12 +814,7 @@ function StrokeGroup({ doc, nodes, edit }: { doc: VectorDocument; nodes: SceneNo
                   label="Desfase de guiones"
                   number={size}
                   value={dashOffset === "" || dashOffset === null ? dashOffset : size.format(dashOffset)}
-                  onCommit={(text) => {
-                    const n = size.parse(text);
-                    if (n === null) return false;
-                    void edit.apply("Trazo", strokePatch((s) => ({ ...s, dashOffset: n })));
-                    return true;
-                  }}
+                  {...edit.field("Trazo", size, (n) => strokePatch((s) => ({ ...s, dashOffset: n })))}
                 />
               </div>
             </div>

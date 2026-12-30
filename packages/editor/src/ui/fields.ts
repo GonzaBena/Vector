@@ -186,6 +186,19 @@ export const percent: NumberKind = {
   max: 100,
 };
 
+/** The size of an isometric view, in percent: 100 = real lengths along its axes. */
+export const viewScale: NumberKind = {
+  allowed: /[0-9., %]/,
+  parse: (t) => {
+    const n = number(t, /\s*%$/);
+    return n !== null && n >= 1 && n <= 1000 ? n : null;
+  },
+  format: (n) => plain(n, 2),
+  unit: "%",
+  min: 1,
+  max: 1000,
+};
+
 /** A C, M, Y or K channel (its letter is a label outside the field). */
 export const channel: NumberKind = {
   allowed: /[0-9.,]/,

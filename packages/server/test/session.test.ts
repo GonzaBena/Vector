@@ -224,6 +224,25 @@ describe("fonts", () => {
 });
 
 describe("edits", () => {
+  it("a linked isometric view follows edits, variables and undo", async () => {
+    const s = session();
+    const id = (await s.apply({ op: "createNode", path: P, node: { type: "rect", width: 20, height: 20, extrude: { height: 10, base: 0 } } })).ids![0]!;
+    const view = (
+      await s.apply({ op: "createNode", path: P, node: { type: "group", isoView: { sourceIds: [id], corner: "se", scale: 1, shading: "soft" } } })
+    ).ids![0]!;
+    const height = async () => Math.round((await s.apply({ op: "getNode", path: P, id: view })).bounds!.height);
+    expect(await height()).toBe(30); // 20 mm of footprint depth + 10 mm of height
+    await s.apply({ op: "updateNode", path: P, id, patch: { extrude: { height: 25, base: 0 } } });
+    expect(await height()).toBe(45);
+    await s.apply({ op: "undo", path: P });
+    expect(await height()).toBe(30);
+    await s.apply({ op: "addVariable", path: P, variable: { name: "alto", type: "number", value: 40 } });
+    await s.apply({ op: "bindVariable", path: P, id, property: "extrude.height", variable: "alto" });
+    expect(await height()).toBe(60);
+    await s.apply({ op: "setVariable", path: P, name: "alto", value: 5 });
+    expect(await height()).toBe(25);
+  });
+
   it("updateNode of an unknown id → NODE_NOT_FOUND", async () => {
     await rejects(session().apply({ op: "updateNode", path: P, id: "nope", patch: { opacity: 0.5 } }), "NODE_NOT_FOUND");
   });

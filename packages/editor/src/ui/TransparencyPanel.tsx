@@ -203,12 +203,7 @@ function OpacityControls({ doc, nodes, edit }: { doc: VectorDocument; nodes: Sce
           number={percentField}
           style={{ width: 62, flex: "none" }}
           value={drag !== null ? percentField.format(drag) : shared === undefined ? null : percentField.format(shared * 100)}
-          onCommit={(text) => {
-            const n = percentField.parse(text);
-            if (n === null) return false;
-            void edit.apply("Opacidad", set(n));
-            return true;
-          }}
+          {...edit.field("Opacidad", percentField, set)}
         />
         <BindButton doc={doc} nodes={nodes} property="opacity" what="opacidad" apply={edit.apply} />
       </div>

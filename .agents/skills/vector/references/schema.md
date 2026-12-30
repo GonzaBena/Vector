@@ -224,6 +224,21 @@ Todos opcionales dentro de `effects`. Para borrar todos los efectos de un nodo: 
 
 ---
 
+## Volumen y vista isométrica
+
+- `extrude: { "height": 20, "base": 0 }` en `rect`, `ellipse` y `path` cerrados: altura y elevación en mm. `extrude: null` lo quita. No cambia el dibujo en planta.
+- Vista vinculada: creá un `group` con `isoView` y sin hijos; las caras se generan solas y se regeneran cuando cambian los originales (no edites los hijos: se reemplazan).
+
+```json
+{ "type": "group", "name": "Vista isométrica", "transform": { "x": 150, "y": 60 },
+  "isoView": { "sourceIds": ["<id>"], "corner": "se", "scale": 1, "shading": "soft" } }
+```
+
+- El origen del grupo es el centro de la planta a nivel del piso. `corner` (esquina más cercana a quien mira): `se` | `sw` | `nw` | `ne`. `scale`: 0,01 a 100. `shading`: `soft` | `strong` | `none`.
+- Un patch de `isoView` lleva el objeto completo; `isoView: null` corta el vínculo.
+
+---
+
 ## Variables y bindings
 
 ### `add_variable`
@@ -247,6 +262,7 @@ Todos opcionales dentro de `effects`. Para borrar todos los efectos de un nodo: 
 | `opacity` | `number` (`0..1`) | Cualquier nodo |
 | `transform.x` / `transform.y` | `number` (mm) | Cualquier nodo |
 | `transform.rotation` | `number` (grados) | Cualquier nodo |
+| `extrude.height` / `extrude.base` | `number` (`>= 0`, mm) | `rect`, `ellipse`, `path` |
 
 Para texto interpolado no hace falta `bind_variable`: escribí `{{nombre_variable}}` dentro de `content` en un nodo `text`.
 

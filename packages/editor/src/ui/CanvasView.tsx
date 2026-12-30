@@ -4,19 +4,28 @@ import {
   artboardsBounds,
   deleteGuideCommand,
   findNode,
+  hitIsoScene,
   hitTest,
   interpolate,
+  isoOutlines,
+  isoSceneBounds,
   isSelectable,
   layoutText,
   moveGuideCommand,
   nodeToSubpaths,
   nodeWorldMatrix,
+  prepareIsoScene,
+  projectIsoScene,
   resolveDocumentCached,
   selectionBox,
   transformSubpaths,
   type Box,
   type GroupNode,
   type GuideLine,
+  type IsoCamera,
+  type IsoCorner,
+  type IsoProjection,
+  type IsoScene,
   type Matrix,
   type Point,
   type Subpath,
@@ -47,6 +56,7 @@ import { handTool } from "../tools/hand";
 import { lassoTool } from "../tools/lasso";
 import { measureTool } from "../tools/measure";
 import { deepestHit, nodesTool } from "../tools/nodes";
+import { orbitTool } from "../tools/orbit";
 import { penTool } from "../tools/pen";
 import { HIT_PX, onDoubleClickNode, selectTool } from "../tools/select";
 import { shapeTool } from "../tools/shape";
@@ -64,6 +74,7 @@ import {
   type ToolPointer,
 } from "../tools/types";
 import { zoomTool } from "../tools/zoom";
+import { IsoCameraMotion } from "../view/iso-camera";
 import { wheelZoomFactor } from "../view/viewport";
 import {
   ContextMenu,
@@ -73,7 +84,8 @@ import {
 } from "./ContextMenu";
 import { modalOpen } from "./dialogs/Dialog";
 import { TextEditor } from "./TextEditor";
-import { drawDocGuides, drawGrid, drawOverlay, drawRulers, drawScene, RULER_SIZE, selectionAccentColor } from "../view/draw";
+import { scrubbing } from "./use-scrub";
+import { drawBlankRuler, drawDocGuides, drawGrid, drawIsoScene, drawOverlay, drawRulers, drawScene, RULER_SIZE, selectionAccentColor } from "../view/draw";
 import { useView, useViewSnapshot, type ViewState } from "../view/view-state";
 
 /**
@@ -319,6 +331,43 @@ function mountSurface(m: Mount): () => void {
     return items;
   };
 
+  // ---- The 3D view: a way of seeing the document, never an edit.
+  let scene3d: { doc: VectorDocument; fonts: number; scene: IsoScene } | null = null;
+  let projected: { scene: IsoScene; camera: IsoCamera; view: IsoProjection } | null = null;
+  const project = (camera: IsoCamera): IsoProjection | null => {
+    const doc = store.displayDocument;
+    if (doc === null) return null;
+    if (scene3d === null || scene3d.doc !== doc || scene3d.fonts !== fontsEpoch) scene3d = { doc, fonts: fontsEpoch, scene: prepareIsoScene(doc, measureText) };
+    const { scene } = scene3d;
+    if (projected === null || projected.scene !== scene || projected.camera !== camera) projected = { scene, camera, view: projectIsoScene(scene, camera) };
+    return projected.view;
+  };
+  const motion = new IsoCameraMotion({
+    viewport: vp,
+    bounds: (camera) => {
+      const p = project(camera);
+      return p && isoSceneBounds(p);
+    },
+    ground: (camera) => project(camera)?.ground ?? [1, 0, 0, 1, 0, 0],
+    still: () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false,
+  });
+  /** The plan point under a screen point, also with the plan tilted. */
+  const planPoint = (screen: Point): Point => motion.toPlan(screen);
+  let shown3d: IsoCorner | null = null;
+  /** Takes the camera where the view state says. */
+  const follow3d = (animate = true) => {
+    const corner = view.getSnapshot().view3d;
+    const doc = store.displayDocument;
+    if (corner === shown3d || doc === null || !fitted || vp.width <= 0 || vp.height <= 0) return;
+    shown3d = corner;
+    const b = artboardsBounds(doc);
+    const p = vp.toScreen(b), q = vp.toScreen({ x: b.x + b.width, y: b.y + b.height });
+    const framed = p.x >= -1 && p.y >= -1 && q.x <= vp.width + 1 && q.y <= vp.height + 1;
+    motion.show(corner, animate ? performance.now() : -Infinity, framed);
+    if (!animate) motion.step(performance.now());
+    invalidate(true);
+  };
+
   /** The guide being dragged (new, or an existing one by its id): shown instead of the saved one. */
   let dragGuide: GuideLine | null = null;
   const shownGuides = (doc: VectorDocument): GuideLine[] => {
@@ -333,6 +382,24 @@ function mountSurface(m: Mount): () => void {
     const doc = store.displayDocument;
     if (doc === null || vp.width <= 0 || vp.height <= 0) return;
     const dpr = window.devicePixelRatio || 1;
+    if (motion.moving) {
+      motion.step(performance.now());
+      sceneDirty = rulersDirty = true;
+      if (motion.moving) invalidate(true);
+      else sync();
+    }
+    const view3d = motion.active ? project(motion.current) : null;
+    if (sceneDirty && view3d !== null) {
+      sceneDirty = false;
+      sizeCanvas(scene, vp.width, vp.height, dpr);
+      const g = scene.getContext("2d");
+      if (g) {
+        const err = drawIsoScene(g, view3d, isoOutlines(view3d, m.selection.ids), vp, cache, dpr);
+        if (overlay?.marquee) drawOverlay(g, { marquee: overlay.marquee }, vp, dpr);
+        const next = err && !cache.loading ? err.message : null;
+        if (next !== problem) m.setProblem((problem = next));
+      }
+    }
     if (sceneDirty) {
       sceneDirty = false;
       sizeCanvas(scene, vp.width, vp.height, dpr);
@@ -417,9 +484,11 @@ function mountSurface(m: Mount): () => void {
       const top = m.topRef.current;
       const left = m.leftRef.current;
       const gt = top && (sizeCanvas(top, vp.width, RULER_SIZE, dpr), top.getContext("2d"));
-      if (gt) drawRulers(gt, vp, "horizontal", cursor, dpr);
+      if (gt && view3d) drawBlankRuler(gt, vp.width, RULER_SIZE, dpr);
+      else if (gt) drawRulers(gt, vp, "horizontal", cursor, dpr);
       const gl = left && (sizeCanvas(left, RULER_SIZE, vp.height, dpr), left.getContext("2d"));
-      if (gl) drawRulers(gl, vp, "vertical", cursor, dpr);
+      if (gl && view3d) drawBlankRuler(gl, RULER_SIZE, vp.height, dpr);
+      else if (gl) drawRulers(gl, vp, "vertical", cursor, dpr);
     }
   };
 
@@ -451,6 +520,7 @@ function mountSurface(m: Mount): () => void {
       }
       sync();
       fitOnce();
+      follow3d(false);
       invalidate(true);
     }),
     cache.onChange(() => {
@@ -461,7 +531,9 @@ function mountSurface(m: Mount): () => void {
     m.editing.subscribe(() => invalidate(true)),
     m.selection.onChange(() => invalidate(true)),
     vp.onChange(() => {
-      if (vp.zoom !== syncedZoom) {
+      motion.viewportChanged();
+      // The images are not made again at every step of a camera movement: once, when it ends.
+      if (vp.zoom !== syncedZoom && !motion.moving) {
         syncedZoom = vp.zoom;
         sync();
       }
@@ -473,6 +545,7 @@ function mountSurface(m: Mount): () => void {
     const r = host.getBoundingClientRect();
     if (r.width !== vp.width || r.height !== vp.height) vp.setSize(r.width, r.height);
     fitOnce();
+    follow3d(false);
   });
   ro.observe(host);
   offs.push(() => ro.disconnect());
@@ -573,7 +646,7 @@ function mountSurface(m: Mount): () => void {
   const guideUnder = (screen: Point): GuideLine | null => {
     const v = view.getSnapshot();
     const doc = store.getSnapshot().document;
-    if (!v.guides || v.guidesLocked || doc === null) return null;
+    if (motion.active || !v.guides || v.guidesLocked || doc === null) return null;
     for (const g of doc.guides ?? []) {
       const p = vp.toScreen({ x: g.at, y: g.at });
       if (Math.abs((g.axis === "x" ? p.x - screen.x : p.y - screen.y)) <= GUIDE_HIT_PX) return g;
@@ -611,7 +684,7 @@ function mountSurface(m: Mount): () => void {
     };
   };
   m.beginGuideRef.current = (axis, e) => {
-    if (gesture !== null) return;
+    if (gesture !== null || motion.active) return;
     e.preventDefault();
     if (typeof scene.setPointerCapture === "function") scene.setPointerCapture(e.pointerId);
     gesture = guideGesture(axis, `g${Date.now().toString(36)}${guideSeq++}`, true);
@@ -622,8 +695,32 @@ function mountSurface(m: Mount): () => void {
     m.beginGuideRef.current = null;
   });
 
+  const hit3d = (screen: Point): string | null => {
+    const seen = project(motion.current);
+    if (seen === null) return null;
+    const scope = m.selection.scope;
+    return hitIsoScene(seen, vp.toPage(screen), HIT_PX / vp.pxPerMm(), measureText, scope !== null ? { scope } : {});
+  };
+  const orbit = orbitTool({
+    hit: (e) => hit3d(e.screen),
+    turn: (dir) => view.turnView3d(dir),
+    leave: () => view.toggleView3d(),
+  });
+  view.frame3d = () => {
+    motion.frame(performance.now());
+    invalidate(true);
+  };
+  offs.push(
+    view.subscribe(() => follow3d()),
+    () => {
+      view.frame3d = null;
+    },
+  );
+
   const activeTool = (): Tool | null => {
     if (spaceHeld) return hand;
+    const id = view.getSnapshot().tool;
+    if (motion.active && id !== "hand" && id !== "zoom") return orbit;
     return tools[view.getSnapshot().tool as CanvasToolId] ?? null;
   };
   // The cursor is written straight to the canvas (never React state): moves don't re-render.
@@ -694,7 +791,7 @@ function mountSurface(m: Mount): () => void {
     hover.screen = screen;
     hover.alt = alt;
     hover.shift = e.shiftKey;
-    return { screen, page: vp.toPage(screen), shift: e.shiftKey, alt, ctrl: e.ctrlKey || e.metaKey, button: e.button, detail: clicks.count };
+    return { screen, page: planPoint(screen), shift: e.shiftKey, alt, ctrl: e.ctrlKey || e.metaKey, button: e.button, detail: clicks.count };
   };
 
   const onDown = (e: PointerEvent) => {
@@ -803,7 +900,7 @@ function mountSurface(m: Mount): () => void {
     const screen = { x: e.clientX - r.left, y: e.clientY - r.top };
     const p: ToolPointer = {
       screen,
-      page: vp.toPage(screen),
+      page: planPoint(screen),
       shift: e.shiftKey,
       alt: e.altKey,
       ctrl: e.ctrlKey || e.metaKey,
@@ -820,8 +917,9 @@ function mountSurface(m: Mount): () => void {
       });
       return;
     }
-    const hit =
-      activeTool()?.id === "nodes"
+    const hit = motion.active
+      ? hit3d(screen)
+      : activeTool()?.id === "nodes"
         ? deepestHit(doc, p.page, HIT_PX / vp.pxPerMm(), measureText)
         : hitTest(
             doc,
@@ -881,7 +979,7 @@ function mountSurface(m: Mount): () => void {
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
       host.classList.add("is-var-drop");
       const r = scene.getBoundingClientRect();
-      view.cursor.set(vp.toPage({ x: e.clientX - r.left, y: e.clientY - r.top }));
+      view.cursor.set(planPoint({ x: e.clientX - r.left, y: e.clientY - r.top }));
       invalidate(false);
       return;
     }
@@ -901,7 +999,7 @@ function mountSurface(m: Mount): () => void {
     if (varName) {
       e.preventDefault();
       const r = scene.getBoundingClientRect();
-      const at = vp.toPage({ x: e.clientX - r.left, y: e.clientY - r.top });
+      const at = planPoint({ x: e.clientX - r.left, y: e.clientY - r.top });
       void placeVariable(store, m.selection, varName, at, { fonts: fontSupport });
       return;
     }
@@ -909,7 +1007,7 @@ function mountSurface(m: Mount): () => void {
     if (files.length === 0) return;
     e.preventDefault();
     const r = scene.getBoundingClientRect();
-    const at = vp.toPage({ x: e.clientX - r.left, y: e.clientY - r.top });
+    const at = planPoint({ x: e.clientX - r.left, y: e.clientY - r.top });
     const images = files.filter((f) => imageMime(f) !== null);
     const svgs = files.filter((f) => imageMime(f) === null && (f.type === "image/svg+xml" || /\.svg$/i.test(f.name)));
     const pdfs = files.filter((f) => imageMime(f) === null && (f.type === "application/pdf" || /\.pdf$/i.test(f.name)));
@@ -955,7 +1053,7 @@ function mountSurface(m: Mount): () => void {
   };
   const onKeyDown = (e: KeyboardEvent) => {
     onAlt(e);
-    if (inTextField(e.target) || inFloatingBar(e.target) || modalOpen() || contextMenuOpen()) return;
+    if (scrubbing() || inTextField(e.target) || inFloatingBar(e.target) || modalOpen() || contextMenuOpen()) return;
     if (e.code === "Space") {
       e.preventDefault();
       if (!spaceHeld) {
@@ -1003,6 +1101,9 @@ function mountSurface(m: Mount): () => void {
 
   return () => {
     m.editing.session?.cancel();
+    // The tab keeps the plan's own zoom and pan, not the 3D view's.
+    motion.show(null, -Infinity, false);
+    motion.step(performance.now());
     for (const off of offs) off();
     if (frame) cancelAnimationFrame(frame);
     m.invalidateRef.current = () => {};

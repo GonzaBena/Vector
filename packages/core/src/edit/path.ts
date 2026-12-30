@@ -64,6 +64,7 @@ export function toPathNode(node: RectNode | EllipseNode | LineNode): PathNode {
     id,
     ...(name === undefined ? {} : { name }),
     type: "path",
+    ...("extrude" in node && node.extrude ? { extrude: node.extrude } : {}),
     transform,
     opacity,
     visible,

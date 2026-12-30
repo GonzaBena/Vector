@@ -15,6 +15,7 @@ import type { Command } from "../commands/types";
 import { nodeWorldMatrix } from "../geometry/bounds";
 import { applyToPoint, IDENTITY, invert, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
+import { volumeOf } from "./common";
 import { isEditable } from "./hit";
 
 export type BooleanOp = "unite" | "subtract" | "intersect" | "exclude" | "divide";
@@ -1002,7 +1003,7 @@ function buildNormalizedPathNode(
     ...(sourceNode.effects
       ? { effects: JSON.parse(JSON.stringify(sourceNode.effects)) as NonNullable<PathNode["effects"]> }
       : {}),
-    bindings: [],
+    ...volumeOf(sourceNode),
     subpaths: normalizedSubpaths,
   };
 }
@@ -1063,7 +1064,8 @@ export function booleanCommands(
   } else {
     const worldResult = booleanSubpaths(shapesWorld, op);
     if (worldResult.length === 0) return { commands: [], resultId: null };
-    createdNode = buildNormalizedPathNode(worldResult, toLocal, baseNode);
+    // Still the base shape, with a hole or a bite: it keeps its id, so linked views and dimensions follow it.
+    createdNode = { ...buildNormalizedPathNode(worldResult, toLocal, baseNode), id: baseNode.id };
   }
 
   // Delete all source nodes in reverse order, then insert the created node at the base node's slot

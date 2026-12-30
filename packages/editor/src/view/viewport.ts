@@ -88,15 +88,18 @@ export class Viewport {
 
   /** Fits `rect` (page mm) in `view`, `margin` px from the edges, centered. */
   fitRect(rect: Box, view: Size = this, margin = 40): void {
+    this.restore(this.framing(rect, view, margin));
+  }
+
+  /** The zoom and pan of `fitRect`, without applying them. */
+  framing(rect: Box, view: Size = this, margin = 40): { zoom: number; panX: number; panY: number } {
     const room = (n: number) => Math.max(0, n - 2 * margin);
     const zooms: number[] = [];
     if (rect.width > 0) zooms.push(room(view.width) / (rect.width * PX_PER_MM));
     if (rect.height > 0) zooms.push(room(view.height) / (rect.height * PX_PER_MM));
-    this.zoom = clampZoom(zooms.length > 0 ? Math.min(...zooms) : 1);
-    const k = this.pxPerMm();
-    this.panX = (view.width - rect.width * k) / 2 - rect.x * k;
-    this.panY = (view.height - rect.height * k) / 2 - rect.y * k;
-    this.changed();
+    const zoom = clampZoom(zooms.length > 0 ? Math.min(...zooms) : 1);
+    const k = zoom * PX_PER_MM;
+    return { zoom, panX: (view.width - rect.width * k) / 2 - rect.x * k, panY: (view.height - rect.height * k) / 2 - rect.y * k };
   }
 
   setSize(width: number, height: number): void {

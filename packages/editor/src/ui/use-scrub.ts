@@ -8,7 +8,7 @@ type Options = {
   max: number;
   /** Change per pixel dragged (default 1; Alt scales by 0.1). */
   step?: number;
-  /** Shows `text` in the field while dragging, or the field's own value again (null). */
+  /** Shows `text` while dragging; null when the drag ended with nothing to send. */
   preview(text: string | null): void;
   /** The drag ended on release with `text`: the one value to send. */
   commit(text: string): void;
@@ -19,6 +19,11 @@ type Drag = { pointerId: number; fromX: number; value: number; text: string | nu
 
 /** Pixels the pointer must travel before a press becomes a drag (a plain click does nothing). */
 const DEAD_ZONE = 1;
+
+/** The drag in progress in any field. */
+let active: Drag | null = null;
+/** Whether a field's value is being dragged: the canvas then leaves the keys (Esc) to it. */
+export const scrubbing = (): boolean => active !== null;
 
 /**
  * Drag-to-change for a numeric field: the pointer moving right raises the value by 1 per pixel
@@ -35,16 +40,25 @@ export function useScrub(o: Options) {
     const d = drag.current;
     drag.current = null;
     if (d === null) return;
-    latest.current.preview(null);
+    active = null;
+    // The last preview stays until the value sent replaces it: showing the old one between would flicker.
     if (commit && d.text !== null) latest.current.commit(d.text);
+    else latest.current.preview(null);
   };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && drag.current !== null) end(false);
+      if (e.key !== "Escape" || drag.current === null) return;
+      // Esc only drops the drag: it does not also deselect or leave the 3D view.
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      end(false);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      if (drag.current !== null) active = null;
+    };
   }, []);
 
   if (!o.enabled) return {};
@@ -54,7 +68,7 @@ export function useScrub(o: Options) {
       const value = latest.current.start();
       if (value === null) return;
       e.preventDefault();
-      drag.current = { pointerId: e.pointerId, fromX: e.clientX, value, text: null };
+      active = drag.current = { pointerId: e.pointerId, fromX: e.clientX, value, text: null };
       e.currentTarget.setPointerCapture?.(e.pointerId);
     },
     onPointerMove(e: PointerEvent<HTMLElement>) {

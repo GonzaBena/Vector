@@ -56,12 +56,7 @@ export function shapeEntries(doc: VectorDocument, nodes: SceneNode[], edit: Edit
           label="grosor"
           number={strokeWidth}
           value={width === undefined ? null : width === null ? "" : size.format(width)}
-          onCommit={(text) => {
-            const n = size.parse(text);
-            if (n === null) return false;
-            void edit.apply("Trazo", strokePatch((s) => ({ ...s, width: n })));
-            return true;
-          }}
+          {...edit.field("Trazo", size, (n) => strokePatch((s) => ({ ...s, width: n })))}
           onStep={(direction) =>
             void edit.apply("Trazo", (node, d) =>
               // There is nothing to make thinner without a stroke (the default one would be added at 0 mm).

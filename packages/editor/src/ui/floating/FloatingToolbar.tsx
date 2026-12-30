@@ -43,7 +43,7 @@ export function FloatingToolbar(props: Props) {
   const dragging = useSyncExternalStore(ctx.view.gesture.subscribe, ctx.view.gesture.get);
   const doc = state.doc.document;
   const kind = doc === null ? null : barKind(doc, state.selection);
-  const { tool, layout } = state.view;
+  const { tool, layout, view3d } = state.view;
   // The colour being picked. It lives here because the bar goes away while the picker is open; it
   // belongs to the objects it was opened for.
   const key = kind === null ? "" : `${kind} ${state.selection.join(" ")}`;
@@ -68,7 +68,7 @@ export function FloatingToolbar(props: Props) {
   if (doc === null || kind === null) return null;
 
   const nodes = state.selection.flatMap((id) => findNode(doc, id)?.node ?? []);
-  const shown = !modal && !dragging && layout.floatingBar.visible && (tool === "select" || (tool === "text" && kind === "text"));
+  const shown = !modal && !dragging && view3d === null && layout.floatingBar.visible && (tool === "select" || (tool === "text" && kind === "text"));
   const onPick = (what: Picking) => setPicking({ key, what });
   // Keyed by the selection: an open menu belongs to the objects it was opened for.
   const bar =
@@ -111,9 +111,9 @@ const GAP = 2;
 
 /** The bar of one or more texts. */
 function TextBar({ doc, texts, onPick, ...props }: Props & Focused & { doc: VectorDocument; texts: TextNode[]; onPick(what: Picking): void }) {
-  const { apply } = nodeEdits(props.ctx.store, props.state.selection);
-  const font = useTextFonts({ doc, texts, fonts: props.fonts.current, apply });
-  return <Bar kind="text" controls={[...textEntries(texts, font, apply), textColorEntry(doc, texts, onPick)]} {...props} />;
+  const edit = nodeEdits(props.ctx.store, props.state.selection);
+  const font = useTextFonts({ doc, texts, fonts: props.fonts.current, apply: edit.apply });
+  return <Bar kind="text" controls={[...textEntries(texts, font, edit), textColorEntry(doc, texts, onPick)]} {...props} />;
 }
 
 function Bar({ kind, controls = [], registry, state, ctx, measure, focused }: Props & Focused & { kind: BarKind; controls?: Entry[] }) {

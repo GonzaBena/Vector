@@ -832,3 +832,29 @@ describe("transform section in properties panel", () => {
     expect(input("Posición Y", tf2).value).toBe("60");
   });
 });
+
+describe("live geometry", () => {
+  it.each([
+    ["Posición X", "50", { transform: { ...at(50, 20) } }],
+    ["Ancho", "40", { width: 40 }],
+    ["Alto", "35", { height: 35 }],
+    ["Rotación", "90", { transform: { rotation: 90 } }],
+    ["Superior izquierda", "3", { radius: [3, 3, 3, 3] }],
+    ["Grosor", "2", { style: { stroke: { width: 2 } } }],
+    ["An", "40", { width: 40 }],
+  ])("%s shows on the canvas while typed and is one edit on Enter", async (label, text, expected) => {
+    const rect = createRect({ width: 20, height: 10, transform: at(10, 20) });
+    const { store } = setup(docWith([rect]), [rect.id]);
+    const field = screen.getByLabelText(label);
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: text } });
+    expect(store.execs).toHaveLength(0);
+    expect(store.displayDocument.layers[0]!.children[0]).toMatchObject(expected);
+    expect(store.doc.layers[0]!.children[0]).toEqual(rect);
+    fireEvent.keyDown(field, { key: "Enter" });
+    await settle();
+    expect(store.execs).toHaveLength(1);
+    expect(store.preview).toBeNull();
+    expect(store.doc.layers[0]!.children[0]).toMatchObject(expected);
+  });
+});

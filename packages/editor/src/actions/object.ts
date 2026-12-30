@@ -2,6 +2,7 @@ import {
   applyCommand,
   booleanCommands,
   canBoolean,
+  canCreateIsoView,
   canUngroup,
   clipCommands,
   findNode,
@@ -16,6 +17,7 @@ import {
   type GroupNode,
   type VectorDocument,
 } from "@vector/core";
+import { createIsoView } from "../edit/iso-view";
 import { execEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import type { Action, ActionRegistry, EditorState } from "./registry";
@@ -270,6 +272,16 @@ export function registerObjectActions(r: ActionRegistry): void {
           },
         })),
       run: () => {},
+    },
+    {
+      id: "object.isoView",
+      label: "Crear vista isométrica",
+      menu: "objeto",
+      enabled: (s) => {
+        const x = selected(s);
+        return x !== null && canCreateIsoView(x.doc, x.ids);
+      },
+      run: ({ store, selection }) => createIsoView(store, selection),
     },
     ...ORDER.map(
       ([id, label, shortcut, where]): Action => ({

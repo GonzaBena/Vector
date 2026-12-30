@@ -61,6 +61,13 @@ export function SectionIcon({ id, size = 14 }: { id: SectionId; size?: number })
           <rect x="4.8" y="9.3" width="5.2" height="3.2" rx="0.8" />
         </svg>
       );
+    case "volumen":
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2 13.2 5v6L8 14 2.8 11V5L8 2Z" />
+          <path d="M2.8 5 8 8l5.2-3M8 8v6" />
+        </svg>
+      );
     case "variables":
       return (
         <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

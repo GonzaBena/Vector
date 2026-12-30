@@ -23,6 +23,7 @@ export const SECTION_IDS = [
   "color",
   "paletas",
   "alinear",
+  "volumen",
   "variables",
   "historial",
 ] as const;
@@ -38,6 +39,7 @@ export const SECTION_LABELS: Record<SectionId, string> = {
   color: "Color",
   paletas: "Paletas",
   alinear: "Alinear",
+  volumen: "Volumen",
   variables: "Variables",
   historial: "Historial",
 };
@@ -69,7 +71,7 @@ export type FloatingBarLayout = { readonly visible: boolean; readonly pin: { rea
 
 const DEFAULTS: LayoutData = {
   main: ["capas", "propiedades"],
-  secondary: ["color", "paletas", "transparencia", "efectos", "alinear", "variables", "historial"],
+  secondary: ["color", "paletas", "transparencia", "efectos", "alinear", "volumen", "variables", "historial"],
   mainWidth: MAIN_PANEL_WIDTH,
   secondaryWidth: SECONDARY_EXPANDED_WIDTH,
   secondaryExpanded: false,

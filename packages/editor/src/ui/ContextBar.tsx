@@ -27,7 +27,7 @@ import type { FileFlows } from "../actions/file";
 import { useDocSnapshot, useDocStore } from "../doc/store-context";
 import { activeArtboardOf, resizeArtboardCommands } from "../edit/artboard-size";
 import { createDimensionGroup, isDimensionNodeId, readDimensionInfo, resolveDimensionFont, updateDimensionOffsetCommands } from "../edit/dimension";
-import { execGuardedEdit } from "../edit/run-edit";
+import { execGuardedEdit, fieldEdit } from "../edit/run-edit";
 import type { Selection } from "../edit/selection";
 import { listFonts } from "../net/api";
 import { createCommands, pickTarget, targetOk } from "../tools/shape";
@@ -195,21 +195,16 @@ export function ContextBar({ selection, measure, flows }: Props) {
     selection.set(clipContentIds);
   };
 
-  const commit = (g: Geometry, text: string): boolean => {
-    const n = g.kind.parse(text);
-    if (n === null) return false;
-    const chosen = [...transformIds];
-    void execGuardedEdit(
-      store,
-      (d) => {
-        const live = chosen.filter((id) => isEditable(d, id) && !isDimensionNodeId(d, id));
+  const geometry = (g: Geometry) =>
+    fieldEdit(store, g.exec, (text) => {
+      const n = g.kind.parse(text);
+      if (n === null) return null;
+      return (d) => {
+        const live = transformIds.filter((id) => isEditable(d, id) && !isDimensionNodeId(d, id));
         const now = live.length > 0 ? selectionBox(d, live, measure.current) : null;
         return now ? g.edit(d, live, now, n, measure.current) : [];
-      },
-      g.exec,
-    );
-    return true;
-  };
+      };
+    });
 
   const art = doc !== null ? activeArtboardOf(doc, activeArtboard) : null;
   const artId = art?.id ?? "";
@@ -254,16 +249,11 @@ export function ContextBar({ selection, measure, flows }: Props) {
     );
   };
 
-  const commitDimensionOffset = (groupId: string, text: string): boolean => {
-    const n = length.parse(text);
-    if (n === null) return false;
-    void execGuardedEdit(
-      store,
-      (d) => updateDimensionOffsetCommands(d, groupId, n),
-      "Ajustar cota",
-    );
-    return true;
-  };
+  const dimensionOffset = (groupId: string) =>
+    fieldEdit(store, "Ajustar cota", (text) => {
+      const n = length.parse(text);
+      return n === null ? null : (d) => updateDimensionOffsetCommands(d, groupId, n);
+    });
 
   const createDimensionFromMeasurement = () => {
     if (doc === null || measurement === null || measurement.distMm < 0.5) return;
@@ -661,7 +651,7 @@ export function ContextBar({ selection, measure, flows }: Props) {
                   number={length}
                   style={{ width: 68 }}
                   value={length.format(selectedDim.offsetMm)}
-                  onCommit={(t) => commitDimensionOffset(selectedDim.groupId, t)}
+                  {...dimensionOffset(selectedDim.groupId)}
                 />
               </label>
               <span className="ctx-hint">Arrastrá el rombo en el lienzo para alargar o acortar</span>
@@ -695,7 +685,7 @@ export function ContextBar({ selection, measure, flows }: Props) {
                   number={length}
                   style={{ width: 68 }}
                   value={length.format(selectedDim.offsetMm)}
-                  onCommit={(t) => commitDimensionOffset(selectedDim.groupId, t)}
+                  {...dimensionOffset(selectedDim.groupId)}
                 />
               </label>
               <span className="ctx-hint">Arrastrá el rombo en el lienzo para alargar o acortar</span>
@@ -736,7 +726,7 @@ export function ContextBar({ selection, measure, flows }: Props) {
               number={length}
               style={{ width: 68 }}
               value={length.format(selectedDim.offsetMm)}
-              onCommit={(t) => commitDimensionOffset(selectedDim.groupId, t)}
+              {...dimensionOffset(selectedDim.groupId)}
             />
           </label>
           <span className="ctx-hint">Arrastrá el número para alargar o acortar</span>
@@ -748,7 +738,7 @@ export function ContextBar({ selection, measure, flows }: Props) {
           // Keyed by the selection too: a draft typed for one selection never commits to another.
           <label key={`${g.label}:${transformIds.join(" ")}`}>
             {g.label}{" "}
-            <Field label={g.label} number={g.kind} style={{ width: g.width }} value={g.kind.format(g.get(sel))} onCommit={(t) => commit(g, t)} />
+            <Field label={g.label} number={g.kind} style={{ width: g.width }} value={g.kind.format(g.get(sel))} {...geometry(g)} />
           </label>
         ))}
       {clipGroup !== null && clipMaskNode !== null && doc !== null && (

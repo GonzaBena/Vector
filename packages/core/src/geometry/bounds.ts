@@ -46,7 +46,7 @@ export function fittedImageFrame(
 }
 
 // Roots in (0,1) of the derivative of a 1D cubic bezier.
-function cubicExtrema(p0: number, p1: number, p2: number, p3: number): number[] {
+export function cubicExtrema(p0: number, p1: number, p2: number, p3: number): number[] {
   const a = -p0 + 3 * p1 - 3 * p2 + p3;
   const b = 2 * (p0 - 2 * p1 + p2);
   const c = p1 - p0;

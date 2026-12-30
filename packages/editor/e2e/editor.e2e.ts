@@ -705,3 +705,146 @@ test("floating toolbar: a text's bold, size and colour are saved, and undo one b
   await expect(bar).toHaveCount(0);
   await expect.poll(async () => (await textNode())!.font.size).toBe(40);
 });
+
+test("volume: draw, give it a height, create the linked isometric view; editing the original redraws it", async ({ page }, info) => {
+  const dir = await tmp();
+  const path = join(dir, "pieza.vct");
+  await page.goto(server.url);
+  await createAndSave(page, dir, "pieza");
+  const mcp = await McpClient.connect(server);
+  const nodes = async () => layerNodes((await serverState(mcp, path)).document);
+  const view = async () => (await nodes()).find((n): n is GroupNode => n.type === "group" && n.isoView !== undefined);
+  const wall = async () => {
+    const solid = (await view())?.children[0] as GroupNode | undefined;
+    const face = solid?.children.find((c) => c.name === "Cara") as PathNode | undefined;
+    const ys = face?.subpaths.flatMap((s) => s.points.map((p) => p.y)) ?? [0];
+    return Math.max(...ys) - Math.min(...ys);
+  };
+
+  const canvas = page.getByRole("img", { name: "Lienzo" });
+  const box = (await canvas.boundingBox())!;
+  const at = { x: box.x + box.width / 2 - 200, y: box.y + box.height / 2 };
+  await page.keyboard.press("m");
+  await page.mouse.move(at.x - 60, at.y - 60);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 60, at.y + 60, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await nodes()).length).toBe(1);
+
+  await page.getByRole("button", { name: "Volumen", exact: true }).first().click();
+  const height = page.getByRole("textbox", { name: "Altura", exact: true });
+  await height.fill("20");
+  await height.press("Enter");
+  await expect.poll(async () => ((await nodes())[0] as RectNode).extrude?.height).toBe(20);
+  await page.getByRole("button", { name: "Crear vista isométrica" }).click();
+  await expect.poll(async () => (await view()) !== undefined).toBe(true);
+  const before = await wall();
+
+  // The new view is selected: its controls show, and they redraw it.
+  await page.getByRole("button", { name: "Ver desde abajo a la izquierda" }).click();
+  await expect.poll(async () => (await view())!.isoView!.corner).toBe("sw");
+  await info.attach("vista", { body: await page.screenshot(), contentType: "image/png" });
+
+  const rect = (await nodes()).find((n) => n.type === "rect")!;
+  await mcp.request({ op: "updateNode", path, id: rect.id, patch: { extrude: { height: 35, base: 0 } } });
+  expect((await wall()) - before).toBeCloseTo(15, 2);
+  await blur(page);
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => Math.abs((await wall()) - before) < MM).toBe(true);
+});
+
+test("3D view: the plan tilts without editing the document; click selects, arrows turn, back to the same plan", async ({ page }, info) => {
+  const dir = await tmp();
+  const path = join(dir, "caja.vct");
+  await page.goto(server.url);
+  await createAndSave(page, dir, "caja");
+  const mcp = await McpClient.connect(server);
+  const layer = (await serverState(mcp, path)).document.layers[0]!.id;
+  const at = (x: number, y: number) => ({ x, y, rotation: 0, scaleX: 1, scaleY: 1 });
+  const fill = (r: number, g: number, b: number) => ({ fill: { space: "rgb", r, g, b, a: 1 }, stroke: null });
+  const add = (node: unknown) => mcp.request({ op: "createNode", path, parentId: layer, node });
+  await add({ type: "rect", transform: at(60, 60), width: 80, height: 60, style: fill(230, 120, 60), extrude: { height: 40, base: 0 } });
+  await add({ type: "ellipse", transform: at(85, 75), width: 30, height: 30, style: fill(255, 230, 120) });
+  await add({ type: "ellipse", transform: at(170, 80), width: 40, height: 40, style: fill(70, 130, 220), extrude: { height: 60, base: 0 } });
+  await expect.poll(async () => layerNodes((await serverState(mcp, path)).document).length).toBe(3);
+  const before = JSON.stringify((await serverState(mcp, path)).document);
+
+  const canvas = page.getByRole("img", { name: "Lienzo" });
+  // The canvas' own pixels: a screenshot would include the notices over it.
+  const shot = () => canvas.evaluate((c) => (c as HTMLCanvasElement).toDataURL());
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(200);
+  const plan = await shot();
+  await blur(page);
+  await page.keyboard.press("Shift+3");
+  await page.waitForTimeout(280);
+  await info.attach("a mitad", { body: await page.screenshot(), contentType: "image/png" });
+  await page.waitForTimeout(700);
+  await info.attach("isometrica", { body: await page.screenshot(), contentType: "image/png" });
+  const button = page.getByRole("button", { name: "Vista 3D", exact: true });
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  expect((await shot()) === plan).toBe(false);
+
+  // The middle of the view is the middle of the sheet: the box is up there, to its left.
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2 - 30);
+  await info.attach("elegida", { body: await page.screenshot(), contentType: "image/png" });
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(700);
+  await info.attach("girada", { body: await page.screenshot(), contentType: "image/png" });
+  expect(JSON.stringify((await serverState(mcp, path)).document)).toBe(before);
+
+  // Dragging X in the properties moves the box live, without an edit; Esc puts it back and stays in 3D.
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(200);
+  const still = await shot();
+  const grip = (await page.getByRole("group", { name: "Transformar" }).locator(".prefix", { hasText: "X" }).boundingBox())!;
+  const [gx, gy] = [grip.x + grip.width / 2, grip.y + grip.height / 2];
+  await page.mouse.move(gx, gy);
+  await page.mouse.down();
+  await page.mouse.move(gx + 40, gy, { steps: 5 });
+  await page.waitForTimeout(150);
+  await info.attach("moviendo X", { body: await page.screenshot(), contentType: "image/png" });
+  expect((await shot()) === still).toBe(false);
+  expect(JSON.stringify((await serverState(mcp, path)).document)).toBe(before);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await page.waitForTimeout(150);
+  expect((await shot()) === still).toBe(true);
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  expect(JSON.stringify((await serverState(mcp, path)).document)).toBe(before);
+
+  // Released, it is one edit; undone, everything is as before.
+  await page.mouse.move(gx, gy);
+  await page.mouse.down();
+  await page.mouse.move(gx + 40, gy, { steps: 5 });
+  await page.mouse.up();
+  const boxX = async () => layerNodes((await serverState(mcp, path)).document)[0]!.transform.x;
+  await expect.poll(boxX).toBe(100);
+  await blur(page);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(boxX).toBe(60);
+
+  // Raised with the Elevación field, it shows its shadow and lines on the sheet.
+  await page.getByRole("button", { name: "Volumen" }).first().click();
+  const raise = page.getByRole("textbox", { name: "Elevación" });
+  await raise.fill("50");
+  await page.waitForTimeout(200);
+  await info.attach("elevada", { body: await page.screenshot(), contentType: "image/png" });
+  await raise.press("Escape");
+  await blur(page);
+
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(900);
+  await expect(button).toHaveAttribute("aria-pressed", "false");
+  await page.mouse.click(box.x + 8, box.y + box.height - 8);
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(200);
+  expect((await shot()) === plan).toBe(true);
+
+  // The same from the canvas' button.
+  await button.click();
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("m");
+  await expect(button).toHaveAttribute("aria-pressed", "false");
+});

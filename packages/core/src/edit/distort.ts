@@ -1,4 +1,3 @@
-import { newId } from "../model/id";
 import { findNode } from "../model/tree";
 import type {
   EllipseNode,
@@ -14,6 +13,7 @@ import type { Command } from "../commands/types";
 import { nodeWorldMatrix } from "../geometry/bounds";
 import { applyToPoint, IDENTITY, invert, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
+import { volumeOf } from "./common";
 import { isEditable } from "./hit";
 
 /** Four corners in clockwise order: `[nw, ne, se, sw]`. */
@@ -319,7 +319,7 @@ export function distortCommands(
       idMap.set(node.id, node.id);
     } else {
       const pathNode: PathNode = {
-        id: newId(),
+        id: node.id,
         ...(node.name ? { name: node.name } : {}),
         type: "path",
         transform: { x: minX, y: minY, rotation: 0, scaleX: 1, scaleY: 1 },
@@ -331,7 +331,7 @@ export function distortCommands(
         ...(node.effects
           ? { effects: JSON.parse(JSON.stringify(node.effects)) as NonNullable<PathNode["effects"]> }
           : {}),
-        bindings: [],
+        ...volumeOf(node),
         subpaths: normalized,
       };
       commands.push({ type: "deleteNode", id: node.id });

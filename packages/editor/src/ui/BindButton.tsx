@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Binding, SceneNode, Variable, VectorDocument } from "@vector/core";
+import { isExtrudable, type Binding, type SceneNode, type Variable, type VectorDocument } from "@vector/core";
 import { pendingGuards } from "../actions/registry";
 import { useAnimatedOpen } from "./motion";
 
@@ -12,6 +12,8 @@ const TYPE_FOR: Partial<Record<Property, Variable["type"]>> = {
   opacity: "number",
   radius: "number",
   asset: "image",
+  "extrude.height": "number",
+  "extrude.base": "number",
 };
 
 /** How the nodes stand on a property: free, all bound to the same variable, or some other mix. */
@@ -31,6 +33,9 @@ export function canBind(node: SceneNode, property: Property): boolean {
       return node.type === "rect";
     case "asset":
       return node.type === "image";
+    case "extrude.height":
+    case "extrude.base":
+      return isExtrudable(node);
     default:
       return true;
   }

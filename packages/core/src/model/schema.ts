@@ -181,6 +181,8 @@ export const BindingPropertySchema = z.enum([
   "transform.x",
   "transform.y",
   "transform.rotation",
+  "extrude.height",
+  "extrude.base",
 ]);
 
 export const VARIABLE_NAME_RE = /^[a-z][a-z0-9_]*$/;
@@ -203,6 +205,19 @@ const nodeBase = {
   effects: NodeEffectsSchema.optional(),
   bindings: z.array(BindingSchema),
 };
+
+/** A shape's volume in the linked isometric views, in mm: how tall it is and how high above the ground it starts. */
+export const ExtrudeSchema = z.object({ height: nonNeg, base: nonNeg });
+
+/** Makes a group the linked isometric view of `sourceIds`: its children are redrawn when they change. */
+export const IsoViewSchema = z.object({
+  sourceIds: z.array(z.string().min(1)),
+  /** The plan's corner nearest to the viewer (north = top of the page). */
+  corner: z.enum(["se", "sw", "nw", "ne"]),
+  /** Size of the view: 1 = lengths along the axes at their real size. */
+  scale: z.number().min(0.01).max(100),
+  shading: z.enum(["soft", "strong", "none"]),
+});
 
 export const DimensionAnchorSchema = z.object({
   nodeId: z.string().min(1),
@@ -242,6 +257,7 @@ type GroupNodeShape = z.infer<typeof nodeBaseObj> & {
   labelColor?: string | undefined;
   dimension?: z.infer<typeof DimensionMetaSchema> | undefined;
   blend?: z.infer<typeof BlendMetaSchema> | undefined;
+  isoView?: z.infer<typeof IsoViewSchema> | undefined;
   children: SceneNodeShape[];
 };
 type SceneNodeShape =
@@ -266,6 +282,7 @@ export const GroupNodeSchema = z.object({
   labelColor: LabelColorSchema.optional(),
   dimension: DimensionMetaSchema.optional(),
   blend: BlendMetaSchema.optional(),
+  isoView: IsoViewSchema.optional(),
   get children(): z.ZodArray<z.ZodType<SceneNodeShape>> {
     return z.array(SceneNodeSchema);
   },
@@ -274,6 +291,7 @@ export const GroupNodeSchema = z.object({
 export const RectNodeSchema = z.object({
   ...nodeBase,
   type: z.literal("rect"),
+  extrude: ExtrudeSchema.optional(),
   width: nonNeg,
   height: nonNeg,
   radius: z.tuple([nonNeg, nonNeg, nonNeg, nonNeg]),
@@ -282,6 +300,7 @@ export const RectNodeSchema = z.object({
 export const EllipseNodeSchema = z.object({
   ...nodeBase,
   type: z.literal("ellipse"),
+  extrude: ExtrudeSchema.optional(),
   width: nonNeg,
   height: nonNeg,
 });
@@ -303,6 +322,7 @@ export const PathPointSchema = z.object({
 export const PathNodeSchema = z.object({
   ...nodeBase,
   type: z.literal("path"),
+  extrude: ExtrudeSchema.optional(),
   subpaths: z.array(z.object({ closed: z.boolean(), points: z.array(PathPointSchema) })),
 });
 

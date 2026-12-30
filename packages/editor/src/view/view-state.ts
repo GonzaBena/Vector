@@ -1,5 +1,6 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import { DEFAULT_BLEND_OPTIONS, type BlendMeta, type Color, type Gradient, type PageAnchor, type Point, type Stroke } from "@vector/core";
+import { DEFAULT_BLEND_OPTIONS, type BlendMeta, type Color, type Gradient, type IsoCorner, type PageAnchor, type Point, type Stroke } from "@vector/core";
+import { turnCorner } from "../tools/orbit";
 import type { ToolId } from "../tools/types";
 import { LayoutState, type LayoutData } from "./layout-state";
 import { Preferences, type PreferencesData } from "./preferences";
@@ -24,7 +25,12 @@ export type Measurement = {
 };
 export type TabCamera = { zoom: number; panX: number; panY: number };
 
+/** The tools that work in the 3D view; picking any other goes back to the plan. */
+const TOOLS_3D: readonly ToolId[] = ["select", "hand", "zoom"];
+
 export type ViewSnapshot = {
+  /** The document is seen in 3D from this corner of the plan (null: the plan itself). */
+  view3d: IsoCorner | null;
   zoom: number;
   rulers: boolean;
   /** Show the ruler guides saved with the document. */
@@ -128,6 +134,10 @@ export class ViewState {
   readonly prefs: Preferences;
   /** How the side panel is laid out (its width; later, which sections it shows). */
   readonly layout: LayoutState;
+  /** Frames everything in the 3D view (set by the canvas while it is mounted). */
+  frame3d: (() => void) | null = null;
+  /** The corner the 3D view was last seen from. */
+  private corner3d: IsoCorner = "se";
   private readonly tabCameras = new Map<string, TabCamera>();
   private snap: ViewSnapshot;
   private readonly listeners = new Set<() => void>();
@@ -136,6 +146,7 @@ export class ViewState {
     this.prefs = prefs;
     this.layout = layout;
     this.snap = {
+      view3d: null,
       zoom: 1,
       rulers: true,
       guides: true,
@@ -181,7 +192,21 @@ export class ViewState {
   getSnapshot = (): ViewSnapshot => this.snap;
 
   setTool(tool: ToolId): void {
-    if (tool !== this.snap.tool) this.update({ tool });
+    const leave3d = this.snap.view3d !== null && !TOOLS_3D.includes(tool);
+    if (tool !== this.snap.tool || leave3d) this.update({ tool, ...(leave3d ? { view3d: null } : {}) });
+  }
+
+  /** Shows the document in 3D, or goes back to the plan. */
+  toggleView3d(): void {
+    if (this.snap.view3d !== null) this.update({ view3d: null });
+    else this.update({ view3d: this.corner3d, ...(TOOLS_3D.includes(this.snap.tool) ? {} : { tool: "select" }) });
+  }
+
+  /** Turns the 3D view to the next corner. */
+  turnView3d(dir: 1 | -1): void {
+    if (this.snap.view3d === null) return;
+    this.corner3d = turnCorner(this.snap.view3d, dir);
+    this.update({ view3d: this.corner3d });
   }
 
   setZoomMode(zoomMode: ZoomMode): void {

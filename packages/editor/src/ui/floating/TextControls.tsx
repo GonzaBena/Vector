@@ -3,13 +3,13 @@ import type { Edits } from "../../edit/node-edits";
 import { common } from "../ColorField";
 import { fontSize } from "../fields";
 import { FontPicker } from "../FontPicker";
-import { ALIGNS } from "../TextSection";
+import { ALIGNS, sizePatch } from "../TextSection";
 import type { TextFonts } from "../use-text-fonts";
 import type { Entry } from "./FloatingToolbar";
 import { Stepper } from "./Stepper";
 
 /** The bar's text controls: font, size, bold, italic and alignment. */
-export function textEntries(texts: TextNode[], font: TextFonts, apply: Edits["apply"]): Entry[] {
+export function textEntries(texts: TextNode[], font: TextFonts, { apply, field }: Edits): Entry[] {
   const size = common(texts.map((t) => t.font.size));
   const align = common(texts.map((t) => t.align));
   const setAlign = (value: TextNode["align"]) =>
@@ -43,6 +43,7 @@ export function textEntries(texts: TextNode[], font: TextFonts, apply: Edits["ap
           label="tamaño"
           number={fontSize}
           value={size === undefined ? null : fontSize.format(size)}
+          onPreview={field("Tamaño del texto", fontSize, (pt) => (n) => (n.type === "text" ? sizePatch(n, pt) : null)).onPreview}
           onCommit={(text) => {
             const n = fontSize.parse(text);
             if (n === null) return false;

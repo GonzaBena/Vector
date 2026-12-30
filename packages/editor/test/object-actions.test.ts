@@ -55,6 +55,7 @@ describe("Objeto menu", () => {
       ["Soltar máscara", "Ctrl+Alt+7"],
       ["Convertir a trayecto", "Ctrl+Shift+O"],
       ["Buscatrazos", undefined],
+      ["Crear vista isométrica", undefined],
       ["Traer adelante", "Ctrl+]"],
       ["Enviar atrás", "Ctrl+["],
       ["Al frente", "Ctrl+Shift+]"],

@@ -14,6 +14,7 @@ import { nodeWorldMatrix, type Box } from "../geometry/bounds";
 import { applyToPoint, IDENTITY, invert, type Matrix } from "../geometry/matrix";
 import { nodeToSubpaths, transformSubpaths, type Subpath } from "../geometry/shapes";
 import { booleanSubpaths, divideSubpaths } from "./boolean";
+import { volumeOf } from "./common";
 import { isEditable } from "./hit";
 
 const SHAPE_BUILDER_TYPES = new Set<SceneNode["type"]>(["rect", "ellipse", "path"]);
@@ -180,7 +181,7 @@ function buildNormalizedPathNode(
     ...(sourceNode.effects
       ? { effects: JSON.parse(JSON.stringify(sourceNode.effects)) as NonNullable<PathNode["effects"]> }
       : {}),
-    bindings: [],
+    ...volumeOf(sourceNode),
     subpaths: normalizedSubpaths,
   };
 }

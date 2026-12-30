@@ -8,12 +8,13 @@ import {
   resizeToSizeCommands,
   rotateCommands,
   selectionBox,
+  type Command,
   type PageAnchor,
   type SceneNode,
   type VectorDocument,
 } from "@vector/core";
 import { useDocStore } from "../doc/store-context";
-import { execGuardedEdit } from "../edit/run-edit";
+import { execGuardedEdit, fieldEdit, type Build } from "../edit/run-edit";
 import type { MeasureText } from "../tools/types";
 import { frameSize } from "../view/handles";
 import { Field } from "./Field";
@@ -69,58 +70,47 @@ export function TransformSection({ doc, nodes, ids, measure, anchor, onAnchor }:
   const dims = frameSize(sel);
   const keyBase = `${anchor}:${ids.join(" ")}`;
 
-  const runOnSelection = (
-    label: string,
-    build: (d: VectorDocument, live: string[], now: Sel) => ReturnType<typeof moveCommands>,
-  ) => {
-    const chosen = [...ids];
-    void execGuardedEdit(
-      store,
-      (d) => {
-        const live = chosen.filter((id) => isEditable(d, id));
-        const now = live.length > 0 ? selectionBox(d, live, measure) : null;
-        return now ? build(d, live, now) : [];
-      },
-      label,
-    );
+  /** An edit of the objects still editable when its turn comes, from their box at that moment. */
+  const onSelection = (build: (d: VectorDocument, live: string[], now: Sel) => Command[]): Build => (d) => {
+    const live = ids.filter((id) => isEditable(d, id));
+    const now = live.length > 0 ? selectionBox(d, live, measure) : null;
+    return now ? build(d, live, now) : [];
   };
 
-  const commitPos = (axis: "x" | "y", text: string): boolean => {
-    const n = length.parse(text);
-    if (n === null) return false;
-    runOnSelection("Mover", (d, live, now) => {
-      const cur = anchorPoint(now, anchor)[axis];
-      if (Math.abs(n - cur) < EPS) return [];
-      return axis === "x" ? moveCommands(d, live, n - cur, 0) : moveCommands(d, live, 0, n - cur);
+  const position = (axis: "x" | "y") =>
+    fieldEdit(store, "Mover", (text) => {
+      const n = length.parse(text);
+      if (n === null) return null;
+      return onSelection((d, live, now) => {
+        const delta = n - anchorPoint(now, anchor)[axis];
+        if (Math.abs(delta) < EPS) return [];
+        return axis === "x" ? moveCommands(d, live, delta, 0) : moveCommands(d, live, 0, delta);
+      });
     });
-    return true;
-  };
 
-  const commitSize = (axis: "width" | "height", text: string): boolean => {
-    const n = size.parse(text);
-    if (n === null) return false;
-    runOnSelection("Escalar", (d, live) =>
-      resizeToSizeCommands(d, live, axis === "width" ? { width: n } : { height: n }, {
-        anchor,
-        keepRatio,
-        measureText: measure,
-      }),
-    );
-    return true;
-  };
+  const side = (axis: "width" | "height") =>
+    fieldEdit(store, "Escalar", (text) => {
+      const n = size.parse(text);
+      if (n === null) return null;
+      return onSelection((d, live) =>
+        resizeToSizeCommands(d, live, axis === "width" ? { width: n } : { height: n }, {
+          anchor,
+          keepRatio,
+          measureText: measure,
+        }),
+      );
+    });
 
-  const commitRotation = (text: string): boolean => {
+  const rotation = fieldEdit(store, "Rotar", (text) => {
     const n = angle.parse(text);
-    if (n === null) return false;
-    runOnSelection("Rotar", (d, live, now) => {
-      if (Math.abs(n - now.rotation) < EPS) return [];
-      return rotateCommands(d, live, anchorPoint(now, anchor), n - now.rotation);
-    });
-    return true;
-  };
+    if (n === null) return null;
+    return onSelection((d, live, now) =>
+      Math.abs(n - now.rotation) < EPS ? [] : rotateCommands(d, live, anchorPoint(now, anchor), n - now.rotation),
+    );
+  });
 
   const stepRotation = (delta: number) => {
-    runOnSelection("Rotar", (d, live, now) => rotateCommands(d, live, anchorPoint(now, anchor), delta));
+    void execGuardedEdit(store, onSelection((d, live, now) => rotateCommands(d, live, anchorPoint(now, anchor), delta)), "Rotar");
   };
 
   return (
@@ -147,7 +137,7 @@ export function TransformSection({ doc, nodes, ids, measure, anchor, onAnchor }:
             prefix="X"
             number={length}
             value={length.format(pt.x)}
-            onCommit={(t) => commitPos("x", t)}
+            {...position("x")}
           />
           <Field
             key={`w:${keyBase}`}
@@ -155,7 +145,7 @@ export function TransformSection({ doc, nodes, ids, measure, anchor, onAnchor }:
             prefix="W"
             number={size}
             value={size.format(dims.width)}
-            onCommit={(t) => commitSize("width", t)}
+            {...side("width")}
           />
           <button
             type="button"
@@ -197,7 +187,7 @@ export function TransformSection({ doc, nodes, ids, measure, anchor, onAnchor }:
             prefix="Y"
             number={length}
             value={length.format(pt.y)}
-            onCommit={(t) => commitPos("y", t)}
+            {...position("y")}
           />
           <Field
             key={`h:${keyBase}`}
@@ -205,7 +195,7 @@ export function TransformSection({ doc, nodes, ids, measure, anchor, onAnchor }:
             prefix="H"
             number={size}
             value={size.format(dims.height)}
-            onCommit={(t) => commitSize("height", t)}
+            {...side("height")}
           />
           <Field
             key={`r:${keyBase}`}
@@ -213,7 +203,7 @@ export function TransformSection({ doc, nodes, ids, measure, anchor, onAnchor }:
             prefix="R"
             number={angle}
             value={angle.format(sel.rotation)}
-            onCommit={commitRotation}
+            {...rotation}
           />
           <div className="transform-rot-steps">
             <button

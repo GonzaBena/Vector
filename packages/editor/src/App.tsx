@@ -42,6 +42,8 @@ import {
 import { PropertiesPanel } from "./ui/PropertiesPanel";
 import { SideDock } from "./ui/SideDock";
 import { TransparencyPanel } from "./ui/TransparencyPanel";
+import { View3dControl } from "./ui/View3dControl";
+import { VolumePanel } from "./ui/VolumePanel";
 import { VariablesPanel } from "./ui/VariablesPanel";
 import { StatusBar } from "./ui/StatusBar";
 import { FloatingToolbar } from "./ui/floating/FloatingToolbar";
@@ -380,6 +382,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
           <div className="canvas-stage">
             <CanvasView selection={selection} registry={actions} flows={flows} measure={measure} fonts={fonts} empty={<EmptyState flows={flows} />} />
             {hasDoc && <FloatingToolbar registry={actions} state={state} ctx={ctx} measure={measure} fonts={fonts} />}
+            {hasDoc && <View3dControl registry={actions} state={state} ctx={ctx} />}
             <Toasts />
           </div>
         </main>
@@ -398,6 +401,7 @@ function Layout({ registry, store, view, flows }: LayoutProps) {
               if (id === "color") return <ColorPanel selection={selection} />;
               if (id === "paletas") return <PalettesPanel selection={selection} />;
               if (id === "alinear") return <AlignSection selection={selection} measure={measure} />;
+              if (id === "volumen") return <VolumePanel selection={selection} />;
               if (id === "historial") return <HistoryPanel />;
               return <VariablesPanel flows={flows} selection={selection} fonts={fonts} />;
             }}

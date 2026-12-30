@@ -1,4 +1,4 @@
-import { applyCommand, syncLiveBlendsCommands, type ArtboardLayoutSpec as ArtboardsSpec, type Bleed, type ColorMode, type Command, type HistorySnapshot, type VectorDocument } from "@vector/core";
+import { applyCommand, syncIsoViewsCommands, syncLiveBlendsCommands, type ArtboardLayoutSpec as ArtboardsSpec, type Bleed, type ColorMode, type Command, type HistorySnapshot, type VectorDocument } from "@vector/core";
 import { syncPreviewDimensions } from "../edit/dimension";
 import { ApiError } from "../net/api";
 import {
@@ -697,6 +697,8 @@ export class DocStore {
           if (dimSync.length > 0) displayDoc = applyCommand(displayDoc, { type: "batch", commands: dimSync }).doc;
           const blendSync = syncLiveBlendsCommands(nextDoc, displayDoc, nextPreview);
           if (blendSync.length > 0) displayDoc = applyCommand(displayDoc, { type: "batch", commands: blendSync }).doc;
+          const isoSync = syncIsoViewsCommands(nextDoc, displayDoc);
+          if (isoSync.length > 0) displayDoc = applyCommand(displayDoc, { type: "batch", commands: isoSync }).doc;
           this.display = displayDoc;
         } catch {
           // The document moved under the preview (an edit from elsewhere, or our own exec landing).

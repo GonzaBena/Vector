@@ -32,6 +32,7 @@ import {
   resolveTraceOptions,
   selectionBox,
   summarizeDocument,
+  syncIsoViewsCommands,
   unusedAssetCommands,
   type Asset,
   type Box,
@@ -515,7 +516,13 @@ export class DocumentSession {
     }
     // Garbage collection: assets this edit left without references leave the document in the
     // same history entry (undo brings them back; their bytes stay in `this.bytes`).
-    const after = applyCommand(this.doc, { type: "batch", label, commands: all }).doc;
+    let after = applyCommand(this.doc, { type: "batch", label, commands: all }).doc;
+    // Linked isometric views follow every edit here, whoever makes it (the editor or an MCP client).
+    const views = syncIsoViewsCommands(this.doc, after);
+    if (views.length > 0) {
+      all = [...all, ...views];
+      after = applyCommand(after, { type: "batch", commands: views }).doc;
+    }
     all = [...all, ...unusedAssetCommands(after, this.doc)];
     this.history.execute(
       { type: "batch", label, commands: all },

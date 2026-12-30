@@ -738,6 +738,21 @@ label:has(> input:disabled) {
   color: var(--accent-soft);
 }
 
+/* ---------- Volumen section ---------- */
+.volume-panel {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+}
+.volume-panel > .btn.pri {
+  width: 100%;
+}
+.volume-hint {
+  margin: 0;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
 /* ---------- Blend properties group ---------- */
 .blend-props {
   display: flex;
@@ -1305,6 +1320,24 @@ label:has(> input:disabled) {
 }
 .zoom-step:disabled {
   color: var(--text-dim);
+}
+
+/* The 3D view's switch, on the canvas' bottom right corner. */
+.view3d-control {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  gap: 4px;
+}
+.view3d-control .btn {
+  gap: 6px;
+  padding: 0 8px;
+}
+.view3d-control .btn.active {
+  background: var(--active);
+  border-color: var(--accent);
+  color: #fff;
 }
 
 /* ---------- canvas area & document tabs ---------- */

@@ -11,6 +11,11 @@ type Props = {
    * false when the text is invalid: the field shows `value` again and is marked invalid.
    */
   onCommit(text: string): boolean;
+  /**
+   * Shows what committing `text` would do while the value is dragged or typed (invalid text shows
+   * nothing); null when it ends without a commit. After a commit the edit itself takes over.
+   */
+  onPreview?(text: string | null): void;
   /** A numeric field: only its characters can be typed, its unit shows outside, arrows step it. */
   number?: NumberKind;
   /** The characters that can be typed, for a field that is not a `number` (the hex field). */
@@ -27,7 +32,7 @@ type Props = {
  * `value`, so it follows the document. A numeric field's Up and Down keys step it by 1 (Shift: 10)
  * and commit each step.
  */
-export function Field({ label, value, onCommit, number, allowed = number?.allowed, prefix, style, className = "vin" }: Props) {
+export function Field({ label, value, onCommit, onPreview, number, allowed = number?.allowed, prefix, style, className = "vin" }: Props) {
   // The draft lives in a ref too: Enter/Esc followed by blur must see it already cleared.
   const draft = useRef<string | null>(null);
   /**
@@ -49,9 +54,29 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
     setShown(text);
   };
 
+  /** True while `onPreview` has something of this field's on screen. */
+  const previewing = useRef(false);
+  const live = useRef(onPreview);
+  live.current = onPreview;
+  const preview = (text: string | null) => {
+    if (text === null && !previewing.current) return;
+    previewing.current = text !== null;
+    live.current?.(text);
+  };
+  // The field went away half way (another selection): nothing of it stays on screen.
+  useEffect(
+    () => () => {
+      if (previewing.current) live.current?.(null);
+    },
+    [],
+  );
+
   const send = (text: string) => {
-    if (text.trim() === (value ?? "")) return;
-    setInvalid(!onCommit(text));
+    if (text.trim() === (value ?? "")) return preview(null);
+    const ok = onCommit(text);
+    setInvalid(!ok);
+    if (ok) previewing.current = false;
+    else preview(null);
   };
 
   const commit = () => {
@@ -69,6 +94,7 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
       e.preventDefault();
       setDraft(null);
       setInvalid(false);
+      preview(null);
     } else if (number && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
       stepBy((e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : 1));
@@ -116,7 +142,11 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
     max: number?.max ?? 0,
     step: number?.step ?? 1,
     format: number?.format ?? String,
-    preview: setShown,
+    preview: (text) => {
+      // Dropped: back to what was typed and not committed yet, if anything.
+      setShown(text ?? draft.current);
+      preview(text ?? draft.current);
+    },
     // The release replaces whatever was typed and not yet committed: blur must not send it again.
     commit: (text) => {
       setDraft(null);
@@ -135,7 +165,9 @@ export function Field({ label, value, onCommit, number, allowed = number?.allowe
         value={shown ?? value ?? ""}
         onFocus={(e) => e.currentTarget.select()}
         onChange={(e) => {
-          setDraft(filtered(e.currentTarget, allowed));
+          const text = filtered(e.currentTarget, allowed);
+          setDraft(text);
+          preview(text);
           setInvalid(false);
         }}
         onKeyDown={onKeyDown}
